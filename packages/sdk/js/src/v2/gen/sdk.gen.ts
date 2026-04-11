@@ -146,6 +146,28 @@ import type {
   SessionShellResponses,
   SessionStatusErrors,
   SessionStatusResponses,
+  SessionPendingAddErrors,
+  SessionPendingAddResponses,
+  SessionPendingDeleteErrors,
+  SessionPendingDeleteResponses,
+  SessionPendingEditCancelErrors,
+  SessionPendingEditCancelResponses,
+  SessionPendingEditCommitErrors,
+  SessionPendingEditCommitResponses,
+  SessionPendingEditStartErrors,
+  SessionPendingEditStartResponses,
+  SessionPendingErrors,
+  SessionPendingMoveAllSteersToQueueErrors,
+  SessionPendingMoveAllSteersToQueueResponses,
+  SessionPendingMoveDownErrors,
+  SessionPendingMoveDownResponses,
+  SessionPendingMoveLaneErrors,
+  SessionPendingMoveLaneResponses,
+  SessionPendingMoveUpErrors,
+  SessionPendingMoveUpResponses,
+  SessionPendingResponses,
+  SessionPendingResumeErrors,
+  SessionPendingResumeResponses,
   SessionSummarizeErrors,
   SessionSummarizeResponses,
   SessionTodoErrors,
@@ -1816,6 +1838,375 @@ export class Session2 extends HeyApiClient {
     )
     return (options?.client ?? this.client).get<SessionTodoResponses, SessionTodoErrors, ThrowOnError>({
       url: "/session/{sessionID}/todo",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Get pending follow-ups
+   *
+   * Retrieve the server-owned pending steer and queue lanes for a session.
+   */
+  public pending<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<SessionPendingResponses, SessionPendingErrors, ThrowOnError>({
+      url: "/session/{sessionID}/pending",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Add pending follow-up
+   *
+   * Create a new pending follow-up in the steer or queue lane for a session.
+   */
+  public pendingAdd<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      lane: "steer" | "queue"
+      draft: any
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "lane" },
+            { in: "body", key: "draft" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SessionPendingAddResponses, SessionPendingAddErrors, ThrowOnError>({
+      url: "/session/{sessionID}/pending",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Delete pending follow-up
+   *
+   * Delete a pending follow-up item from either lane.
+   */
+  public pendingDelete<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      itemID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "itemID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).delete<
+      SessionPendingDeleteResponses,
+      SessionPendingDeleteErrors,
+      ThrowOnError
+    >({
+      url: "/session/{sessionID}/pending/{itemID}",
+      ...options,
+      ...params,
+    })
+  }
+
+  public pendingMoveUp<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      itemID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "itemID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SessionPendingMoveUpResponses, SessionPendingMoveUpErrors, ThrowOnError>(
+      {
+        url: "/session/{sessionID}/pending/{itemID}/move_up",
+        ...options,
+        ...params,
+      },
+    )
+  }
+
+  public pendingMoveDown<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      itemID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "itemID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (
+      options?.client ?? this.client
+    ).post<SessionPendingMoveDownResponses, SessionPendingMoveDownErrors, ThrowOnError>({
+      url: "/session/{sessionID}/pending/{itemID}/move_down",
+      ...options,
+      ...params,
+    })
+  }
+
+  public pendingMoveLane<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      itemID: string
+      lane: "steer" | "queue"
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "itemID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "lane" },
+          ],
+        },
+      ],
+    )
+    return (
+      options?.client ?? this.client
+    ).post<SessionPendingMoveLaneResponses, SessionPendingMoveLaneErrors, ThrowOnError>({
+      url: "/session/{sessionID}/pending/{itemID}/move_lane",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public pendingEditStart<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      itemID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "itemID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (
+      options?.client ?? this.client
+    ).post<SessionPendingEditStartResponses, SessionPendingEditStartErrors, ThrowOnError>({
+      url: "/session/{sessionID}/pending/{itemID}/edit_start",
+      ...options,
+      ...params,
+    })
+  }
+
+  public pendingEditCommit<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      itemID: string
+      draft: any
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "itemID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "draft" },
+          ],
+        },
+      ],
+    )
+    return (
+      options?.client ?? this.client
+    ).post<SessionPendingEditCommitResponses, SessionPendingEditCommitErrors, ThrowOnError>({
+      url: "/session/{sessionID}/pending/{itemID}/edit_commit",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public pendingEditCancel<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      itemID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "itemID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (
+      options?.client ?? this.client
+    ).post<SessionPendingEditCancelResponses, SessionPendingEditCancelErrors, ThrowOnError>({
+      url: "/session/{sessionID}/pending/{itemID}/edit_cancel",
+      ...options,
+      ...params,
+    })
+  }
+
+  public pendingResume<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SessionPendingResumeResponses, SessionPendingResumeErrors, ThrowOnError>(
+      {
+        url: "/session/{sessionID}/pending/resume",
+        ...options,
+        ...params,
+      },
+    )
+  }
+
+  public pendingMoveAllSteersToQueue<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (
+      options?.client ?? this.client
+    ).post<SessionPendingMoveAllSteersToQueueResponses, SessionPendingMoveAllSteersToQueueErrors, ThrowOnError>({
+      url: "/session/{sessionID}/pending/move_all_steers_to_queue",
       ...options,
       ...params,
     })
