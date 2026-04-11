@@ -28,13 +28,39 @@ export function SessionComposerRegion(props: {
   onResponseSubmit: () => void
   followup?: {
     queue: () => boolean
-    items: { id: string; text: string }[]
-    sending?: string
+    pending: {
+      paused: boolean
+      blockedBySteers: boolean
+      loading: boolean
+      steer: {
+        id: string
+        text: string
+        editing?: boolean
+        disableUp: boolean
+        disableDown: boolean
+        disableEdit: boolean
+      }[]
+      queue: {
+        id: string
+        text: string
+        editing?: boolean
+        disableUp: boolean
+        disableDown: boolean
+        disableEdit: boolean
+      }[]
+      onResume: () => void
+      onMoveAllSteersToQueue: () => void
+      onMoveUp: (id: string) => void
+      onMoveDown: (id: string) => void
+      onMoveLane: (id: string, lane: "steer" | "queue") => void
+      onEdit: (id: string) => void
+      onDelete: (id: string) => void
+    }
+    editingID?: string
     edit?: { id: string; prompt: FollowupDraft["prompt"]; context: FollowupDraft["context"] }
     onQueue: (draft: FollowupDraft) => void
     onAbort: () => void
-    onSend: (id: string) => void
-    onEdit: (id: string) => void
+    onEditSubmit: (draft: FollowupDraft) => Promise<boolean> | boolean
     onEditLoaded: () => void
   }
   revert?: {
@@ -238,12 +264,20 @@ export function SessionComposerRegion(props: {
                 "margin-top": `${-lift()}px`,
               }}
             >
-              <Show when={props.followup?.items.length}>
+              <Show when={props.followup && (props.followup.pending.steer.length || props.followup.pending.queue.length)}>
                 <SessionFollowupDock
-                  items={props.followup!.items}
-                  sending={props.followup!.sending}
-                  onSend={props.followup!.onSend}
-                  onEdit={props.followup!.onEdit}
+                  paused={props.followup!.pending.paused}
+                  blockedBySteers={props.followup!.pending.blockedBySteers}
+                  loading={props.followup!.pending.loading}
+                  steer={props.followup!.pending.steer}
+                  queue={props.followup!.pending.queue}
+                  onResume={props.followup!.pending.onResume}
+                  onMoveAllSteersToQueue={props.followup!.pending.onMoveAllSteersToQueue}
+                  onMoveUp={props.followup!.pending.onMoveUp}
+                  onMoveDown={props.followup!.pending.onMoveDown}
+                  onMoveLane={props.followup!.pending.onMoveLane}
+                  onEdit={props.followup!.pending.onEdit}
+                  onDelete={props.followup!.pending.onDelete}
                 />
               </Show>
               <Show
@@ -254,8 +288,10 @@ export function SessionComposerRegion(props: {
                       ref={props.inputRef}
                       newSessionWorktree={props.newSessionWorktree}
                       onNewSessionWorktreeReset={props.onNewSessionWorktreeReset}
+                      editingID={props.followup?.editingID}
                       edit={props.followup?.edit}
                       onEditLoaded={props.followup?.onEditLoaded}
+                      onEditSubmit={props.followup?.onEditSubmit}
                       shouldQueue={props.followup?.queue}
                       onQueue={props.followup?.onQueue}
                       onAbort={props.followup?.onAbort}

@@ -61,8 +61,10 @@ interface PromptInputProps {
   ref?: (el: HTMLDivElement) => void
   newSessionWorktree?: string
   onNewSessionWorktreeReset?: () => void
+  editingID?: string
   edit?: { id: string; prompt: Prompt; context: FollowupDraft["context"] }
   onEditLoaded?: () => void
+  onEditSubmit?: (draft: FollowupDraft) => Promise<boolean> | boolean
   shouldQueue?: () => boolean
   onQueue?: (draft: FollowupDraft) => void
   onAbort?: () => void
@@ -1082,6 +1084,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const { abort, handleSubmit } = createPromptSubmit({
     info,
+    edit: () => (props.editingID ? { id: props.editingID } : undefined),
     imageAttachments,
     commentCount,
     autoAccept: () => accepting(),
@@ -1100,6 +1103,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     onNewSessionWorktreeReset: props.onNewSessionWorktreeReset,
     shouldQueue: props.shouldQueue,
     onQueue: props.onQueue,
+    onEditSubmit: props.onEditSubmit,
     onAbort: props.onAbort,
     onSubmit: props.onSubmit,
   })

@@ -167,6 +167,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
 
 type PromptSubmitInput = {
   info: Accessor<{ id: string } | undefined>
+  edit?: Accessor<{ id: string } | undefined>
   imageAttachments: Accessor<ImageAttachmentPart[]>
   commentCount: Accessor<number>
   autoAccept: Accessor<boolean>
@@ -183,6 +184,7 @@ type PromptSubmitInput = {
   onNewSessionWorktreeReset?: () => void
   shouldQueue?: Accessor<boolean>
   onQueue?: (draft: FollowupDraft) => void
+  onEditSubmit?: (draft: FollowupDraft) => Promise<boolean> | boolean
   onAbort?: () => void
   onSubmit?: () => void
 }
@@ -418,6 +420,15 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         setCursorPosition(editor, input.promptLength(currentPrompt))
         input.queueScroll()
       })
+    }
+
+    if (input.edit?.()?.id) {
+      const ok = await input.onEditSubmit?.(draft)
+      if (ok !== false) {
+        clearContext()
+        clearInput()
+      }
+      return
     }
 
     if (!isNewSession && mode === "normal" && input.shouldQueue?.()) {
