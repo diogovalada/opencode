@@ -10,11 +10,14 @@ type PendingRow = {
   editing?: boolean
   disableUp: boolean
   disableDown: boolean
+  disableMoveLane: boolean
   disableEdit: boolean
+  disableDelete: boolean
 }
 
 export function SessionFollowupDock(props: {
   paused: boolean
+  editing: boolean
   blockedBySteers: boolean
   loading: boolean
   steer: PendingRow[]
@@ -40,22 +43,29 @@ export function SessionFollowupDock(props: {
         <div class="min-w-0 flex-1">
           <div class="text-13-medium text-text-strong">Pending messages</div>
           <Show
-            when={props.blockedBySteers}
+            when={props.editing}
             fallback={
-              <Show when={props.paused}>
-                <div class="text-12-regular text-text-weak">Pending delivery is paused.</div>
+              <Show
+                when={props.blockedBySteers}
+                fallback={
+                  <Show when={props.paused}>
+                    <div class="text-12-regular text-text-weak">Pending delivery is paused.</div>
+                  </Show>
+                }
+              >
+                <div class="text-12-regular text-text-weak">Resolve steer items before resuming.</div>
               </Show>
             }
           >
-            <div class="text-12-regular text-text-weak">Resolve steer items before resuming.</div>
+            <div class="text-12-regular text-text-weak">Finish editing the pending message first.</div>
           </Show>
         </div>
-        <Show when={props.blockedBySteers}>
+        <Show when={props.blockedBySteers && !props.editing}>
           <Button size="small" variant="secondary" disabled={props.loading} onClick={props.onMoveAllSteersToQueue}>
             Move steers to Queue
           </Button>
         </Show>
-        <Show when={props.paused && !props.blockedBySteers}>
+        <Show when={props.paused && !props.blockedBySteers && !props.editing}>
           <Button size="small" variant="secondary" disabled={props.loading} onClick={props.onResume}>
             Resume
           </Button>
@@ -141,7 +151,12 @@ function Lane(props: {
                     <div class="text-12-regular text-text-weak">Editing</div>
                   </Show>
                 </div>
-                <Button size="small" variant="secondary" disabled={props.loading} onClick={() => props.onMoveLane(item.id)}>
+                <Button
+                  size="small"
+                  variant="secondary"
+                  disabled={props.loading || item.disableMoveLane}
+                  onClick={() => props.onMoveLane(item.id)}
+                >
                   {props.moveLabel}
                 </Button>
                 <Button
@@ -156,7 +171,7 @@ function Lane(props: {
                   icon="trash"
                   size="small"
                   variant="ghost"
-                  disabled={props.loading}
+                  disabled={props.loading || item.disableDelete}
                   onClick={() => props.onDelete(item.id)}
                   aria-label="Delete"
                 />

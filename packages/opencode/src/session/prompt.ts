@@ -1739,8 +1739,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         )
 
       yield* bus.subscribeCallback(SessionStatus.Event.Status, (evt) => {
-        if (evt.properties.status.type !== "idle") return
-        run.fork(pumpWithErrorHandling(evt.properties.sessionID))
+        run.fork(
+          Effect.gen(function* () {
+            if (evt.properties.status.type !== "idle") return
+            yield* pending.markSteersBlocked(evt.properties.sessionID)
+            yield* pumpWithErrorHandling(evt.properties.sessionID)
+          }),
+        )
       })
 
       yield* bus.subscribeCallback(SessionPending.Event.Updated, (evt) => {

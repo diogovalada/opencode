@@ -566,6 +566,7 @@ export type SessionPendingItem = {
 
 export type SessionPending = {
   paused: boolean
+  blockedSteers: boolean
   editing?: string
   steer: Array<SessionPendingItem>
   queue: Array<SessionPendingItem>

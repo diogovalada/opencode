@@ -712,7 +712,7 @@ export const SessionRoutes = lazy(() =>
       ),
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
-        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.pause(sessionID)))
+        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.pause(sessionID, { blockSteers: true })))
         await SessionPrompt.cancel(sessionID)
         return c.json(true)
       },

@@ -494,7 +494,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
           return last.time.completed ? "idle" : "working"
         },
         pending(sessionID: string) {
-          return store.session_pending[sessionID] ?? { paused: false, steer: [], queue: [] }
+          return store.session_pending[sessionID] ?? { paused: false, blockedSteers: false, steer: [], queue: [] }
         },
         async sync(sessionID: string) {
           if (fullSyncedSessions.has(sessionID)) return
@@ -512,7 +512,8 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
               if (match.found) draft.session[match.index] = session.data!
               if (!match.found) draft.session.splice(match.index, 0, session.data!)
               draft.todo[sessionID] = todo.data ?? []
-              draft.session_pending[sessionID] = pending.data ?? { paused: false, steer: [], queue: [] }
+              draft.session_pending[sessionID] =
+                pending.data ?? { paused: false, blockedSteers: false, steer: [], queue: [] }
               draft.message[sessionID] = messages.data!.map((x) => x.info)
               for (const message of messages.data!) {
                 draft.part[message.info.id] = message.parts

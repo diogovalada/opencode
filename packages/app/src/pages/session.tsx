@@ -71,7 +71,7 @@ import { same } from "@/utils/same"
 import { formatServerError } from "@/utils/server-errors"
 
 const emptyUserMessages: UserMessage[] = []
-const emptyPending: SessionPending = { paused: false, steer: [], queue: [] }
+const emptyPending: SessionPending = { paused: false, blockedSteers: false, steer: [], queue: [] }
 
 type ChangeMode = "git" | "branch" | "turn"
 type VcsMode = "git" | "branch"
@@ -1807,6 +1807,20 @@ export default function Page() {
     return next.editing === undefined
   }
 
+  const cancelFollowupEdit = async () => {
+    const sessionID = params.id
+    const itemID = currentPending().editing
+    if (!sessionID || !itemID) return false
+    const next = await withPendingMutation(sessionID, () =>
+      sdk.client.session.pendingEditCancel({
+        sessionID,
+        itemID,
+      }),
+    )
+    setPendingFollowups("editLoaded", sessionID, undefined)
+    return next.editing === undefined
+  }
+
   const halt = (sessionID: string) =>
     busy(sessionID) ? sdk.client.session.abort({ sessionID }).catch(() => {}) : Promise.resolve()
 
@@ -1911,9 +1925,7 @@ export default function Page() {
   }
 
   const pendingBlockedBySteers = createMemo(() => {
-    const sessionID = params.id
-    if (!sessionID) return false
-    return currentPending().paused && !busy(sessionID) && currentPending().steer.length > 0
+    return currentPending().blockedSteers
   })
 
   const pendingLoading = createMemo(() => {
@@ -1927,15 +1939,23 @@ export default function Page() {
     return text.length > 0 || prompt.current().some((part) => part.type === "image") || prompt.context.items().length > 0
   })
 
-  const pendingRows = (items: SessionPendingItem[]) =>
-    items.map((item, index) => ({
+  const pendingRows = (lane: "steer" | "queue", items: SessionPendingItem[]) => {
+    const sessionID = params.id
+    const editingID = currentPending().editing
+    const locked = pendingLoading() || !!editingID
+    const canPromote = lane === "steer" || (!!sessionID && busy(sessionID))
+
+    return items.map((item, index) => ({
       id: item.id,
       text: item.draft.preview,
-      editing: currentPending().editing === item.id,
-      disableUp: index === 0,
-      disableDown: index === items.length - 1,
-      disableEdit: composerHasDraft() || pendingLoading(),
+      editing: editingID === item.id,
+      disableUp: locked || index === 0,
+      disableDown: locked || index === items.length - 1,
+      disableMoveLane: locked || !canPromote,
+      disableEdit: !!editingID || composerHasDraft() || pendingLoading(),
+      disableDelete: locked,
     }))
+  }
 
   createResizeObserver(
     () => promptDock,
@@ -2117,10 +2137,11 @@ export default function Page() {
                     queue: queueEnabled,
                     pending: {
                       paused: currentPending().paused,
+                      editing: !!currentPending().editing,
                       blockedBySteers: pendingBlockedBySteers(),
                       loading: pendingLoading(),
-                      steer: pendingRows(currentPending().steer),
-                      queue: pendingRows(currentPending().queue),
+                      steer: pendingRows("steer", currentPending().steer),
+                      queue: pendingRows("queue", currentPending().queue),
                       onResume: () => {
                         void resumePending()
                       },
@@ -2149,6 +2170,7 @@ export default function Page() {
                     onAbort: () => {
                       void refreshPending(params.id!, { force: true })
                     },
+                    onEditCancel: cancelFollowupEdit,
                     onEditSubmit: commitFollowupEdit,
                     onEditLoaded: clearFollowupEdit,
                   }

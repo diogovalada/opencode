@@ -30,6 +30,7 @@ export function SessionComposerRegion(props: {
     queue: () => boolean
     pending: {
       paused: boolean
+      editing: boolean
       blockedBySteers: boolean
       loading: boolean
       steer: {
@@ -38,7 +39,9 @@ export function SessionComposerRegion(props: {
         editing?: boolean
         disableUp: boolean
         disableDown: boolean
+        disableMoveLane: boolean
         disableEdit: boolean
+        disableDelete: boolean
       }[]
       queue: {
         id: string
@@ -46,7 +49,9 @@ export function SessionComposerRegion(props: {
         editing?: boolean
         disableUp: boolean
         disableDown: boolean
+        disableMoveLane: boolean
         disableEdit: boolean
+        disableDelete: boolean
       }[]
       onResume: () => void
       onMoveAllSteersToQueue: () => void
@@ -60,6 +65,7 @@ export function SessionComposerRegion(props: {
     edit?: { id: string; prompt: FollowupDraft["prompt"]; context: FollowupDraft["context"] }
     onQueue: (draft: FollowupDraft) => void
     onAbort: () => void
+    onEditCancel: () => Promise<boolean> | boolean
     onEditSubmit: (draft: FollowupDraft) => Promise<boolean> | boolean
     onEditLoaded: () => void
   }
@@ -267,6 +273,7 @@ export function SessionComposerRegion(props: {
               <Show when={props.followup && (props.followup.pending.steer.length || props.followup.pending.queue.length)}>
                 <SessionFollowupDock
                   paused={props.followup!.pending.paused}
+                  editing={props.followup!.pending.editing}
                   blockedBySteers={props.followup!.pending.blockedBySteers}
                   loading={props.followup!.pending.loading}
                   steer={props.followup!.pending.steer}
@@ -291,6 +298,7 @@ export function SessionComposerRegion(props: {
                       editingID={props.followup?.editingID}
                       edit={props.followup?.edit}
                       onEditLoaded={props.followup?.onEditLoaded}
+                      onEditCancel={props.followup?.onEditCancel}
                       onEditSubmit={props.followup?.onEditSubmit}
                       shouldQueue={props.followup?.queue}
                       onQueue={props.followup?.onQueue}

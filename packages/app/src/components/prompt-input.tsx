@@ -64,6 +64,7 @@ interface PromptInputProps {
   editingID?: string
   edit?: { id: string; prompt: Prompt; context: FollowupDraft["context"] }
   onEditLoaded?: () => void
+  onEditCancel?: () => Promise<boolean> | boolean
   onEditSubmit?: (draft: FollowupDraft) => Promise<boolean> | boolean
   shouldQueue?: () => boolean
   onQueue?: (draft: FollowupDraft) => void
@@ -1428,25 +1429,55 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 "pointer-events": buttonsSpring() > 0.5 ? "auto" : "none",
               }}
             >
-              <TooltipKeybind
-                placement="top"
-                title={language.t("prompt.action.attachFile")}
-                keybind={command.keybind("file.attach")}
+              <Show
+                when={props.editingID}
+                fallback={
+                  <TooltipKeybind
+                    placement="top"
+                    title={language.t("prompt.action.attachFile")}
+                    keybind={command.keybind("file.attach")}
+                  >
+                    <Button
+                      data-action="prompt-attach"
+                      type="button"
+                      variant="ghost"
+                      class="size-8 p-0"
+                      style={buttons()}
+                      onClick={pick}
+                      disabled={store.mode !== "normal"}
+                      tabIndex={store.mode === "normal" ? undefined : -1}
+                      aria-label={language.t("prompt.action.attachFile")}
+                    >
+                      <Icon name="plus" class="size-4.5" />
+                    </Button>
+                  </TooltipKeybind>
+                }
               >
-                <Button
-                  data-action="prompt-attach"
-                  type="button"
-                  variant="ghost"
-                  class="size-8 p-0"
-                  style={buttons()}
-                  onClick={pick}
-                  disabled={store.mode !== "normal"}
-                  tabIndex={store.mode === "normal" ? undefined : -1}
-                  aria-label={language.t("prompt.action.attachFile")}
-                >
-                  <Icon name="plus" class="size-4.5" />
-                </Button>
-              </TooltipKeybind>
+                <Tooltip placement="top" value="Cancel edit">
+                  <Button
+                    data-action="prompt-edit-cancel"
+                    type="button"
+                    variant="ghost"
+                    class="size-8 p-0"
+                    style={buttons()}
+                    onClick={async () => {
+                      const ok = await props.onEditCancel?.()
+                      if (ok !== false) {
+                        prompt.reset()
+                        prompt.context.reset()
+                        setStore("mode", "normal")
+                        setStore("popover", null)
+                        queueScroll()
+                      }
+                    }}
+                    disabled={store.mode !== "normal"}
+                    tabIndex={store.mode === "normal" ? undefined : -1}
+                    aria-label="Cancel edit"
+                  >
+                    <Icon name="x" class="size-4.5" />
+                  </Button>
+                </Tooltip>
+              </Show>
             </div>
           </div>
         </div>
