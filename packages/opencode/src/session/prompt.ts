@@ -49,6 +49,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { makeRuntime } from "@/effect/run-service"
 import { TaskTool, type TaskPromptOps } from "@/tool/task"
 import { SessionRunState } from "./run-state"
+import { SessionPending } from "./pending"
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -104,6 +105,7 @@ export namespace SessionPrompt {
       const revert = yield* SessionRevert.Service
       const sys = yield* SystemPrompt.Service
       const llm = yield* LLM.Service
+      const pending = yield* SessionPending.Service
 
       const run = {
         promise: <A, E>(effect: Effect.Effect<A, E>) =>
@@ -1270,22 +1272,27 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         return { info, parts }
       }, Effect.scoped)
 
+      const submitPromptInput = Effect.fn("SessionPrompt.submitPromptInput")(function* (input: PromptInput) {
+        const session = yield* sessions.get(input.sessionID)
+        yield* revert.cleanup(session)
+        const message = yield* createUserMessage(input)
+        yield* sessions.touch(input.sessionID)
+
+        const permissions: Permission.Ruleset = []
+        for (const [t, enabled] of Object.entries(input.tools ?? {})) {
+          permissions.push({ permission: t, action: enabled ? "allow" : "deny", pattern: "*" })
+        }
+        if (permissions.length > 0) {
+          session.permission = permissions
+          yield* sessions.setPermission({ sessionID: session.id, permission: permissions })
+        }
+
+        return message
+      })
+
       const prompt: (input: PromptInput) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
         function* (input: PromptInput) {
-          const session = yield* sessions.get(input.sessionID)
-          yield* revert.cleanup(session)
-          const message = yield* createUserMessage(input)
-          yield* sessions.touch(input.sessionID)
-
-          const permissions: Permission.Ruleset = []
-          for (const [t, enabled] of Object.entries(input.tools ?? {})) {
-            permissions.push({ permission: t, action: enabled ? "allow" : "deny", pattern: "*" })
-          }
-          if (permissions.length > 0) {
-            session.permission = permissions
-            yield* sessions.setPermission({ sessionID: session.id, permission: permissions })
-          }
-
+          const message = yield* submitPromptInput(input)
           if (input.noReply === true) return message
           return yield* loop({ sessionID: input.sessionID })
         },
@@ -1310,6 +1317,17 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           while (true) {
             yield* status.set(sessionID, { type: "busy" })
             yield* slog.info("loop", { step })
+
+            const steer = yield* pending.takeSteer(sessionID)
+            if (steer) {
+              yield* submitPendingItem(sessionID, steer, { noReply: true }).pipe(
+                Effect.catchAll((error) =>
+                  pending.restore(sessionID, steer).pipe(
+                    Effect.zipRight(Effect.fail(error)),
+                  ),
+                ),
+              )
+            }
 
             let msgs = yield* MessageV2.filterCompactedEffect(sessionID)
 
@@ -1540,8 +1558,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         },
       )
 
-      const command = Effect.fn("SessionPrompt.command")(function* (input: CommandInput) {
-        yield* elog.info("command", { sessionID: input.sessionID, command: input.command, agent: input.agent })
+      const buildCommandPrompt = Effect.fn("SessionPrompt.buildCommandPrompt")(function* (input: CommandInput) {
         const cmd = yield* commands.get(input.command)
         if (!cmd) {
           const available = (yield* commands.list()).map((c) => c.name)
@@ -1639,13 +1656,24 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           { parts },
         )
 
-        const result = yield* prompt({
+        return {
           sessionID: input.sessionID,
           messageID: input.messageID,
           model: userModel,
           agent: userAgent,
           parts,
           variant: input.variant,
+        } satisfies PromptInput
+      })
+
+      const runCommand = Effect.fn("SessionPrompt.runCommand")(function* (
+        input: CommandInput,
+        options?: { noReply?: boolean },
+      ) {
+        const prepared = yield* buildCommandPrompt(input)
+        const result = yield* prompt({
+          ...prepared,
+          noReply: options?.noReply,
         })
         yield* bus.publish(Command.Event.Executed, {
           name: input.command,
@@ -1656,11 +1684,75 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         return result
       })
 
+      const submitPendingItem = Effect.fn("SessionPrompt.submitPendingItem")(function* (
+        sessionID: SessionID,
+        item: SessionPending.Item,
+        options?: { noReply?: boolean },
+      ) {
+        if (item.draft.kind === "prompt") {
+          return yield* prompt({
+            ...item.draft.request,
+            sessionID,
+            noReply: options?.noReply,
+          })
+        }
+        return yield* runCommand(
+          {
+            ...item.draft.request,
+            sessionID,
+          },
+          options,
+        )
+      })
+
+      const pumpPendingQueue = Effect.fn("SessionPrompt.pumpPendingQueue")(function* (sessionID: SessionID) {
+        const item = yield* pending.takeQueue(sessionID)
+        if (!item) return
+        yield* submitPendingItem(sessionID, item).pipe(
+          Effect.catchAll((error) =>
+            pending.restore(sessionID, item).pipe(
+              Effect.zipRight(Effect.fail(error)),
+            ),
+          ),
+        )
+      })
+
+      const command = Effect.fn("SessionPrompt.command")(function* (input: CommandInput) {
+        yield* elog.info("command", { sessionID: input.sessionID, command: input.command, agent: input.agent })
+        return yield* runCommand(input)
+      })
+
       const promptOps: TaskPromptOps = {
         cancel: (sessionID) => run.fork(cancel(sessionID)),
         resolvePromptParts: (template) => resolvePromptParts(template),
         prompt: (input) => prompt(input),
       }
+
+      const pumpWithErrorHandling = (sessionID: SessionID) =>
+        pumpPendingQueue(sessionID).pipe(
+          Effect.catchAll((error) =>
+            bus.publish(Session.Event.Error, {
+              sessionID,
+              error: new NamedError.Unknown({ message: error instanceof Error ? error.message : String(error) }).toObject(),
+            }),
+          ),
+        )
+
+      yield* bus.subscribeCallback(SessionStatus.Event.Status, (evt) => {
+        if (evt.properties.status.type !== "idle") return
+        run.fork(pumpWithErrorHandling(evt.properties.sessionID))
+      })
+
+      yield* bus.subscribeCallback(SessionPending.Event.Updated, (evt) => {
+        run.fork(
+          Effect.gen(function* () {
+            if (evt.properties.pending.paused || evt.properties.pending.steer.length > 0) return
+            const current = yield* status.get(evt.properties.sessionID)
+            if (current.type !== "idle") return
+            yield* pumpWithErrorHandling(evt.properties.sessionID)
+          }),
+        )
+      })
 
       return Service.of({
         cancel,
@@ -1676,6 +1768,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
   export const defaultLayer = Layer.suspend(() =>
     layer.pipe(
       Layer.provide(SessionRunState.defaultLayer),
+      Layer.provide(SessionPending.defaultLayer),
       Layer.provide(SessionStatus.defaultLayer),
       Layer.provide(SessionCompaction.defaultLayer),
       Layer.provide(SessionProcessor.defaultLayer),

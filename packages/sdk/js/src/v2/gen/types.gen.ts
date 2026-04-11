@@ -469,6 +469,116 @@ export type EventTodoUpdated = {
   }
 }
 
+export type SessionPendingLane = "steer" | "queue"
+
+export type SessionPendingSelection = {
+  startLine: number
+  startChar: number
+  endLine: number
+  endChar: number
+}
+
+export type SessionPendingComposer =
+  | {
+      prompt: Array<
+        | {
+            type: "text"
+            content: string
+            start: number
+            end: number
+          }
+        | {
+            type: "file"
+            content: string
+            start: number
+            end: number
+            path: string
+            selection?: SessionPendingSelection
+          }
+        | {
+            type: "agent"
+            content: string
+            start: number
+            end: number
+            name: string
+          }
+        | {
+            type: "image"
+            id: string
+            filename: string
+            mime: string
+            dataUrl: string
+          }
+      >
+      context: Array<{
+        key: string
+        type: "file"
+        path: string
+        selection?: SessionPendingSelection
+        comment?: string
+        commentID?: string
+        commentOrigin?: "review" | "file"
+        preview?: string
+      }>
+    }
+
+export type SessionPendingDraft =
+  | {
+      kind: "prompt"
+      preview: string
+      composer: SessionPendingComposer
+      request: {
+        model?: {
+          providerID: string
+          modelID: string
+        }
+        agent?: string
+        tools?: Record<string, boolean>
+        format?: OutputFormat
+        system?: string
+        variant?: string
+        parts: Array<TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput>
+      }
+    }
+  | {
+      kind: "command"
+      preview: string
+      composer: SessionPendingComposer
+      request: {
+        agent?: string
+        model?: string
+        arguments: string
+        command: string
+        variant?: string
+        parts?: Array<FilePartInput>
+      }
+    }
+
+export type SessionPendingItem = {
+  id: string
+  lane: SessionPendingLane
+  draft: SessionPendingDraft
+  time: {
+    created: number
+    updated: number
+  }
+}
+
+export type SessionPending = {
+  paused: boolean
+  editing?: string
+  steer: Array<SessionPendingItem>
+  queue: Array<SessionPendingItem>
+}
+
+export type EventSessionPendingUpdated = {
+  type: "session.pending.updated"
+  properties: {
+    sessionID: string
+    pending: SessionPending
+  }
+}
+
 export type EventWorktreeReady = {
   type: "worktree.ready"
   properties: {
@@ -1004,6 +1114,7 @@ export type Event =
   | EventSessionStatus
   | EventSessionIdle
   | EventSessionCompacted
+  | EventSessionPendingUpdated
   | EventTodoUpdated
   | EventWorktreeReady
   | EventWorktreeFailed
@@ -3369,6 +3480,297 @@ export type SessionTodoResponses = {
 }
 
 export type SessionTodoResponse = SessionTodoResponses[keyof SessionTodoResponses]
+
+export type SessionPendingData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/pending"
+}
+
+export type SessionPendingErrors = {
+  400: BadRequestError
+  404: NotFoundError
+}
+
+export type SessionPendingError = SessionPendingErrors[keyof SessionPendingErrors]
+
+export type SessionPendingResponses = {
+  200: SessionPending
+}
+
+export type SessionPendingResponse = SessionPendingResponses[keyof SessionPendingResponses]
+
+export type SessionPendingAddData = {
+  body?: {
+    lane: SessionPendingLane
+    draft: SessionPendingDraft
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/pending"
+}
+
+export type SessionPendingAddErrors = {
+  400: BadRequestError
+  404: NotFoundError
+}
+
+export type SessionPendingAddError = SessionPendingAddErrors[keyof SessionPendingAddErrors]
+
+export type SessionPendingAddResponses = {
+  200: SessionPending
+}
+
+export type SessionPendingAddResponse = SessionPendingAddResponses[keyof SessionPendingAddResponses]
+
+export type SessionPendingDeleteData = {
+  body?: never
+  path: {
+    sessionID: string
+    itemID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/pending/{itemID}"
+}
+
+export type SessionPendingDeleteErrors = {
+  400: BadRequestError
+  404: NotFoundError
+}
+
+export type SessionPendingDeleteError = SessionPendingDeleteErrors[keyof SessionPendingDeleteErrors]
+
+export type SessionPendingDeleteResponses = {
+  200: SessionPending
+}
+
+export type SessionPendingDeleteResponse = SessionPendingDeleteResponses[keyof SessionPendingDeleteResponses]
+
+export type SessionPendingMoveUpData = {
+  body?: never
+  path: {
+    sessionID: string
+    itemID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/pending/{itemID}/move_up"
+}
+
+export type SessionPendingMoveUpErrors = {
+  400: BadRequestError
+  404: NotFoundError
+}
+
+export type SessionPendingMoveUpError = SessionPendingMoveUpErrors[keyof SessionPendingMoveUpErrors]
+
+export type SessionPendingMoveUpResponses = {
+  200: SessionPending
+}
+
+export type SessionPendingMoveUpResponse = SessionPendingMoveUpResponses[keyof SessionPendingMoveUpResponses]
+
+export type SessionPendingMoveDownData = {
+  body?: never
+  path: {
+    sessionID: string
+    itemID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/pending/{itemID}/move_down"
+}
+
+export type SessionPendingMoveDownErrors = {
+  400: BadRequestError
+  404: NotFoundError
+}
+
+export type SessionPendingMoveDownError = SessionPendingMoveDownErrors[keyof SessionPendingMoveDownErrors]
+
+export type SessionPendingMoveDownResponses = {
+  200: SessionPending
+}
+
+export type SessionPendingMoveDownResponse = SessionPendingMoveDownResponses[keyof SessionPendingMoveDownResponses]
+
+export type SessionPendingMoveLaneData = {
+  body?: {
+    lane: SessionPendingLane
+  }
+  path: {
+    sessionID: string
+    itemID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/pending/{itemID}/move_lane"
+}
+
+export type SessionPendingMoveLaneErrors = {
+  400: BadRequestError
+  404: NotFoundError
+}
+
+export type SessionPendingMoveLaneError = SessionPendingMoveLaneErrors[keyof SessionPendingMoveLaneErrors]
+
+export type SessionPendingMoveLaneResponses = {
+  200: SessionPending
+}
+
+export type SessionPendingMoveLaneResponse = SessionPendingMoveLaneResponses[keyof SessionPendingMoveLaneResponses]
+
+export type SessionPendingEditStartData = {
+  body?: never
+  path: {
+    sessionID: string
+    itemID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/pending/{itemID}/edit_start"
+}
+
+export type SessionPendingEditStartErrors = {
+  400: BadRequestError
+  404: NotFoundError
+}
+
+export type SessionPendingEditStartError = SessionPendingEditStartErrors[keyof SessionPendingEditStartErrors]
+
+export type SessionPendingEditStartResponses = {
+  200: SessionPending
+}
+
+export type SessionPendingEditStartResponse = SessionPendingEditStartResponses[keyof SessionPendingEditStartResponses]
+
+export type SessionPendingEditCommitData = {
+  body?: {
+    draft: SessionPendingDraft
+  }
+  path: {
+    sessionID: string
+    itemID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/pending/{itemID}/edit_commit"
+}
+
+export type SessionPendingEditCommitErrors = {
+  400: BadRequestError
+  404: NotFoundError
+}
+
+export type SessionPendingEditCommitError = SessionPendingEditCommitErrors[keyof SessionPendingEditCommitErrors]
+
+export type SessionPendingEditCommitResponses = {
+  200: SessionPending
+}
+
+export type SessionPendingEditCommitResponse = SessionPendingEditCommitResponses[keyof SessionPendingEditCommitResponses]
+
+export type SessionPendingEditCancelData = {
+  body?: never
+  path: {
+    sessionID: string
+    itemID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/pending/{itemID}/edit_cancel"
+}
+
+export type SessionPendingEditCancelErrors = {
+  400: BadRequestError
+  404: NotFoundError
+}
+
+export type SessionPendingEditCancelError = SessionPendingEditCancelErrors[keyof SessionPendingEditCancelErrors]
+
+export type SessionPendingEditCancelResponses = {
+  200: SessionPending
+}
+
+export type SessionPendingEditCancelResponse = SessionPendingEditCancelResponses[keyof SessionPendingEditCancelResponses]
+
+export type SessionPendingResumeData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/pending/resume"
+}
+
+export type SessionPendingResumeErrors = {
+  400: BadRequestError
+  404: NotFoundError
+}
+
+export type SessionPendingResumeError = SessionPendingResumeErrors[keyof SessionPendingResumeErrors]
+
+export type SessionPendingResumeResponses = {
+  200: SessionPending
+}
+
+export type SessionPendingResumeResponse = SessionPendingResumeResponses[keyof SessionPendingResumeResponses]
+
+export type SessionPendingMoveAllSteersToQueueData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/pending/move_all_steers_to_queue"
+}
+
+export type SessionPendingMoveAllSteersToQueueErrors = {
+  400: BadRequestError
+  404: NotFoundError
+}
+
+export type SessionPendingMoveAllSteersToQueueError =
+  SessionPendingMoveAllSteersToQueueErrors[keyof SessionPendingMoveAllSteersToQueueErrors]
+
+export type SessionPendingMoveAllSteersToQueueResponses = {
+  200: SessionPending
+}
+
+export type SessionPendingMoveAllSteersToQueueResponse =
+  SessionPendingMoveAllSteersToQueueResponses[keyof SessionPendingMoveAllSteersToQueueResponses]
 
 export type SessionInitData = {
   body?: {

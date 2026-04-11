@@ -13,6 +13,7 @@ import { SessionShare } from "@/share/session"
 import { SessionStatus } from "@/session/status"
 import { SessionSummary } from "@/session/summary"
 import { Todo } from "../../session/todo"
+import { SessionPending } from "../../session/pending"
 import { AppRuntime } from "../../effect/app-runtime"
 import { Agent } from "../../agent/agent"
 import { Snapshot } from "@/snapshot"
@@ -188,6 +189,318 @@ export const SessionRoutes = lazy(() =>
         const sessionID = c.req.valid("param").sessionID
         const todos = await AppRuntime.runPromise(Todo.Service.use((svc) => svc.get(sessionID)))
         return c.json(todos)
+      },
+    )
+    .get(
+      "/:sessionID/pending",
+      describeRoute({
+        summary: "Get pending follow-ups",
+        description: "Retrieve the server-owned pending steer and queue lanes for a session.",
+        operationId: "session.pending",
+        responses: {
+          200: {
+            description: "Pending follow-up state",
+            content: {
+              "application/json": {
+                schema: resolver(SessionPending.Info),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator(
+        "param",
+        z.object({
+          sessionID: SessionID.zod,
+        }),
+      ),
+      async (c) => {
+        const sessionID = c.req.valid("param").sessionID
+        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(sessionID)))
+        return c.json(pending)
+      },
+    )
+    .post(
+      "/:sessionID/pending",
+      describeRoute({
+        summary: "Add pending follow-up",
+        description: "Create a new pending follow-up in the steer or queue lane for a session.",
+        operationId: "session.pending_add",
+        responses: {
+          200: {
+            description: "Updated pending follow-up state",
+            content: {
+              "application/json": {
+                schema: resolver(SessionPending.Info),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator(
+        "param",
+        z.object({
+          sessionID: SessionID.zod,
+        }),
+      ),
+      validator("json", SessionPending.AddInput.omit({ sessionID: true })),
+      async (c) => {
+        const sessionID = c.req.valid("param").sessionID
+        const body = c.req.valid("json")
+        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.add({ ...body, sessionID })))
+        return c.json(pending)
+      },
+    )
+    .delete(
+      "/:sessionID/pending/:itemID",
+      describeRoute({
+        summary: "Delete pending follow-up",
+        description: "Delete a pending follow-up item from either lane.",
+        operationId: "session.pending_delete",
+        responses: {
+          200: {
+            description: "Updated pending follow-up state",
+            content: {
+              "application/json": {
+                schema: resolver(SessionPending.Info),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator("param", SessionPending.ItemInput),
+      async (c) => {
+        const pending = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) => svc.remove(c.req.valid("param"))),
+        )
+        return c.json(pending)
+      },
+    )
+    .post(
+      "/:sessionID/pending/:itemID/move_up",
+      describeRoute({
+        summary: "Move pending item up",
+        description: "Move a pending follow-up one slot earlier inside its current lane.",
+        operationId: "session.pending_move_up",
+        responses: {
+          200: {
+            description: "Updated pending follow-up state",
+            content: {
+              "application/json": {
+                schema: resolver(SessionPending.Info),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator("param", SessionPending.ItemInput),
+      async (c) => {
+        const pending = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) => svc.moveUp(c.req.valid("param"))),
+        )
+        return c.json(pending)
+      },
+    )
+    .post(
+      "/:sessionID/pending/:itemID/move_down",
+      describeRoute({
+        summary: "Move pending item down",
+        description: "Move a pending follow-up one slot later inside its current lane.",
+        operationId: "session.pending_move_down",
+        responses: {
+          200: {
+            description: "Updated pending follow-up state",
+            content: {
+              "application/json": {
+                schema: resolver(SessionPending.Info),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator("param", SessionPending.ItemInput),
+      async (c) => {
+        const pending = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) => svc.moveDown(c.req.valid("param"))),
+        )
+        return c.json(pending)
+      },
+    )
+    .post(
+      "/:sessionID/pending/:itemID/move_lane",
+      describeRoute({
+        summary: "Move pending item between lanes",
+        description: "Move a pending follow-up between the queue and steer lanes.",
+        operationId: "session.pending_move_lane",
+        responses: {
+          200: {
+            description: "Updated pending follow-up state",
+            content: {
+              "application/json": {
+                schema: resolver(SessionPending.Info),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator("param", SessionPending.ItemInput),
+      validator("json", z.object({ lane: SessionPending.Lane })),
+      async (c) => {
+        const params = c.req.valid("param")
+        const body = c.req.valid("json")
+        const pending = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) => svc.moveLane({ ...params, lane: body.lane })),
+        )
+        return c.json(pending)
+      },
+    )
+    .post(
+      "/:sessionID/pending/:itemID/edit_start",
+      describeRoute({
+        summary: "Start editing a pending follow-up",
+        description: "Mark one pending follow-up as being edited and pause pending delivery.",
+        operationId: "session.pending_edit_start",
+        responses: {
+          200: {
+            description: "Updated pending follow-up state",
+            content: {
+              "application/json": {
+                schema: resolver(SessionPending.Info),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator("param", SessionPending.ItemInput),
+      async (c) => {
+        const pending = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) => svc.startEdit(c.req.valid("param"))),
+        )
+        return c.json(pending)
+      },
+    )
+    .post(
+      "/:sessionID/pending/:itemID/edit_commit",
+      describeRoute({
+        summary: "Save edits to a pending follow-up",
+        description: "Replace a pending follow-up draft and keep the scheduler paused until resume.",
+        operationId: "session.pending_edit_commit",
+        responses: {
+          200: {
+            description: "Updated pending follow-up state",
+            content: {
+              "application/json": {
+                schema: resolver(SessionPending.Info),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator("param", SessionPending.ItemInput),
+      validator("json", z.object({ draft: SessionPending.Draft })),
+      async (c) => {
+        const params = c.req.valid("param")
+        const body = c.req.valid("json")
+        const pending = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) => svc.commitEdit({ ...params, draft: body.draft })),
+        )
+        return c.json(pending)
+      },
+    )
+    .post(
+      "/:sessionID/pending/:itemID/edit_cancel",
+      describeRoute({
+        summary: "Cancel editing a pending follow-up",
+        description: "End the active pending-edit session while keeping the scheduler paused.",
+        operationId: "session.pending_edit_cancel",
+        responses: {
+          200: {
+            description: "Updated pending follow-up state",
+            content: {
+              "application/json": {
+                schema: resolver(SessionPending.Info),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator("param", SessionPending.ItemInput),
+      async (c) => {
+        const pending = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) => svc.cancelEdit(c.req.valid("param"))),
+        )
+        return c.json(pending)
+      },
+    )
+    .post(
+      "/:sessionID/pending/resume",
+      describeRoute({
+        summary: "Resume pending follow-ups",
+        description: "Resume automatic pending delivery when the scheduler is unblocked.",
+        operationId: "session.pending_resume",
+        responses: {
+          200: {
+            description: "Updated pending follow-up state",
+            content: {
+              "application/json": {
+                schema: resolver(SessionPending.Info),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator(
+        "param",
+        z.object({
+          sessionID: SessionID.zod,
+        }),
+      ),
+      async (c) => {
+        const pending = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) => svc.resume(c.req.valid("param").sessionID)),
+        )
+        return c.json(pending)
+      },
+    )
+    .post(
+      "/:sessionID/pending/move_all_steers_to_queue",
+      describeRoute({
+        summary: "Resolve all steers into the queue",
+        description: "Move all pending steer items to the front of the queue lane.",
+        operationId: "session.pending_move_all_steers_to_queue",
+        responses: {
+          200: {
+            description: "Updated pending follow-up state",
+            content: {
+              "application/json": {
+                schema: resolver(SessionPending.Info),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator(
+        "param",
+        z.object({
+          sessionID: SessionID.zod,
+        }),
+      ),
+      async (c) => {
+        const pending = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) => svc.moveAllSteersToQueue(c.req.valid("param").sessionID)),
+        )
+        return c.json(pending)
       },
     )
     .post(
@@ -398,7 +711,9 @@ export const SessionRoutes = lazy(() =>
         }),
       ),
       async (c) => {
-        await SessionPrompt.cancel(c.req.valid("param").sessionID)
+        const sessionID = c.req.valid("param").sessionID
+        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.pause(sessionID)))
+        await SessionPrompt.cancel(sessionID)
         return c.json(true)
       },
     )
