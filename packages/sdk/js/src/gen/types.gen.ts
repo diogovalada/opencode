@@ -2400,6 +2400,39 @@ export type SessionAbortResponses = {
 
 export type SessionAbortResponse = SessionAbortResponses[keyof SessionAbortResponses]
 
+export type SessionStopData = {
+  body?: never
+  path: {
+    id: string
+  }
+  query?: {
+    directory?: string
+  }
+  url: "/session/{id}/stop"
+}
+
+export type SessionStopErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type SessionStopError = SessionStopErrors[keyof SessionStopErrors]
+
+export type SessionStopResponses = {
+  /**
+   * Stopped session
+   */
+  200: boolean
+}
+
+export type SessionStopResponse = SessionStopResponses[keyof SessionStopResponses]
+
 export type SessionUnshareData = {
   body?: never
   path: {

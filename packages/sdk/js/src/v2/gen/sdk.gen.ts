@@ -113,6 +113,8 @@ import type {
   QuestionReplyResponses,
   SessionAbortErrors,
   SessionAbortResponses,
+  SessionStopErrors,
+  SessionStopResponses,
   SessionChildrenErrors,
   SessionChildrenResponses,
   SessionCommandErrors,
@@ -1925,6 +1927,7 @@ export class Session2 extends HeyApiClient {
     parameters: {
       sessionID: string
       itemID: string
+      editorID?: string
       directory?: string
       workspace?: string
     },
@@ -1937,6 +1940,7 @@ export class Session2 extends HeyApiClient {
           args: [
             { in: "path", key: "sessionID" },
             { in: "path", key: "itemID" },
+            { in: "query", key: "editorID" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
           ],
@@ -2058,6 +2062,7 @@ export class Session2 extends HeyApiClient {
     parameters: {
       sessionID: string
       itemID: string
+      editorID: string
       directory?: string
       workspace?: string
     },
@@ -2072,6 +2077,7 @@ export class Session2 extends HeyApiClient {
             { in: "path", key: "itemID" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "body", key: "editorID" },
           ],
         },
       ],
@@ -2082,6 +2088,11 @@ export class Session2 extends HeyApiClient {
       url: "/session/{sessionID}/pending/{itemID}/edit_start",
       ...options,
       ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 
@@ -2089,6 +2100,7 @@ export class Session2 extends HeyApiClient {
     parameters: {
       sessionID: string
       itemID: string
+      editorID: string
       draft: any
       directory?: string
       workspace?: string
@@ -2104,6 +2116,7 @@ export class Session2 extends HeyApiClient {
             { in: "path", key: "itemID" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "body", key: "editorID" },
             { in: "body", key: "draft" },
           ],
         },
@@ -2127,6 +2140,7 @@ export class Session2 extends HeyApiClient {
     parameters: {
       sessionID: string
       itemID: string
+      editorID: string
       directory?: string
       workspace?: string
     },
@@ -2141,6 +2155,7 @@ export class Session2 extends HeyApiClient {
             { in: "path", key: "itemID" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "body", key: "editorID" },
           ],
         },
       ],
@@ -2151,6 +2166,11 @@ export class Session2 extends HeyApiClient {
       url: "/session/{sessionID}/pending/{itemID}/edit_cancel",
       ...options,
       ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 
@@ -2321,6 +2341,38 @@ export class Session2 extends HeyApiClient {
     )
     return (options?.client ?? this.client).post<SessionAbortResponses, SessionAbortErrors, ThrowOnError>({
       url: "/session/{sessionID}/abort",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Stop session
+   *
+   * Stop an active session and pause pending follow-ups, requiring explicit resolution or resume afterwards.
+   */
+  public stop<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SessionStopResponses, SessionStopErrors, ThrowOnError>({
+      url: "/session/{sessionID}/stop",
       ...options,
       ...params,
     })

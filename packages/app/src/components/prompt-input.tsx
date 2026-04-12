@@ -1,8 +1,8 @@
 import { useFilteredList } from "@opencode-ai/ui/hooks"
 import { useSpring } from "@opencode-ai/ui/motion-spring"
-import { createEffect, on, Component, Show, onCleanup, createMemo, createSignal } from "solid-js"
+import { batch, createEffect, on, Component, Show, onCleanup, createMemo, createSignal } from "solid-js"
 import { createStore } from "solid-js/store"
-import { useLocal } from "@/context/local"
+import { type ModelKey, useLocal } from "@/context/local"
 import { selectionFromLines, type SelectedLineRange, useFile } from "@/context/file"
 import {
   ContentPart,
@@ -62,12 +62,23 @@ interface PromptInputProps {
   newSessionWorktree?: string
   onNewSessionWorktreeReset?: () => void
   editingID?: string
-  edit?: { id: string; prompt: Prompt; context: FollowupDraft["context"] }
+  edit?: {
+    id: string
+    prompt: Prompt
+    context: FollowupDraft["context"]
+    agent?: string
+    model?: FollowupDraft["model"]
+    variant?: string
+    baseDraft?: FollowupDraft["pendingBaseDraft"]
+  }
   onEditLoaded?: () => void
   onEditCancel?: () => Promise<boolean> | boolean
   onEditSubmit?: (draft: FollowupDraft) => Promise<boolean> | boolean
-  shouldQueue?: () => boolean
-  onQueue?: (draft: FollowupDraft) => void
+  submitBlockedReason?: string
+  shouldQueue?: (event: Event) => boolean
+  shouldSteer?: () => boolean
+  onQueue?: (draft: FollowupDraft) => Promise<unknown> | unknown
+  onSteer?: (draft: FollowupDraft) => Promise<unknown> | unknown
   onAbort?: () => void
   onSubmit?: () => void
 }
@@ -106,6 +117,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const sdk = useSDK()
   const sync = useSync()
   const local = useLocal()
+  const [editSelection, setEditSelection] = createSignal<{
+    agent?: string
+    model?: ModelKey
+    variant: ReturnType<typeof local.model.variant.current>
+  }>()
   const files = useFile()
   const prompt = usePrompt()
   const layout = useLayout()
@@ -283,6 +299,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (store.mode === "shell") return 0
     return prompt.context.items().filter((item) => !!item.comment?.trim()).length
   })
+  const clearPromptContext = () => {
+    for (const item of prompt.context.items()) {
+      prompt.context.remove(item.key)
+    }
+  }
   const blank = createMemo(() => {
     const text = prompt
       .current()
@@ -290,7 +311,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       .join("")
     return text.trim().length === 0 && imageAttachments().length === 0 && commentCount() === 0
   })
+  const editing = createMemo(() => !!props.editingID)
   const stopping = createMemo(() => working() && blank())
+  const sendBlocked = createMemo(() => !!props.submitBlockedReason && !props.editingID)
   const tip = () => {
     if (stopping()) {
       return (
@@ -300,6 +323,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         </div>
       )
     }
+
+    if (sendBlocked()) return props.submitBlockedReason
 
     return (
       <div class="flex items-center gap-2">
@@ -404,6 +429,29 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         commentOrigin: item.origin,
         preview: item.preview,
       })),
+    )
+  }
+
+  const replaceEditComments = (items: FollowupDraft["context"]) => {
+    comments.replace(
+      items.flatMap((item, index) => {
+        const comment = item.comment?.trim()
+        const selection = item.selection
+        if (!comment || !selection) return []
+        const commentID = item.commentID ?? item.key
+        return [
+          {
+            id: commentID,
+            file: item.path,
+            selection: {
+              start: Math.min(selection.startLine, selection.endLine),
+              end: Math.max(selection.startLine, selection.endLine),
+            },
+            comment,
+            time: Date.now() + index,
+          },
+        ]
+      }),
     )
   }
 
@@ -1012,30 +1060,61 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   createEffect(
     on(
       () => props.edit?.id,
-      (id) => {
+      (id, prev) => {
         const edit = props.edit
+        if (!id) {
+          if (prev) {
+            const restoreSelection = editSelection()
+            if (restoreSelection) {
+              local.agent.set(restoreSelection.agent)
+              local.model.set(restoreSelection.model)
+              local.model.variant.set(restoreSelection.variant)
+            }
+          }
+          setEditSelection(undefined)
+          return
+        }
         if (!id || !edit) return
 
-        for (const item of prompt.context.items()) {
-          prompt.context.remove(item.key)
+        if (!prev) {
+          const model = local.model.current()
+          setEditSelection({
+            agent: local.agent.current()?.name,
+            model: model
+              ? {
+                  providerID: model.provider.id,
+                  modelID: model.id,
+                }
+              : undefined,
+            variant: local.model.variant.current(),
+          })
         }
 
+        clearPromptContext()
+        replaceEditComments(edit.context)
+
         for (const item of edit.context) {
+          const commentID = item.comment?.trim() ? (item.commentID ?? item.key) : undefined
           prompt.context.add({
             type: item.type,
             path: item.path,
             selection: item.selection,
             comment: item.comment,
-            commentID: item.commentID,
+            commentID,
             commentOrigin: item.commentOrigin,
             preview: item.preview,
           })
         }
 
-        setStore("mode", "normal")
-        setStore("popover", null)
-        setStore("historyIndex", -1)
-        setStore("savedPrompt", null)
+        batch(() => {
+          if (edit.agent !== undefined) local.agent.set(edit.agent)
+          if (edit.model !== undefined) local.model.set(edit.model)
+          if (edit.variant !== undefined || edit.baseDraft) local.model.variant.set(edit.variant)
+          setStore("mode", "normal")
+          setStore("popover", null)
+          setStore("historyIndex", -1)
+          setStore("savedPrompt", null)
+        })
         prompt.set(edit.prompt, promptLength(edit.prompt))
         requestAnimationFrame(() => {
           editorRef.focus()
@@ -1085,7 +1164,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const { abort, handleSubmit } = createPromptSubmit({
     info,
-    edit: () => (props.editingID ? { id: props.editingID } : undefined),
+    edit: () =>
+      props.editingID
+        ? {
+            id: props.editingID,
+            baseDraft: props.edit && props.edit.id === props.editingID ? props.edit.baseDraft : undefined,
+          }
+        : undefined,
     imageAttachments,
     commentCount,
     autoAccept: () => accepting(),
@@ -1102,8 +1187,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     setPopover: (popover) => setStore("popover", popover),
     newSessionWorktree: () => props.newSessionWorktree,
     onNewSessionWorktreeReset: props.onNewSessionWorktreeReset,
+    submitBlocked: sendBlocked,
     shouldQueue: props.shouldQueue,
+    shouldSteer: props.shouldSteer,
     onQueue: props.onQueue,
+    onSteer: props.onSteer,
     onEditSubmit: props.onEditSubmit,
     onAbort: props.onAbort,
     onSubmit: props.onSubmit,
@@ -1135,7 +1223,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       }
     }
 
-    if (event.key === "!" && store.mode === "normal") {
+    if (event.key === "!" && store.mode === "normal" && !props.editingID) {
       const cursorPosition = getCursorPosition(editorRef)
       if (cursorPosition === 0) {
         setStore("mode", "shell")
@@ -1160,7 +1248,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         return
       }
 
-      if (working()) {
+      if (working() && !props.editingID) {
         abort()
         event.preventDefault()
         event.stopPropagation()
@@ -1255,6 +1343,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault()
       if (event.repeat) return
+      if (sendBlocked() && !stopping()) return
       if (
         working() &&
         prompt
@@ -1409,7 +1498,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 <IconButton
                   data-action="prompt-submit"
                   type="submit"
-                  disabled={store.mode !== "normal" || (!working() && blank())}
+                  disabled={store.mode !== "normal" || (blank() && !working()) || (!stopping() && sendBlocked())}
                   tabIndex={store.mode === "normal" ? undefined : -1}
                   icon={stopping() ? "stop" : "arrow-up"}
                   variant="primary"
@@ -1453,7 +1542,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   </TooltipKeybind>
                 }
               >
-                <Tooltip placement="top" value="Cancel edit">
+                <Tooltip placement="top" value={language.t("prompt.action.cancelEdit")}>
                   <Button
                     data-action="prompt-edit-cancel"
                     type="button"
@@ -1461,20 +1550,21 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     class="size-8 p-0"
                     style={buttons()}
                     onClick={async () => {
-                      const ok = await props.onEditCancel?.()
-                      if (ok !== false) {
-                        prompt.reset()
-                        prompt.context.reset()
-                        setStore("mode", "normal")
-                        setStore("popover", null)
-                        queueScroll()
+                        const ok = await props.onEditCancel?.()
+                        if (ok !== false) {
+                          comments.clear()
+                          prompt.reset()
+                          clearPromptContext()
+                          setStore("mode", "normal")
+                          setStore("popover", null)
+                          queueScroll()
                       }
                     }}
                     disabled={store.mode !== "normal"}
                     tabIndex={store.mode === "normal" ? undefined : -1}
-                    aria-label="Cancel edit"
+                    aria-label={language.t("prompt.action.cancelEdit")}
                   >
-                    <Icon name="x" class="size-4.5" />
+                    <Icon name="close" class="size-4.5" />
                   </Button>
                 </Tooltip>
               </Show>

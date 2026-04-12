@@ -3,6 +3,8 @@ import { Button } from "@opencode-ai/ui/button"
 import { DockTray } from "@opencode-ai/ui/dock-surface"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
+import { Tooltip } from "@opencode-ai/ui/tooltip"
+import { useLanguage } from "@/context/language"
 
 type PendingRow = {
   id: string
@@ -12,6 +14,7 @@ type PendingRow = {
   disableDown: boolean
   disableMoveLane: boolean
   disableEdit: boolean
+  editHint?: string
   disableDelete: boolean
 }
 
@@ -30,6 +33,8 @@ export function SessionFollowupDock(props: {
   onEdit: (id: string) => void
   onDelete: (id: string) => void
 }) {
+  const language = useLanguage()
+
   return (
     <DockTray
       data-component="session-followup-dock"
@@ -41,7 +46,7 @@ export function SessionFollowupDock(props: {
     >
       <div class="px-3 pt-3 pb-2 flex items-center gap-2 border-b border-border-weak-base/70">
         <div class="min-w-0 flex-1">
-          <div class="text-13-medium text-text-strong">Pending messages</div>
+          <div class="text-13-medium text-text-strong">{language.t("session.followupDock.title")}</div>
           <Show
             when={props.editing}
             fallback={
@@ -49,36 +54,37 @@ export function SessionFollowupDock(props: {
                 when={props.blockedBySteers}
                 fallback={
                   <Show when={props.paused}>
-                    <div class="text-12-regular text-text-weak">Pending delivery is paused.</div>
+                    <div class="text-12-regular text-text-weak">{language.t("session.followupDock.paused")}</div>
                   </Show>
                 }
               >
-                <div class="text-12-regular text-text-weak">Resolve steer items before resuming.</div>
+                <div class="text-12-regular text-text-weak">{language.t("session.followupDock.blocked")}</div>
               </Show>
             }
           >
-            <div class="text-12-regular text-text-weak">Finish editing the pending message first.</div>
+            <div class="text-12-regular text-text-weak">{language.t("session.followupDock.editingBlocked")}</div>
           </Show>
         </div>
         <Show when={props.blockedBySteers && !props.editing}>
           <Button size="small" variant="secondary" disabled={props.loading} onClick={props.onMoveAllSteersToQueue}>
-            Move steers to Queue
+            {language.t("session.followupDock.moveAllSteersToQueue")}
           </Button>
         </Show>
         <Show when={props.paused && !props.blockedBySteers && !props.editing}>
           <Button size="small" variant="secondary" disabled={props.loading} onClick={props.onResume}>
-            Resume
+            {language.t("common.resume")}
           </Button>
         </Show>
       </div>
 
       <div class="px-3 pb-7 pt-3 flex flex-col gap-3 max-h-52 overflow-y-auto no-scrollbar">
         <Lane
-          title="Steer"
+          title={language.t("settings.general.row.followup.option.steer")}
           icon="arrow-right"
           items={props.steer}
           loading={props.loading}
-          moveLabel="Queue"
+          moveLabel={language.t("settings.general.row.followup.option.queue")}
+          emptyLabel={language.t("session.followupDock.emptySteer")}
           onMoveUp={props.onMoveUp}
           onMoveDown={props.onMoveDown}
           onMoveLane={(id) => props.onMoveLane(id, "queue")}
@@ -86,11 +92,12 @@ export function SessionFollowupDock(props: {
           onDelete={props.onDelete}
         />
         <Lane
-          title="Queue"
+          title={language.t("settings.general.row.followup.option.queue")}
           icon="arrow-down-to-line"
           items={props.queue}
           loading={props.loading}
-          moveLabel="Steer"
+          moveLabel={language.t("settings.general.row.followup.option.steer")}
+          emptyLabel={language.t("session.followupDock.emptyQueue")}
           onMoveUp={props.onMoveUp}
           onMoveDown={props.onMoveDown}
           onMoveLane={(id) => props.onMoveLane(id, "steer")}
@@ -108,12 +115,15 @@ function Lane(props: {
   items: PendingRow[]
   loading: boolean
   moveLabel: string
+  emptyLabel: string
   onMoveUp: (id: string) => void
   onMoveDown: (id: string) => void
   onMoveLane: (id: string) => void
   onEdit: (id: string) => void
   onDelete: (id: string) => void
 }) {
+  const language = useLanguage()
+
   return (
     <div class="flex flex-col gap-2">
       <div class="flex items-center gap-2 px-1">
@@ -123,32 +133,32 @@ function Lane(props: {
       </div>
       <Show
         when={props.items.length > 0}
-        fallback={<div class="px-1 text-12-regular text-text-muted">No pending {props.title.toLowerCase()} items.</div>}
+        fallback={<div class="px-1 text-12-regular text-text-muted">{props.emptyLabel}</div>}
       >
         <div class="flex flex-col gap-1.5">
           <For each={props.items}>
             {(item) => (
               <div class="flex items-center gap-2 rounded-md border border-border-weak-base bg-background-base px-2 py-2">
                 <IconButton
-                  icon="chevron-up"
+                  icon="arrow-up"
                   size="small"
                   variant="ghost"
                   disabled={props.loading || item.disableUp}
                   onClick={() => props.onMoveUp(item.id)}
-                  aria-label="Move up"
+                  aria-label={language.t("session.followupDock.moveUp")}
                 />
                 <IconButton
-                  icon="chevron-down"
+                  icon="arrow-down-to-line"
                   size="small"
                   variant="ghost"
                   disabled={props.loading || item.disableDown}
                   onClick={() => props.onMoveDown(item.id)}
-                  aria-label="Move down"
+                  aria-label={language.t("session.followupDock.moveDown")}
                 />
                 <div class="min-w-0 flex-1">
                   <div class="truncate text-13-regular text-text-strong">{item.text}</div>
                   <Show when={item.editing}>
-                    <div class="text-12-regular text-text-weak">Editing</div>
+                    <div class="text-12-regular text-text-weak">{language.t("session.followupDock.editingState")}</div>
                   </Show>
                 </div>
                 <Button
@@ -159,21 +169,25 @@ function Lane(props: {
                 >
                   {props.moveLabel}
                 </Button>
-                <Button
-                  size="small"
-                  variant="ghost"
-                  disabled={props.loading || item.disableEdit}
-                  onClick={() => props.onEdit(item.id)}
-                >
-                  Edit
-                </Button>
+                <Tooltip placement="top" inactive={!item.editHint} value={item.editHint ?? ""}>
+                  <div>
+                    <Button
+                      size="small"
+                      variant="ghost"
+                      disabled={props.loading || item.disableEdit}
+                      onClick={() => props.onEdit(item.id)}
+                    >
+                      {language.t("session.followupDock.edit")}
+                    </Button>
+                  </div>
+                </Tooltip>
                 <IconButton
                   icon="trash"
                   size="small"
                   variant="ghost"
                   disabled={props.loading || item.disableDelete}
                   onClick={() => props.onDelete(item.id)}
-                  aria-label="Delete"
+                  aria-label={language.t("common.delete")}
                 />
               </div>
             )}

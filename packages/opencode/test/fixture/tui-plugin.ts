@@ -287,6 +287,9 @@ export function createTuiPluginApi(opts: Opts = {}): HostPluginApi {
         todo: opts.state?.session?.todo ?? (() => []),
         messages: opts.state?.session?.messages ?? (() => []),
         status: opts.state?.session?.status ?? (() => undefined),
+        pending:
+          opts.state?.session?.pending ??
+          (() => ({ canSteer: false, paused: false, blockedSteers: false, steer: [], queue: [] })),
         permission: opts.state?.session?.permission ?? (() => []),
         question: opts.state?.session?.question ?? (() => []),
       },

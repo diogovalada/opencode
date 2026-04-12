@@ -8,19 +8,24 @@ import { SessionID } from "./schema"
 import { SessionStatus } from "./status"
 
 export namespace SessionRunState {
+  export type BusyKind = "idle" | "prompt" | "runner" | "shell"
+
   export interface Interface {
     readonly assertNotBusy: (sessionID: SessionID) => Effect.Effect<void>
     readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
+    readonly busyKind: (sessionID: SessionID) => Effect.Effect<BusyKind>
+    readonly isPromptRunning: (sessionID: SessionID) => Effect.Effect<boolean>
+    readonly setPromptRunning: (sessionID: SessionID, running: boolean) => Effect.Effect<void>
     readonly ensureRunning: (
       sessionID: SessionID,
-      onInterrupt: Effect.Effect<MessageV2.WithParts>,
-      work: Effect.Effect<MessageV2.WithParts>,
-    ) => Effect.Effect<MessageV2.WithParts>
+      onInterrupt: Effect.Effect<MessageV2.WithParts, unknown>,
+      work: Effect.Effect<MessageV2.WithParts, unknown>,
+    ) => Effect.Effect<MessageV2.WithParts, unknown>
     readonly startShell: (
       sessionID: SessionID,
-      onInterrupt: Effect.Effect<MessageV2.WithParts>,
-      work: Effect.Effect<MessageV2.WithParts>,
-    ) => Effect.Effect<MessageV2.WithParts>
+      onInterrupt: Effect.Effect<MessageV2.WithParts, unknown>,
+      work: Effect.Effect<MessageV2.WithParts, unknown>,
+    ) => Effect.Effect<MessageV2.WithParts, unknown>
   }
 
   export class Service extends Context.Service<Service, Interface>()("@opencode/SessionRunState") {}
@@ -33,7 +38,8 @@ export namespace SessionRunState {
       const state = yield* InstanceState.make(
         Effect.fn("SessionRunState.state")(function* () {
           const scope = yield* Scope.Scope
-          const runners = new Map<SessionID, Runner<MessageV2.WithParts>>()
+          const runners = new Map<SessionID, Runner<MessageV2.WithParts, unknown>>()
+          const activeTurns = new Set<SessionID>()
           yield* Effect.addFinalizer(
             Effect.fnUntraced(function* () {
               yield* Effect.forEach(runners.values(), (runner) => runner.cancel, {
@@ -41,22 +47,24 @@ export namespace SessionRunState {
                 discard: true,
               })
               runners.clear()
+              activeTurns.clear()
             }),
           )
-          return { runners, scope }
+          return { runners, activeTurns, scope }
         }),
       )
 
       const runner = Effect.fn("SessionRunState.runner")(function* (
         sessionID: SessionID,
-        onInterrupt: Effect.Effect<MessageV2.WithParts>,
+        onInterrupt: Effect.Effect<MessageV2.WithParts, unknown>,
       ) {
         const data = yield* InstanceState.get(state)
         const existing = data.runners.get(sessionID)
         if (existing) return existing
-        const next = Runner.make<MessageV2.WithParts>(data.scope, {
+        const next = Runner.make<MessageV2.WithParts, unknown>(data.scope, {
           onIdle: Effect.gen(function* () {
             data.runners.delete(sessionID)
+            data.activeTurns.delete(sessionID)
             yield* status.set(sessionID, { type: "idle" })
           }),
           onBusy: status.set(sessionID, { type: "busy" }),
@@ -79,29 +87,53 @@ export namespace SessionRunState {
         const data = yield* InstanceState.get(state)
         const existing = data.runners.get(sessionID)
         if (!existing || !existing.busy) {
+          data.activeTurns.delete(sessionID)
           yield* status.set(sessionID, { type: "idle" })
           return
         }
         yield* existing.cancel
       })
 
+      const busyKind = Effect.fn("SessionRunState.busyKind")(function* (sessionID: SessionID) {
+        const data = yield* InstanceState.get(state)
+        const existing = data.runners.get(sessionID)
+        if (!existing || existing.state._tag === "Idle") return "idle" as const
+        if (existing.state._tag === "Shell" || existing.state._tag === "ShellThenRun") return "shell" as const
+        if (data.activeTurns.has(sessionID)) return "prompt" as const
+        return "runner" as const
+      })
+
+      const isPromptRunning = Effect.fn("SessionRunState.isPromptRunning")(function* (sessionID: SessionID) {
+        const data = yield* InstanceState.get(state)
+        return data.activeTurns.has(sessionID)
+      })
+
+      const setPromptRunning = Effect.fn("SessionRunState.setPromptRunning")(function* (
+        sessionID: SessionID,
+        running: boolean,
+      ) {
+        const data = yield* InstanceState.get(state)
+        if (running) data.activeTurns.add(sessionID)
+        else data.activeTurns.delete(sessionID)
+      })
+
       const ensureRunning = Effect.fn("SessionRunState.ensureRunning")(function* (
         sessionID: SessionID,
-        onInterrupt: Effect.Effect<MessageV2.WithParts>,
-        work: Effect.Effect<MessageV2.WithParts>,
+        onInterrupt: Effect.Effect<MessageV2.WithParts, unknown>,
+        work: Effect.Effect<MessageV2.WithParts, unknown>,
       ) {
         return yield* (yield* runner(sessionID, onInterrupt)).ensureRunning(work)
       })
 
       const startShell = Effect.fn("SessionRunState.startShell")(function* (
         sessionID: SessionID,
-        onInterrupt: Effect.Effect<MessageV2.WithParts>,
-        work: Effect.Effect<MessageV2.WithParts>,
+        onInterrupt: Effect.Effect<MessageV2.WithParts, unknown>,
+        work: Effect.Effect<MessageV2.WithParts, unknown>,
       ) {
         return yield* (yield* runner(sessionID, onInterrupt)).startShell(work)
       })
 
-      return Service.of({ assertNotBusy, cancel, ensureRunning, startShell })
+      return Service.of({ assertNotBusy, cancel, busyKind, isPromptRunning, setPromptRunning, ensureRunning, startShell })
     }),
   )
 

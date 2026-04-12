@@ -1,4 +1,5 @@
-import type { Message, Session } from "@opencode-ai/sdk/v2/client"
+import type { SessionPendingDraft } from "@opencode-ai/sdk/v2"
+import type { Session } from "@opencode-ai/sdk/v2/client"
 import { showToast } from "@opencode-ai/ui/toast"
 import { base64Encode } from "@opencode-ai/util/encode"
 import { Binary } from "@opencode-ai/util/binary"
@@ -10,13 +11,14 @@ import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useLocal } from "@/context/local"
 import { usePermission } from "@/context/permission"
+import { useComments } from "@/context/comments"
 import { type ContextItem, type ImageAttachmentPart, type Prompt, usePrompt } from "@/context/prompt"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { promptProbe } from "@/testing/prompt"
 import { Identifier } from "@/utils/id"
 import { Worktree as WorktreeState } from "@/utils/worktree"
-import { buildRequestParts } from "./build-request-parts"
+import { buildCommandRequestParts, buildRequestParts } from "./build-request-parts"
 import { setCursorPosition } from "./editor-dom"
 import { formatServerError } from "@/utils/server-errors"
 
@@ -35,6 +37,7 @@ export type FollowupDraft = {
   agent: string
   model: { providerID: string; modelID: string }
   variant?: string
+  pendingBaseDraft?: SessionPendingDraft
 }
 
 type FollowupSendInput = {
@@ -75,6 +78,15 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
   const [head, ...tail] = text.split(" ")
   const cmd = head?.startsWith("/") ? head.slice(1) : undefined
   if (cmd && input.sync.data.command.find((item) => item.name === cmd)) {
+    const messageID = input.messageID ?? Identifier.ascending("message")
+    const { requestParts } = buildCommandRequestParts({
+      prompt: input.draft.prompt.filter((part) => part.type !== "text"),
+      context: input.draft.context,
+      images,
+      messageID,
+      sessionID: input.draft.sessionID,
+      sessionDirectory: input.draft.sessionDirectory,
+    })
     setBusy()
     try {
       if (!(await wait())) {
@@ -89,13 +101,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
         agent: input.draft.agent,
         model: `${input.draft.model.providerID}/${input.draft.model.modelID}`,
         variant: input.draft.variant,
-        parts: images.map((attachment) => ({
-          id: Identifier.ascending("part"),
-          type: "file" as const,
-          mime: attachment.mime,
-          url: attachment.dataUrl,
-          filename: attachment.filename,
-        })),
+        parts: requestParts,
       })
       return true
     } catch (err) {
@@ -105,7 +111,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
   }
 
   const messageID = input.messageID ?? Identifier.ascending("message")
-  const { requestParts, optimisticParts } = buildRequestParts({
+  const { requestParts } = buildRequestParts({
     prompt: input.draft.prompt,
     context: input.draft.context,
     images,
@@ -115,37 +121,11 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
     sessionDirectory: input.draft.sessionDirectory,
   })
 
-  const message: Message = {
-    id: messageID,
-    sessionID: input.draft.sessionID,
-    role: "user",
-    time: { created: Date.now() },
-    agent: input.draft.agent,
-    model: { ...input.draft.model, variant: input.draft.variant },
-  }
-
-  const add = () =>
-    input.sync.session.optimistic.add({
-      directory: input.draft.sessionDirectory,
-      sessionID: input.draft.sessionID,
-      message,
-      parts: optimisticParts,
-    })
-
-  const remove = () =>
-    input.sync.session.optimistic.remove({
-      directory: input.draft.sessionDirectory,
-      sessionID: input.draft.sessionID,
-      messageID,
-    })
-
   setBusy()
-  add()
 
   try {
     if (!(await wait())) {
       setIdle()
-      remove()
       return false
     }
 
@@ -160,14 +140,13 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
     return true
   } catch (err) {
     setIdle()
-    remove()
     throw err
   }
 }
 
 type PromptSubmitInput = {
   info: Accessor<{ id: string } | undefined>
-  edit?: Accessor<{ id: string } | undefined>
+  edit?: Accessor<{ id: string; baseDraft?: SessionPendingDraft } | undefined>
   imageAttachments: Accessor<ImageAttachmentPart[]>
   commentCount: Accessor<number>
   autoAccept: Accessor<boolean>
@@ -182,8 +161,11 @@ type PromptSubmitInput = {
   setPopover: (popover: "at" | "slash" | null) => void
   newSessionWorktree?: Accessor<string | undefined>
   onNewSessionWorktreeReset?: () => void
-  shouldQueue?: Accessor<boolean>
-  onQueue?: (draft: FollowupDraft) => void
+  submitBlocked?: Accessor<boolean>
+  shouldQueue?: (event: Event) => boolean
+  shouldSteer?: Accessor<boolean>
+  onQueue?: (draft: FollowupDraft) => Promise<unknown> | unknown
+  onSteer?: (draft: FollowupDraft) => Promise<unknown> | unknown
   onEditSubmit?: (draft: FollowupDraft) => Promise<boolean> | boolean
   onAbort?: () => void
   onSubmit?: () => void
@@ -203,6 +185,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
   const sdk = useSDK()
   const sync = useSync()
   const globalSync = useGlobalSync()
+  const comments = useComments()
   const local = useLocal()
   const permission = usePermission()
   const prompt = usePrompt()
@@ -237,7 +220,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return Promise.resolve()
     }
     return sdk.client.session
-      .abort({
+      .stop({
         sessionID,
       })
       .catch(() => {})
@@ -290,8 +273,10 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const text = currentPrompt.map((part) => ("content" in part ? part.content : "")).join("")
     const images = input.imageAttachments().slice()
     const mode = input.mode()
+    const editingID = input.edit?.()?.id
+    const blankDraft = text.trim().length === 0 && images.length === 0 && input.commentCount() === 0
 
-    if (text.trim().length === 0 && images.length === 0 && input.commentCount() === 0) {
+    if (blankDraft) {
       if (input.working()) abort()
       return
     }
@@ -306,6 +291,8 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       })
       return
     }
+
+    if (input.submitBlocked?.()) return
 
     input.addToHistory(currentPrompt, mode)
     input.resetHistoryNavigation()
@@ -401,12 +388,19 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       agent,
       model,
       variant,
+      pendingBaseDraft: input.edit?.()?.baseDraft,
     }
 
     const clearInput = () => {
       prompt.reset()
       input.setMode("normal")
       input.setPopover(null)
+    }
+
+    const clearDraftState = () => {
+      clearContext()
+      clearInput()
+      comments.clear()
     }
 
     const restoreInput = () => {
@@ -422,19 +416,37 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       })
     }
 
-    if (input.edit?.()?.id) {
+    if (editingID && mode === "shell") {
+      input.setMode("normal")
+      restoreInput()
+      return
+    }
+
+    if (editingID) {
       const ok = await input.onEditSubmit?.(draft)
       if (ok !== false) {
-        clearContext()
-        clearInput()
+        clearDraftState()
       }
       return
     }
 
-    if (!isNewSession && mode === "normal" && input.shouldQueue?.()) {
-      input.onQueue?.(draft)
-      clearContext()
-      clearInput()
+    if (!isNewSession && mode === "normal" && input.shouldQueue?.(event)) {
+      try {
+        await input.onQueue?.(draft)
+        clearDraftState()
+      } catch {
+        restoreInput()
+      }
+      return
+    }
+
+    if (!isNewSession && mode === "normal" && input.shouldSteer?.()) {
+      try {
+        await input.onSteer?.(draft)
+        clearDraftState()
+      } catch {
+        restoreInput()
+      }
       return
     }
 
@@ -465,6 +477,15 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       const commandName = cmdName.slice(1)
       const customCommand = sync.data.command.find((c) => c.name === commandName)
       if (customCommand) {
+        const messageID = Identifier.ascending("message")
+        const { requestParts } = buildCommandRequestParts({
+          prompt: currentPrompt.filter((part) => part.type !== "text"),
+          context,
+          images,
+          messageID,
+          sessionID: session.id,
+          sessionDirectory,
+        })
         clearInput()
         client.session
           .command({
@@ -474,13 +495,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             agent,
             model: `${model.providerID}/${model.modelID}`,
             variant,
-            parts: images.map((attachment) => ({
-              id: Identifier.ascending("part"),
-              type: "file" as const,
-              mime: attachment.mime,
-              url: attachment.dataUrl,
-              filename: attachment.filename,
-            })),
+            parts: requestParts,
           })
           .catch((err) => {
             showToast({

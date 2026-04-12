@@ -283,7 +283,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     if (!sessionID) return
 
     if (status().type !== "idle") {
-      await sdk.client.session.abort({ sessionID }).catch(() => {})
+      await sdk.client.session.stop({ sessionID }).catch(() => {})
     }
 
     const revert = info()?.revert?.messageID
@@ -304,6 +304,10 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const redo = async () => {
     const sessionID = params.id
     if (!sessionID) return
+
+    if (status().type !== "idle") {
+      await sdk.client.session.stop({ sessionID }).catch(() => {})
+    }
 
     const revertMessageID = info()?.revert?.messageID
     if (!revertMessageID) return

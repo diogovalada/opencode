@@ -73,6 +73,9 @@ import type {
   SessionAbortData,
   SessionAbortResponses,
   SessionAbortErrors,
+  SessionStopData,
+  SessionStopResponses,
+  SessionStopErrors,
   SessionUnshareData,
   SessionUnshareResponses,
   SessionUnshareErrors,
@@ -551,6 +554,16 @@ class Session extends _HeyApiClient {
   public abort<ThrowOnError extends boolean = false>(options: Options<SessionAbortData, ThrowOnError>) {
     return (options.client ?? this._client).post<SessionAbortResponses, SessionAbortErrors, ThrowOnError>({
       url: "/session/{id}/abort",
+      ...options,
+    })
+  }
+
+  /**
+   * Stop a session
+   */
+  public stop<ThrowOnError extends boolean = false>(options: Options<SessionStopData, ThrowOnError>) {
+    return (options.client ?? this._client).post<SessionStopResponses, SessionStopErrors, ThrowOnError>({
+      url: "/session/{id}/stop",
       ...options,
     })
   }

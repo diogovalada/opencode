@@ -277,7 +277,7 @@ export function Prompt(props: PromptProps) {
           }, 5000)
 
           if (store.interrupt >= 2) {
-            sdk.client.session.abort({
+            sdk.client.session.stop({
               sessionID: props.sessionID,
             })
             setStore("interrupt", 0)

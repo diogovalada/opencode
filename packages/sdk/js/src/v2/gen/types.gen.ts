@@ -528,6 +528,7 @@ export type SessionPendingDraft =
       preview: string
       composer: SessionPendingComposer
       request: {
+        messageID?: string
         model?: {
           providerID: string
           modelID: string
@@ -550,7 +551,16 @@ export type SessionPendingDraft =
         arguments: string
         command: string
         variant?: string
-        parts?: Array<FilePartInput>
+        parts?: Array<TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput>
+        resolved?: {
+          model?: {
+            providerID: string
+            modelID: string
+          }
+          agent?: string
+          variant?: string
+          parts: Array<TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput>
+        }
       }
     }
 
@@ -565,9 +575,11 @@ export type SessionPendingItem = {
 }
 
 export type SessionPending = {
+  canSteer: boolean
   paused: boolean
   blockedSteers: boolean
   editing?: string
+  editingOwner?: string
   steer: Array<SessionPendingItem>
   queue: Array<SessionPendingItem>
 }
@@ -1782,6 +1794,14 @@ export type Auth = OAuth | ApiAuth | WellKnownAuth
 export type NotFoundError = {
   name: "NotFoundError"
   data: {
+    message: string
+  }
+}
+
+export type SessionPendingConflictError = {
+  name: "SessionPendingConflictError"
+  data: {
+    sessionID: string
     message: string
   }
 }
@@ -3525,6 +3545,7 @@ export type SessionPendingAddData = {
 export type SessionPendingAddErrors = {
   400: BadRequestError
   404: NotFoundError
+  409: SessionPendingConflictError
 }
 
 export type SessionPendingAddError = SessionPendingAddErrors[keyof SessionPendingAddErrors]
@@ -3542,6 +3563,7 @@ export type SessionPendingDeleteData = {
     itemID: string
   }
   query?: {
+    editorID?: string
     directory?: string
     workspace?: string
   }
@@ -3551,6 +3573,7 @@ export type SessionPendingDeleteData = {
 export type SessionPendingDeleteErrors = {
   400: BadRequestError
   404: NotFoundError
+  409: SessionPendingConflictError
 }
 
 export type SessionPendingDeleteError = SessionPendingDeleteErrors[keyof SessionPendingDeleteErrors]
@@ -3577,6 +3600,7 @@ export type SessionPendingMoveUpData = {
 export type SessionPendingMoveUpErrors = {
   400: BadRequestError
   404: NotFoundError
+  409: SessionPendingConflictError
 }
 
 export type SessionPendingMoveUpError = SessionPendingMoveUpErrors[keyof SessionPendingMoveUpErrors]
@@ -3603,6 +3627,7 @@ export type SessionPendingMoveDownData = {
 export type SessionPendingMoveDownErrors = {
   400: BadRequestError
   404: NotFoundError
+  409: SessionPendingConflictError
 }
 
 export type SessionPendingMoveDownError = SessionPendingMoveDownErrors[keyof SessionPendingMoveDownErrors]
@@ -3631,6 +3656,7 @@ export type SessionPendingMoveLaneData = {
 export type SessionPendingMoveLaneErrors = {
   400: BadRequestError
   404: NotFoundError
+  409: SessionPendingConflictError
 }
 
 export type SessionPendingMoveLaneError = SessionPendingMoveLaneErrors[keyof SessionPendingMoveLaneErrors]
@@ -3642,7 +3668,9 @@ export type SessionPendingMoveLaneResponses = {
 export type SessionPendingMoveLaneResponse = SessionPendingMoveLaneResponses[keyof SessionPendingMoveLaneResponses]
 
 export type SessionPendingEditStartData = {
-  body?: never
+  body?: {
+    editorID: string
+  }
   path: {
     sessionID: string
     itemID: string
@@ -3657,6 +3685,7 @@ export type SessionPendingEditStartData = {
 export type SessionPendingEditStartErrors = {
   400: BadRequestError
   404: NotFoundError
+  409: SessionPendingConflictError
 }
 
 export type SessionPendingEditStartError = SessionPendingEditStartErrors[keyof SessionPendingEditStartErrors]
@@ -3669,6 +3698,7 @@ export type SessionPendingEditStartResponse = SessionPendingEditStartResponses[k
 
 export type SessionPendingEditCommitData = {
   body?: {
+    editorID: string
     draft: SessionPendingDraft
   }
   path: {
@@ -3685,6 +3715,7 @@ export type SessionPendingEditCommitData = {
 export type SessionPendingEditCommitErrors = {
   400: BadRequestError
   404: NotFoundError
+  409: SessionPendingConflictError
 }
 
 export type SessionPendingEditCommitError = SessionPendingEditCommitErrors[keyof SessionPendingEditCommitErrors]
@@ -3696,7 +3727,9 @@ export type SessionPendingEditCommitResponses = {
 export type SessionPendingEditCommitResponse = SessionPendingEditCommitResponses[keyof SessionPendingEditCommitResponses]
 
 export type SessionPendingEditCancelData = {
-  body?: never
+  body?: {
+    editorID: string
+  }
   path: {
     sessionID: string
     itemID: string
@@ -3711,6 +3744,7 @@ export type SessionPendingEditCancelData = {
 export type SessionPendingEditCancelErrors = {
   400: BadRequestError
   404: NotFoundError
+  409: SessionPendingConflictError
 }
 
 export type SessionPendingEditCancelError = SessionPendingEditCancelErrors[keyof SessionPendingEditCancelErrors]
@@ -3736,6 +3770,7 @@ export type SessionPendingResumeData = {
 export type SessionPendingResumeErrors = {
   400: BadRequestError
   404: NotFoundError
+  409: SessionPendingConflictError
 }
 
 export type SessionPendingResumeError = SessionPendingResumeErrors[keyof SessionPendingResumeErrors]
@@ -3761,6 +3796,7 @@ export type SessionPendingMoveAllSteersToQueueData = {
 export type SessionPendingMoveAllSteersToQueueErrors = {
   400: BadRequestError
   404: NotFoundError
+  409: SessionPendingConflictError
 }
 
 export type SessionPendingMoveAllSteersToQueueError =
@@ -3867,6 +3903,40 @@ export type SessionAbortResponses = {
 }
 
 export type SessionAbortResponse = SessionAbortResponses[keyof SessionAbortResponses]
+
+export type SessionStopData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/stop"
+}
+
+export type SessionStopErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type SessionStopError = SessionStopErrors[keyof SessionStopErrors]
+
+export type SessionStopResponses = {
+  /**
+   * Stopped session
+   */
+  200: boolean
+}
+
+export type SessionStopResponse = SessionStopResponses[keyof SessionStopResponses]
 
 export type SessionUnshareData = {
   body?: never
@@ -4077,6 +4147,10 @@ export type SessionPromptErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: SessionPendingConflictError
 }
 
 export type SessionPromptError = SessionPromptErrors[keyof SessionPromptErrors]
@@ -4277,6 +4351,10 @@ export type SessionPromptAsyncErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: SessionPendingConflictError
 }
 
 export type SessionPromptAsyncError = SessionPromptAsyncErrors[keyof SessionPromptAsyncErrors]
@@ -4298,14 +4376,7 @@ export type SessionCommandData = {
     arguments: string
     command: string
     variant?: string
-    parts?: Array<{
-      id?: string
-      type: "file"
-      mime: string
-      filename?: string
-      url: string
-      source?: FilePartSource
-    }>
+    parts?: Array<TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput>
   }
   path: {
     sessionID: string
@@ -4326,6 +4397,10 @@ export type SessionCommandErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: SessionPendingConflictError
 }
 
 export type SessionCommandError = SessionCommandErrors[keyof SessionCommandErrors]
