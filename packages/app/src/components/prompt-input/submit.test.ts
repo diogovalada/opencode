@@ -20,12 +20,18 @@ const storedSessions: Record<string, Array<{ id: string; title?: string }>> = {}
 const promoted: Array<{ directory: string; sessionID: string }> = []
 const sentShell: string[] = []
 const syncedDirectories: string[] = []
+const setModeCalls: string[] = []
+const setPopoverCalls: Array<"at" | "slash" | null> = []
+const followupPendingCalls: boolean[] = []
 
 let params: { id?: string } = {}
 let selected = "/repo/worktree-a"
 let variant: string | undefined
 
-const promptValue: Prompt = [{ type: "text", content: "ls", start: 0, end: 2 }]
+let promptValue: Prompt = [{ type: "text", content: "ls", start: 0, end: 2 }]
+let promptResetCalls = 0
+const promptSetCalls: Array<{ prompt: Prompt; cursor?: number }> = []
+let commentClearCalls = 0
 
 const clientFor = (directory: string) => {
   createdClients.push(directory)
@@ -106,12 +112,24 @@ beforeAll(async () => {
   mock.module("@/context/prompt", () => ({
     usePrompt: () => ({
       current: () => promptValue,
-      reset: () => undefined,
-      set: () => undefined,
+      reset: () => {
+        promptResetCalls += 1
+      },
+      set: (value: Prompt, cursor?: number) => {
+        promptSetCalls.push({ prompt: value, cursor })
+      },
       context: {
         add: () => undefined,
         remove: () => undefined,
         items: () => [],
+      },
+    }),
+  }))
+
+  mock.module("@/context/comments", () => ({
+    useComments: () => ({
+      clear: () => {
+        commentClearCalls += 1
       },
     }),
   }))
@@ -213,6 +231,13 @@ beforeEach(() => {
   syncedDirectories.length = 0
   selected = "/repo/worktree-a"
   variant = undefined
+  promptValue = [{ type: "text", content: "ls", start: 0, end: 2 }]
+  promptResetCalls = 0
+  promptSetCalls.length = 0
+  commentClearCalls = 0
+  setModeCalls.length = 0
+  setPopoverCalls.length = 0
+  followupPendingCalls.length = 0
   for (const key of Object.keys(storedSessions)) delete storedSessions[key]
 })
 
@@ -341,5 +366,122 @@ describe("prompt submit worktree selection", () => {
 
     expect(storedSessions["/repo/worktree-a"]).toEqual([{ id: "session-1", title: "New session 1" }])
     expect(optimisticSeeded).toEqual([true])
+  })
+})
+
+describe("followup result handling", () => {
+  test("keeps the draft when queueing is blocked", async () => {
+    params = { id: "session-1" }
+    promptValue = [{ type: "text", content: "queued draft", start: 0, end: 12 }]
+    let queueCalls = 0
+
+    const submit = createPromptSubmit({
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => false,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: (mode) => setModeCalls.push(mode),
+      setPopover: (popover) => setPopoverCalls.push(popover),
+      submitBlocked: () => false,
+      shouldQueue: () => true,
+      followupPending: () => false,
+      setFollowupPending: (pending) => followupPendingCalls.push(pending),
+      onQueue: async () => {
+        queueCalls += 1
+        return { kind: "blocked", reason: "mutation_in_flight" } as const
+      },
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    expect(queueCalls).toBe(1)
+    expect(followupPendingCalls).toEqual([true, false])
+    expect(promptResetCalls).toBe(0)
+    expect(commentClearCalls).toBe(0)
+    expect(promptSetCalls).toHaveLength(0)
+  })
+
+  test("clears the draft when queueing is applied", async () => {
+    params = { id: "session-1" }
+    promptValue = [{ type: "text", content: "queued draft", start: 0, end: 12 }]
+
+    const submit = createPromptSubmit({
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => false,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: (mode) => setModeCalls.push(mode),
+      setPopover: (popover) => setPopoverCalls.push(popover),
+      submitBlocked: () => false,
+      shouldQueue: () => true,
+      followupPending: () => false,
+      setFollowupPending: (pending) => followupPendingCalls.push(pending),
+      onQueue: async () =>
+        ({
+          kind: "applied",
+          state: { canSteer: false, paused: false, blockedSteers: false, steer: [], queue: [] },
+        }) as const,
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    expect(followupPendingCalls).toEqual([true, false])
+    expect(promptResetCalls).toBe(1)
+    expect(commentClearCalls).toBe(1)
+    expect(setModeCalls).toContain("normal")
+    expect(setPopoverCalls).toContain(null)
+  })
+
+  test("does not submit when the composer is blocked", async () => {
+    params = { id: "session-1" }
+    promptValue = [{ type: "text", content: "blocked", start: 0, end: 7 }]
+    let queueCalls = 0
+
+    const submit = createPromptSubmit({
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => false,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: (mode) => setModeCalls.push(mode),
+      setPopover: (popover) => setPopoverCalls.push(popover),
+      submitBlocked: () => true,
+      shouldQueue: () => true,
+      followupPending: () => false,
+      setFollowupPending: (pending) => followupPendingCalls.push(pending),
+      onQueue: async () => {
+        queueCalls += 1
+        return { kind: "applied", state: { canSteer: false, paused: false, blockedSteers: false, steer: [], queue: [] } }
+      },
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    expect(queueCalls).toBe(0)
+    expect(followupPendingCalls).toHaveLength(0)
+    expect(promptResetCalls).toBe(0)
   })
 })
