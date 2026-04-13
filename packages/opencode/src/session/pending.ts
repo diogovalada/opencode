@@ -138,6 +138,19 @@ export namespace SessionPending {
       }),
   ])
 
+  const CommandRequestPart = z.discriminatedUnion("type", [
+    MessageV2.FilePart.omit({
+      messageID: true,
+      sessionID: true,
+    })
+      .partial({
+        id: true,
+      })
+      .meta({
+        ref: "SessionPendingCommandFilePartInput",
+      }),
+  ])
+
   export const Draft = z
     .discriminatedUnion("kind", [
       z.object({
@@ -165,7 +178,7 @@ export namespace SessionPending {
           arguments: z.string(),
           command: z.string(),
           variant: z.string().optional(),
-          parts: z.array(PromptRequestPart).optional(),
+          parts: z.array(CommandRequestPart).optional(),
           resolved: z
             .object({
               model: ModelRef.optional(),
@@ -247,6 +260,7 @@ export namespace SessionPending {
   type Entry = {
     info: Info
     blockedSteers: boolean
+    stopRequested: boolean
   }
 
   type State = {
@@ -279,6 +293,7 @@ export namespace SessionPending {
     info.blockedSteers = entry.blockedSteers
     return {
       blockedSteers: entry.blockedSteers,
+      stopRequested: entry.stopRequested,
       info,
     }
   }
@@ -316,8 +331,8 @@ export namespace SessionPending {
     return new ConflictError({ sessionID, message })
   }
 
-  function steerAllowed(entry: Entry, promptRunning: boolean) {
-    return promptRunning && !entry.info.paused && !entry.blockedSteers && !entry.info.editing
+  function steerAllowed(entry: Entry, promptRunning: boolean, stopRequested = entry.stopRequested) {
+    return promptRunning && !stopRequested && !entry.info.paused && !entry.blockedSteers && !entry.info.editing
   }
 
   export interface Interface {
@@ -325,6 +340,11 @@ export namespace SessionPending {
     readonly get: (sessionID: SessionID) => Effect.Effect<Info>
     readonly refresh: (sessionID: SessionID) => Effect.Effect<Info>
     readonly add: (input: z.infer<typeof AddInput>) => Effect.Effect<Info>
+    readonly addResolved: <E, R>(input: {
+      sessionID: SessionID
+      lane: Lane
+      resolveDraft: Effect.Effect<Draft, E, R>
+    }) => Effect.Effect<Info, E | InstanceType<typeof SteerUnavailableError>, R>
     readonly addItem: (input: AddItemInput) => Effect.Effect<{ info: Info; item: Item }>
     readonly remove: (input: z.infer<typeof RemoveInput>) => Effect.Effect<Info>
     readonly moveUp: (input: z.infer<typeof ItemInput>) => Effect.Effect<Info>
@@ -332,8 +352,16 @@ export namespace SessionPending {
     readonly moveLane: (input: z.infer<typeof MoveLaneInput>) => Effect.Effect<Info>
     readonly startEdit: (input: z.infer<typeof EditInput>) => Effect.Effect<Info>
     readonly commitEdit: (input: z.infer<typeof CommitEditInput>) => Effect.Effect<Info>
+    readonly commitEditResolved: <E, R>(input: {
+      sessionID: SessionID
+      itemID: string
+      editorID: string
+      resolveDraft: Effect.Effect<Draft, E, R>
+    }) => Effect.Effect<Info, E | InstanceType<typeof ConflictError>, R>
     readonly cancelEdit: (input: z.infer<typeof EditInput>) => Effect.Effect<Info>
     readonly pause: (sessionID: SessionID, options?: { blockSteers?: boolean }) => Effect.Effect<Info>
+    readonly beginStop: (sessionID: SessionID, options?: { blockSteers?: boolean }) => Effect.Effect<Info>
+    readonly finishStop: (sessionID: SessionID) => Effect.Effect<Info>
     readonly resume: (sessionID: SessionID) => Effect.Effect<Info>
     readonly moveAllSteersToQueue: (sessionID: SessionID) => Effect.Effect<Info>
     readonly takeSteer: (sessionID: SessionID) => Effect.Effect<Item | undefined>
@@ -389,13 +417,15 @@ export namespace SessionPending {
         return {
           info: empty(),
           blockedSteers: false,
+          stopRequested: false,
         } satisfies Entry
       })
 
       const current = Effect.fn("SessionPending.current")(function* (sessionID: SessionID) {
         const entry = yield* currentEntry(sessionID)
         const info = cloneInfo(entry.info)
-        info.canSteer = steerAllowed(entry, yield* runState.isPromptRunning(sessionID))
+        const stopRequested = entry.stopRequested || (yield* runState.isStopRequested(sessionID))
+        info.canSteer = steerAllowed(entry, yield* runState.isPromptRunning(sessionID), stopRequested)
         info.blockedSteers = entry.blockedSteers
         return info
       })
@@ -407,16 +437,18 @@ export namespace SessionPending {
       ) {
         const data = yield* InstanceState.get(state)
         const promptRunning = yield* runState.isPromptRunning(sessionID)
-        if (options?.requireSteerAvailable && !steerAllowed(next, promptRunning)) {
+        const stopRequested = next.stopRequested || (yield* runState.isStopRequested(sessionID))
+        if (options?.requireSteerAvailable && !steerAllowed(next, promptRunning, stopRequested)) {
           throw new SteerUnavailableError({
             sessionID,
             message: "Cannot move to steer unless the current run can still accept steer messages",
           })
         }
-        next.info.canSteer = steerAllowed(next, promptRunning)
+        next.info.canSteer = steerAllowed(next, promptRunning, stopRequested)
         next.info.blockedSteers = next.blockedSteers
         const snapshot = cloneEntry(next)
         if (
+          !snapshot.stopRequested &&
           !snapshot.blockedSteers &&
           !snapshot.info.paused &&
           !snapshot.info.editing &&
@@ -443,7 +475,8 @@ export namespace SessionPending {
             const before = JSON.stringify(next)
             fn(next)
             if (next.info.steer.length === 0) next.blockedSteers = false
-            next.info.canSteer = steerAllowed(next, yield* runState.isPromptRunning(sessionID))
+            const stopRequested = next.stopRequested || (yield* runState.isStopRequested(sessionID))
+            next.info.canSteer = steerAllowed(next, yield* runState.isPromptRunning(sessionID), stopRequested)
             next.info.blockedSteers = next.blockedSteers
             if (before === JSON.stringify(next)) return cloneInfo(next.info)
             return yield* persist(sessionID, next, options)
@@ -475,6 +508,47 @@ export namespace SessionPending {
 
       const add = Effect.fn("SessionPending.add")(function* (input: z.infer<typeof AddInput>) {
         return (yield* addItem(input)).info
+      })
+
+      const addResolved = Effect.fn("SessionPending.addResolved")(function* <E, R>(input: {
+        sessionID: SessionID
+        lane: Lane
+        resolveDraft: Effect.Effect<Draft, E, R>
+      }) {
+        return yield* withLock(
+          input.sessionID,
+          Effect.gen(function* () {
+            const next = yield* currentEntry(input.sessionID)
+            const promptRunning = yield* runState.isPromptRunning(input.sessionID)
+            const stopRequested = next.stopRequested || (yield* runState.isStopRequested(input.sessionID))
+            if (input.lane === "steer" && !steerAllowed(next, promptRunning, stopRequested)) {
+              throw new SteerUnavailableError({
+                sessionID: input.sessionID,
+                message: "Cannot move to steer unless the current run can still accept steer messages",
+              })
+            }
+            const resolvedDraft = yield* input.resolveDraft
+            const promptRunningAfter = yield* runState.isPromptRunning(input.sessionID)
+            const stopRequestedAfter = next.stopRequested || (yield* runState.isStopRequested(input.sessionID))
+            if (stopRequestedAfter) {
+              next.info.paused = true
+            }
+            if (input.lane === "steer" && !steerAllowed(next, promptRunningAfter, stopRequestedAfter)) {
+              next.info.paused = true
+              next.blockedSteers = true
+            }
+            laneList(next.info, input.lane).push({
+              id: ulid(),
+              lane: input.lane,
+              draft: structuredClone(resolvedDraft),
+              time: {
+                created: Date.now(),
+                updated: Date.now(),
+              },
+            })
+            return yield* persist(input.sessionID, next)
+          }),
+        )
       })
 
       const refresh = Effect.fn("SessionPending.refresh")(function* (sessionID: SessionID) {
@@ -532,6 +606,8 @@ export namespace SessionPending {
       const moveLane = Effect.fn("SessionPending.moveLane")(function* (input: z.infer<typeof MoveLaneInput>) {
         return yield* mutate(input.sessionID, (draft) => {
           if (draft.info.editing) throw conflict(input.sessionID, "Cannot move pending items while editing")
+          const existing = [...draft.info.steer, ...draft.info.queue].find((entry) => entry.id === input.itemID)
+          if (existing?.lane === input.lane) return
           const item = removeItem(draft.info, input.itemID)
           if (!item) throw conflict(input.sessionID, "Pending item not found")
           item.lane = input.lane
@@ -572,6 +648,31 @@ export namespace SessionPending {
         })
       })
 
+      const commitEditResolved = Effect.fn("SessionPending.commitEditResolved")(function* <E, R>(input: {
+        sessionID: SessionID
+        itemID: string
+        editorID: string
+        resolveDraft: Effect.Effect<Draft, E, R>
+      }) {
+        return yield* withLock(
+          input.sessionID,
+          Effect.gen(function* () {
+            const next = yield* currentEntry(input.sessionID)
+            if (next.info.editing !== input.itemID || next.info.editingOwner !== input.editorID) {
+              throw conflict(input.sessionID, "Pending item is being edited by another client")
+            }
+            const item = [...next.info.steer, ...next.info.queue].find((entry) => entry.id === input.itemID)
+            if (!item) throw conflict(input.sessionID, "Pending item not found")
+            item.draft = structuredClone(yield* input.resolveDraft)
+            item.time.updated = Date.now()
+            next.info.editing = undefined
+            next.info.editingOwner = undefined
+            next.info.paused = true
+            return yield* persist(input.sessionID, next)
+          }),
+        )
+      })
+
       const cancelEdit = Effect.fn("SessionPending.cancelEdit")(function* (input: z.infer<typeof EditInput>) {
         return yield* mutate(input.sessionID, (draft) => {
           if (draft.info.editing !== input.itemID || draft.info.editingOwner !== input.editorID) {
@@ -596,12 +697,32 @@ export namespace SessionPending {
         })
       })
 
+      const beginStop = Effect.fn("SessionPending.beginStop")(function* (
+        sessionID: SessionID,
+        options?: { blockSteers?: boolean },
+      ) {
+        return yield* mutate(sessionID, (draft) => {
+          draft.stopRequested = true
+          draft.info.paused = true
+          if (options?.blockSteers && draft.info.steer.length > 0) draft.blockedSteers = true
+        })
+      })
+
+      const finishStop = Effect.fn("SessionPending.finishStop")(function* (sessionID: SessionID) {
+        return yield* mutate(sessionID, (draft) => {
+          draft.stopRequested = false
+        })
+      })
+
       const resume = Effect.fn("SessionPending.resume")(function* (sessionID: SessionID) {
         let blockedBySteers = false
         const info = yield* withLock(
           sessionID,
           Effect.gen(function* () {
             const next = yield* currentEntry(sessionID)
+            if (next.stopRequested || (yield* runState.isStopRequested(sessionID))) {
+              throw conflict(sessionID, "Stop is still in progress")
+            }
             const canSteer = yield* runState.isPromptRunning(sessionID)
             next.info.canSteer = canSteer
             next.info.blockedSteers = next.blockedSteers
@@ -701,9 +822,10 @@ export namespace SessionPending {
           sessionID,
           Effect.gen(function* () {
             const next = yield* currentEntry(sessionID)
+            const stopRequested = next.stopRequested || (yield* runState.isStopRequested(sessionID))
             const queueBlocked = item.lane === "queue" && next.info.steer.length > 0
             const steerBlocked = item.lane === "steer" && next.blockedSteers
-            if (next.info.paused || next.info.editing || queueBlocked || steerBlocked) {
+            if (stopRequested || next.info.paused || next.info.editing || queueBlocked || steerBlocked) {
               const list = laneList(next.info, item.lane)
               if (!list.some((entry) => entry.id === item.id)) {
                 list.unshift(cloneItem(item))
@@ -737,6 +859,7 @@ export namespace SessionPending {
         get: current,
         refresh,
         add,
+        addResolved,
         addItem,
         remove,
         moveUp,
@@ -744,8 +867,11 @@ export namespace SessionPending {
         moveLane,
         startEdit,
         commitEdit,
+        commitEditResolved,
         cancelEdit,
         pause,
+        beginStop,
+        finishStop,
         resume,
         moveAllSteersToQueue,
         takeSteer,

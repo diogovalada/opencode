@@ -132,6 +132,11 @@ export function Session() {
       .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   })
   const messages = createMemo(() => sync.data.message[route.sessionID] ?? [])
+  const busy = createMemo(() => {
+    const status = sync.data.session_status?.[route.sessionID]
+    if (status?.type !== "idle") return true
+    return messages().some((item) => item.role === "assistant" && typeof item.time.completed !== "number")
+  })
   const permissions = createMemo(() => {
     if (session()?.parentID) return []
     return children().flatMap((x) => sync.data.permission[x.id] ?? [])
@@ -525,32 +530,30 @@ export function Session() {
         name: "undo",
       },
       onSelect: async (dialog) => {
-        const status = sync.data.session_status?.[route.sessionID]
-        if (status?.type !== "idle") await sdk.client.session.stop({ sessionID: route.sessionID }).catch(() => {})
+        if (busy()) await sdk.client.session.stop({ sessionID: route.sessionID })
         const revert = session()?.revert?.messageID
         const message = messages().findLast((x) => (!revert || x.id < revert) && x.role === "user")
         if (!message) return
-        sdk.client.session
-          .revert({
-            sessionID: route.sessionID,
-            messageID: message.id,
-          })
-          .then(() => {
-            toBottom()
-          })
         const parts = sync.data.part[message.id]
-        prompt?.set(
-          parts.reduce(
-            (agg, part) => {
-              if (part.type === "text") {
-                if (!part.synthetic) agg.input += part.text
-              }
-              if (part.type === "file") agg.parts.push(part)
-              return agg
-            },
-            { input: "", parts: [] as PromptInfo["parts"] },
-          ),
-        )
+        await sdk.client.session.revert({
+          sessionID: route.sessionID,
+          messageID: message.id,
+        })
+        if (parts) {
+          prompt?.set(
+            parts.reduce(
+              (agg, part) => {
+                if (part.type === "text") {
+                  if (!part.synthetic) agg.input += part.text
+                }
+                if (part.type === "file") agg.parts.push(part)
+                return agg
+              },
+              { input: "", parts: [] as PromptInfo["parts"] },
+            ),
+          )
+        }
+        toBottom()
         dialog.clear()
       },
     },
@@ -564,23 +567,38 @@ export function Session() {
         name: "redo",
       },
       onSelect: async (dialog) => {
-        dialog.clear()
-        const status = sync.data.session_status?.[route.sessionID]
-        if (status?.type !== "idle") await sdk.client.session.stop({ sessionID: route.sessionID }).catch(() => {})
         const messageID = session()?.revert?.messageID
         if (!messageID) return
+        if (busy()) await sdk.client.session.stop({ sessionID: route.sessionID })
         const message = messages().find((x) => x.role === "user" && x.id > messageID)
         if (!message) {
           await sdk.client.session.unrevert({
             sessionID: route.sessionID,
           })
           prompt?.set({ input: "", parts: [] })
+          dialog.clear()
           return
         }
         await sdk.client.session.revert({
           sessionID: route.sessionID,
           messageID: message.id,
         })
+        const parts = sync.data.part[message.id]
+        if (parts) {
+          prompt?.set(
+            parts.reduce(
+              (agg, part) => {
+                if (part.type === "text") {
+                  if (!part.synthetic) agg.input += part.text
+                }
+                if (part.type === "file") agg.parts.push(part)
+                return agg
+              },
+              { input: "", parts: [] as PromptInfo["parts"] },
+            ),
+          )
+        }
+        dialog.clear()
       },
     },
     {

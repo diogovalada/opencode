@@ -478,49 +478,162 @@ export type SessionPendingSelection = {
   endChar: number
 }
 
-export type SessionPendingComposer =
-  | {
-      prompt: Array<
-        | {
-            type: "text"
-            content: string
-            start: number
-            end: number
-          }
-        | {
-            type: "file"
-            content: string
-            start: number
-            end: number
-            path: string
-            selection?: SessionPendingSelection
-          }
-        | {
-            type: "agent"
-            content: string
-            start: number
-            end: number
-            name: string
-          }
-        | {
-            type: "image"
-            id: string
-            filename: string
-            mime: string
-            dataUrl: string
-          }
-      >
-      context: Array<{
-        key: string
+export type SessionPendingComposer = {
+  prompt: Array<
+    | {
+        type: "text"
+        content: string
+        start: number
+        end: number
+      }
+    | {
         type: "file"
+        content: string
+        start: number
+        end: number
         path: string
         selection?: SessionPendingSelection
-        comment?: string
-        commentID?: string
-        commentOrigin?: "review" | "file"
-        preview?: string
-      }>
-    }
+      }
+    | {
+        type: "agent"
+        content: string
+        start: number
+        end: number
+        name: string
+      }
+    | {
+        type: "image"
+        id: string
+        filename: string
+        mime: string
+        dataUrl: string
+      }
+  >
+  context: Array<{
+    key: string
+    type: "file"
+    path: string
+    selection?: SessionPendingSelection
+    comment?: string
+    commentID?: string
+    commentOrigin?: "review" | "file"
+    preview?: string
+  }>
+}
+
+export type OutputFormatText = {
+  type: "text"
+}
+
+export type JsonSchema = {
+  [key: string]: unknown
+}
+
+export type OutputFormatJsonSchema = {
+  type: "json_schema"
+  schema: JsonSchema
+  retryCount?: number
+}
+
+export type OutputFormat = OutputFormatText | OutputFormatJsonSchema
+
+export type SessionPendingTextPartInput = {
+  id?: string
+  type: "text"
+  text: string
+  synthetic?: boolean
+  ignored?: boolean
+  time?: {
+    start: number
+    end?: number
+  }
+  metadata?: {
+    [key: string]: unknown
+  }
+}
+
+export type FilePartSourceText = {
+  value: string
+  start: number
+  end: number
+}
+
+export type FileSource = {
+  text: FilePartSourceText
+  type: "file"
+  path: string
+}
+
+export type Range = {
+  start: {
+    line: number
+    character: number
+  }
+  end: {
+    line: number
+    character: number
+  }
+}
+
+export type SymbolSource = {
+  text: FilePartSourceText
+  type: "symbol"
+  path: string
+  range: Range
+  name: string
+  kind: number
+}
+
+export type ResourceSource = {
+  text: FilePartSourceText
+  type: "resource"
+  clientName: string
+  uri: string
+}
+
+export type FilePartSource = FileSource | SymbolSource | ResourceSource
+
+export type SessionPendingFilePartInput = {
+  id?: string
+  type: "file"
+  mime: string
+  filename?: string
+  url: string
+  source?: FilePartSource
+}
+
+export type SessionPendingAgentPartInput = {
+  id?: string
+  type: "agent"
+  name: string
+  source?: {
+    value: string
+    start: number
+    end: number
+  }
+}
+
+export type SessionPendingSubtaskPartInput = {
+  id?: string
+  type: "subtask"
+  prompt: string
+  description: string
+  agent: string
+  model?: {
+    providerID: string
+    modelID: string
+  }
+  command?: string
+}
+
+export type SessionPendingCommandFilePartInput = {
+  id?: string
+  type: "file"
+  mime: string
+  filename?: string
+  url: string
+  source?: FilePartSource
+}
 
 export type SessionPendingDraft =
   | {
@@ -534,11 +647,18 @@ export type SessionPendingDraft =
           modelID: string
         }
         agent?: string
-        tools?: Record<string, boolean>
+        tools?: {
+          [key: string]: boolean
+        }
         format?: OutputFormat
         system?: string
         variant?: string
-        parts: Array<TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput>
+        parts: Array<
+          | SessionPendingTextPartInput
+          | SessionPendingFilePartInput
+          | SessionPendingAgentPartInput
+          | SessionPendingSubtaskPartInput
+        >
       }
     }
   | {
@@ -551,7 +671,7 @@ export type SessionPendingDraft =
         arguments: string
         command: string
         variant?: string
-        parts?: Array<TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput>
+        parts?: Array<SessionPendingCommandFilePartInput>
         resolved?: {
           model?: {
             providerID: string
@@ -559,7 +679,12 @@ export type SessionPendingDraft =
           }
           agent?: string
           variant?: string
-          parts: Array<TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput>
+          parts: Array<
+            | SessionPendingTextPartInput
+            | SessionPendingFilePartInput
+            | SessionPendingAgentPartInput
+            | SessionPendingSubtaskPartInput
+          >
         }
       }
     }
@@ -645,22 +770,6 @@ export type EventPtyDeleted = {
     id: string
   }
 }
-
-export type OutputFormatText = {
-  type: "text"
-}
-
-export type JsonSchema = {
-  [key: string]: unknown
-}
-
-export type OutputFormatJsonSchema = {
-  type: "json_schema"
-  schema: JsonSchema
-  retryCount?: number
-}
-
-export type OutputFormat = OutputFormatText | OutputFormatJsonSchema
 
 export type UserMessage = {
   id: string
@@ -793,47 +902,6 @@ export type ReasoningPart = {
     end?: number
   }
 }
-
-export type FilePartSourceText = {
-  value: string
-  start: number
-  end: number
-}
-
-export type FileSource = {
-  text: FilePartSourceText
-  type: "file"
-  path: string
-}
-
-export type Range = {
-  start: {
-    line: number
-    character: number
-  }
-  end: {
-    line: number
-    character: number
-  }
-}
-
-export type SymbolSource = {
-  text: FilePartSourceText
-  type: "symbol"
-  path: string
-  range: Range
-  name: string
-  kind: number
-}
-
-export type ResourceSource = {
-  text: FilePartSourceText
-  type: "resource"
-  clientName: string
-  uri: string
-}
-
-export type FilePartSource = FileSource | SymbolSource | ResourceSource
 
 export type FilePart = {
   id: string
@@ -1127,8 +1195,8 @@ export type Event =
   | EventSessionStatus
   | EventSessionIdle
   | EventSessionCompacted
-  | EventSessionPendingUpdated
   | EventTodoUpdated
+  | EventSessionPendingUpdated
   | EventWorktreeReady
   | EventWorktreeFailed
   | EventPtyCreated
@@ -1794,14 +1862,6 @@ export type Auth = OAuth | ApiAuth | WellKnownAuth
 export type NotFoundError = {
   name: "NotFoundError"
   data: {
-    message: string
-  }
-}
-
-export type SessionPendingConflictError = {
-  name: "SessionPendingConflictError"
-  data: {
-    sessionID: string
     message: string
   }
 }
@@ -3515,13 +3575,22 @@ export type SessionPendingData = {
 }
 
 export type SessionPendingErrors = {
+  /**
+   * Bad request
+   */
   400: BadRequestError
+  /**
+   * Not found
+   */
   404: NotFoundError
 }
 
 export type SessionPendingError = SessionPendingErrors[keyof SessionPendingErrors]
 
 export type SessionPendingResponses = {
+  /**
+   * Pending follow-up state
+   */
   200: SessionPending
 }
 
@@ -3543,14 +3612,22 @@ export type SessionPendingAddData = {
 }
 
 export type SessionPendingAddErrors = {
+  /**
+   * Bad request
+   */
   400: BadRequestError
+  /**
+   * Not found
+   */
   404: NotFoundError
-  409: SessionPendingConflictError
 }
 
 export type SessionPendingAddError = SessionPendingAddErrors[keyof SessionPendingAddErrors]
 
 export type SessionPendingAddResponses = {
+  /**
+   * Updated pending follow-up state
+   */
   200: SessionPending
 }
 
@@ -3563,22 +3640,30 @@ export type SessionPendingDeleteData = {
     itemID: string
   }
   query?: {
-    editorID?: string
     directory?: string
     workspace?: string
+    editorID?: string
   }
   url: "/session/{sessionID}/pending/{itemID}"
 }
 
 export type SessionPendingDeleteErrors = {
+  /**
+   * Bad request
+   */
   400: BadRequestError
+  /**
+   * Not found
+   */
   404: NotFoundError
-  409: SessionPendingConflictError
 }
 
 export type SessionPendingDeleteError = SessionPendingDeleteErrors[keyof SessionPendingDeleteErrors]
 
 export type SessionPendingDeleteResponses = {
+  /**
+   * Updated pending follow-up state
+   */
   200: SessionPending
 }
 
@@ -3598,14 +3683,22 @@ export type SessionPendingMoveUpData = {
 }
 
 export type SessionPendingMoveUpErrors = {
+  /**
+   * Bad request
+   */
   400: BadRequestError
+  /**
+   * Not found
+   */
   404: NotFoundError
-  409: SessionPendingConflictError
 }
 
 export type SessionPendingMoveUpError = SessionPendingMoveUpErrors[keyof SessionPendingMoveUpErrors]
 
 export type SessionPendingMoveUpResponses = {
+  /**
+   * Updated pending follow-up state
+   */
   200: SessionPending
 }
 
@@ -3625,14 +3718,22 @@ export type SessionPendingMoveDownData = {
 }
 
 export type SessionPendingMoveDownErrors = {
+  /**
+   * Bad request
+   */
   400: BadRequestError
+  /**
+   * Not found
+   */
   404: NotFoundError
-  409: SessionPendingConflictError
 }
 
 export type SessionPendingMoveDownError = SessionPendingMoveDownErrors[keyof SessionPendingMoveDownErrors]
 
 export type SessionPendingMoveDownResponses = {
+  /**
+   * Updated pending follow-up state
+   */
   200: SessionPending
 }
 
@@ -3654,14 +3755,22 @@ export type SessionPendingMoveLaneData = {
 }
 
 export type SessionPendingMoveLaneErrors = {
+  /**
+   * Bad request
+   */
   400: BadRequestError
+  /**
+   * Not found
+   */
   404: NotFoundError
-  409: SessionPendingConflictError
 }
 
 export type SessionPendingMoveLaneError = SessionPendingMoveLaneErrors[keyof SessionPendingMoveLaneErrors]
 
 export type SessionPendingMoveLaneResponses = {
+  /**
+   * Updated pending follow-up state
+   */
   200: SessionPending
 }
 
@@ -3683,14 +3792,22 @@ export type SessionPendingEditStartData = {
 }
 
 export type SessionPendingEditStartErrors = {
+  /**
+   * Bad request
+   */
   400: BadRequestError
+  /**
+   * Not found
+   */
   404: NotFoundError
-  409: SessionPendingConflictError
 }
 
 export type SessionPendingEditStartError = SessionPendingEditStartErrors[keyof SessionPendingEditStartErrors]
 
 export type SessionPendingEditStartResponses = {
+  /**
+   * Updated pending follow-up state
+   */
   200: SessionPending
 }
 
@@ -3713,18 +3830,27 @@ export type SessionPendingEditCommitData = {
 }
 
 export type SessionPendingEditCommitErrors = {
+  /**
+   * Bad request
+   */
   400: BadRequestError
+  /**
+   * Not found
+   */
   404: NotFoundError
-  409: SessionPendingConflictError
 }
 
 export type SessionPendingEditCommitError = SessionPendingEditCommitErrors[keyof SessionPendingEditCommitErrors]
 
 export type SessionPendingEditCommitResponses = {
+  /**
+   * Updated pending follow-up state
+   */
   200: SessionPending
 }
 
-export type SessionPendingEditCommitResponse = SessionPendingEditCommitResponses[keyof SessionPendingEditCommitResponses]
+export type SessionPendingEditCommitResponse =
+  SessionPendingEditCommitResponses[keyof SessionPendingEditCommitResponses]
 
 export type SessionPendingEditCancelData = {
   body?: {
@@ -3742,18 +3868,27 @@ export type SessionPendingEditCancelData = {
 }
 
 export type SessionPendingEditCancelErrors = {
+  /**
+   * Bad request
+   */
   400: BadRequestError
+  /**
+   * Not found
+   */
   404: NotFoundError
-  409: SessionPendingConflictError
 }
 
 export type SessionPendingEditCancelError = SessionPendingEditCancelErrors[keyof SessionPendingEditCancelErrors]
 
 export type SessionPendingEditCancelResponses = {
+  /**
+   * Updated pending follow-up state
+   */
   200: SessionPending
 }
 
-export type SessionPendingEditCancelResponse = SessionPendingEditCancelResponses[keyof SessionPendingEditCancelResponses]
+export type SessionPendingEditCancelResponse =
+  SessionPendingEditCancelResponses[keyof SessionPendingEditCancelResponses]
 
 export type SessionPendingResumeData = {
   body?: never
@@ -3768,14 +3903,22 @@ export type SessionPendingResumeData = {
 }
 
 export type SessionPendingResumeErrors = {
+  /**
+   * Bad request
+   */
   400: BadRequestError
+  /**
+   * Not found
+   */
   404: NotFoundError
-  409: SessionPendingConflictError
 }
 
 export type SessionPendingResumeError = SessionPendingResumeErrors[keyof SessionPendingResumeErrors]
 
 export type SessionPendingResumeResponses = {
+  /**
+   * Updated pending follow-up state
+   */
   200: SessionPending
 }
 
@@ -3794,15 +3937,23 @@ export type SessionPendingMoveAllSteersToQueueData = {
 }
 
 export type SessionPendingMoveAllSteersToQueueErrors = {
+  /**
+   * Bad request
+   */
   400: BadRequestError
+  /**
+   * Not found
+   */
   404: NotFoundError
-  409: SessionPendingConflictError
 }
 
 export type SessionPendingMoveAllSteersToQueueError =
   SessionPendingMoveAllSteersToQueueErrors[keyof SessionPendingMoveAllSteersToQueueErrors]
 
 export type SessionPendingMoveAllSteersToQueueResponses = {
+  /**
+   * Updated pending follow-up state
+   */
   200: SessionPending
 }
 
@@ -4147,10 +4298,6 @@ export type SessionPromptErrors = {
    * Not found
    */
   404: NotFoundError
-  /**
-   * Conflict
-   */
-  409: SessionPendingConflictError
 }
 
 export type SessionPromptError = SessionPromptErrors[keyof SessionPromptErrors]
@@ -4351,10 +4498,6 @@ export type SessionPromptAsyncErrors = {
    * Not found
    */
   404: NotFoundError
-  /**
-   * Conflict
-   */
-  409: SessionPendingConflictError
 }
 
 export type SessionPromptAsyncError = SessionPromptAsyncErrors[keyof SessionPromptAsyncErrors]
@@ -4376,7 +4519,14 @@ export type SessionCommandData = {
     arguments: string
     command: string
     variant?: string
-    parts?: Array<TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput>
+    parts?: Array<{
+      id?: string
+      type: "file"
+      mime: string
+      filename?: string
+      url: string
+      source?: FilePartSource
+    }>
   }
   path: {
     sessionID: string
@@ -4397,10 +4547,6 @@ export type SessionCommandErrors = {
    * Not found
    */
   404: NotFoundError
-  /**
-   * Conflict
-   */
-  409: SessionPendingConflictError
 }
 
 export type SessionCommandError = SessionCommandErrors[keyof SessionCommandErrors]

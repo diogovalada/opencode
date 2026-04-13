@@ -356,6 +356,12 @@ export default function Page() {
       prompt.context.remove(item.key)
     }
   }
+  const restorePromptContext = (items: ReturnType<typeof prompt.context.items>) => {
+    clearPromptContext()
+    for (const item of items) {
+      prompt.context.add(item)
+    }
+  }
   const terminal = useTerminal()
   const [searchParams, setSearchParams] = useSearchParams<{ prompt?: string }>()
   const { params, sessionKey, tabs, view } = useSessionLayout()
@@ -582,12 +588,27 @@ export default function Page() {
     syncVersion: {},
   })
   const pendingRequestVersion = new Map<string, number>()
+  const pendingStopProjectionVersion = new Map<string, number>()
   const nextPendingRequestVersion = (sessionID: string) => {
     const next = (pendingRequestVersion.get(sessionID) ?? 0) + 1
     pendingRequestVersion.set(sessionID, next)
     return next
   }
   const isCurrentPendingRequest = (sessionID: string, version: number) => pendingRequestVersion.get(sessionID) === version
+  const nextPendingStopProjectionVersion = (sessionID: string) => {
+    const next = (pendingStopProjectionVersion.get(sessionID) ?? 0) + 1
+    pendingStopProjectionVersion.set(sessionID, next)
+    return next
+  }
+  const currentPendingStopProjectionVersion = (sessionID: string) => pendingStopProjectionVersion.get(sessionID) ?? 0
+  const shouldAcceptPendingState = (sessionID: string, next: SessionPending, projectionVersion = 0) => {
+    const current = currentPendingStopProjectionVersion(sessionID)
+    if (current === 0) return projectionVersion === 0
+    if (projectionVersion !== current) return false
+    if (!next.paused && !next.blockedSteers) return false
+    pendingStopProjectionVersion.delete(sessionID)
+    return true
+  }
 
   createComputed((prev) => {
     const key = sessionKey()
@@ -1886,11 +1907,13 @@ export default function Page() {
     if (pendingFollowups.loading[sessionID] && !opts?.force) return
     const requestVersion = nextPendingRequestVersion(sessionID)
     const syncVersion = pendingFollowups.syncVersion[sessionID] ?? 0
+    const stopProjectionVersion = currentPendingStopProjectionVersion(sessionID)
     setPendingFollowups("loading", sessionID, true)
     try {
       const result = await sdk.client.session.pending({ sessionID })
       if (isCurrentPendingRequest(sessionID, requestVersion) && (pendingFollowups.syncVersion[sessionID] ?? 0) === syncVersion) {
         const next = result.data ?? emptyPending
+        if (!shouldAcceptPendingState(sessionID, next, stopProjectionVersion)) return
         setPendingFollowups("state", sessionID, next)
       }
     } catch (err) {
@@ -1902,6 +1925,32 @@ export default function Page() {
     }
   }
 
+  const knownPendingState = (sessionID: string) =>
+    pendingFollowups.state[sessionID] ?? sync.data.session_pending[sessionID] ?? emptyPending
+
+  const optimisticStopPending = (sessionID: string) => {
+    const next = knownPendingState(sessionID)
+    const rollbackState = {
+      ...next,
+      steer: next.steer.map((item) => ({ ...item })),
+      queue: next.queue.map((item) => ({ ...item })),
+    }
+    const projectionVersion = nextPendingStopProjectionVersion(sessionID)
+    setPendingFollowups("state", sessionID, {
+      ...next,
+      canSteer: false,
+      paused: true,
+      blockedSteers: next.blockedSteers || next.steer.length > 0,
+      steer: next.steer.map((item) => ({ ...item })),
+      queue: next.queue.map((item) => ({ ...item })),
+    })
+    return () => {
+      if (currentPendingStopProjectionVersion(sessionID) !== projectionVersion) return
+      pendingStopProjectionVersion.delete(sessionID)
+      setPendingFollowups("state", sessionID, rollbackState)
+    }
+  }
+
   const withPendingMutation = async (
     sessionID: string,
     task: () => Promise<{ data?: SessionPending }>,
@@ -1909,18 +1958,22 @@ export default function Page() {
   ) => {
     const requestVersion = nextPendingRequestVersion(sessionID)
     const syncVersion = pendingFollowups.syncVersion[sessionID] ?? 0
+    const stopProjectionVersion = currentPendingStopProjectionVersion(sessionID)
     setPendingFollowups("loading", sessionID, true)
     try {
       const result = await task()
       if (isCurrentPendingRequest(sessionID, requestVersion) && (pendingFollowups.syncVersion[sessionID] ?? 0) === syncVersion) {
         const next = result.data ?? emptyPending
+        if (!shouldAcceptPendingState(sessionID, next, stopProjectionVersion)) {
+          return knownPendingState(sessionID)
+        }
         setPendingFollowups("state", sessionID, next)
       }
       return result.data ?? emptyPending
     } catch (err) {
       if (!opts?.suppressError?.(err)) fail(err)
       if (opts?.throwOnError) throw err
-      return pendingFollowups.state[sessionID] ?? emptyPending
+      return knownPendingState(sessionID)
     } finally {
       if (isCurrentPendingRequest(sessionID, requestVersion)) {
         setPendingFollowups("loading", sessionID, undefined)
@@ -1954,6 +2007,7 @@ export default function Page() {
       () => [params.id, sync.data.session_pending[params.id ?? ""]] as const,
       ([sessionID, pending]) => {
         if (!sessionID || !pending) return
+        if (!shouldAcceptPendingState(sessionID, pending)) return
         batch(() => {
           setPendingFollowups("syncVersion", sessionID, (value) => (value ?? 0) + 1)
           setPendingFollowups("state", sessionID, pending)
@@ -1966,14 +2020,13 @@ export default function Page() {
   const currentPending = createMemo(() => {
     const id = params.id
     if (!id) return emptyPending
-    return pendingFollowups.state[id] ?? emptyPending
+    return knownPendingState(id)
   })
 
   const pendingReady = createMemo(() => {
     const id = params.id
     if (!id) return true
-    if (!busy(id)) return true
-    return pendingFollowups.state[id] !== undefined
+    return pendingFollowups.state[id] !== undefined || sync.data.session_pending[id] !== undefined
   })
 
   const localEditingID = createMemo(() => {
@@ -2118,7 +2171,8 @@ export default function Page() {
       )
     } catch (err) {
       if (!isSteerUnavailableError(err)) throw err
-      return queueFollowup(draft)
+      await refreshPending(draft.sessionID, { force: true }).catch(() => {})
+      throw err
     }
   }
 
@@ -2147,7 +2201,8 @@ export default function Page() {
         : undefined,
     ).catch((err) => {
       if (lane === "steer" && isSteerUnavailableError(err)) {
-        return pendingFollowups.state[sessionID] ?? emptyPending
+        void refreshPending(sessionID, { force: true })
+        return knownPendingState(sessionID)
       }
       throw err
     })
@@ -2235,42 +2290,21 @@ export default function Page() {
     return next.editing === undefined
   }
 
-  const haltForHistoryMutation = async (sessionID: string) => {
-    if (!busy(sessionID)) return async () => {}
-
-    const pending = currentPending()
-    const freezeQueueOnly =
-      !pending.paused &&
-      !pending.blockedSteers &&
-      !pending.editing &&
-      pending.steer.length === 0 &&
-      pending.queue.length > 0
-
-    if (freezeQueueOnly) {
-      await sdk.client.session.stop({ sessionID }).catch(() => {})
-      await refreshPending(sessionID, { force: true })
-      return async () => {
-        await withPendingMutation(sessionID, () => sdk.client.session.pendingResume({ sessionID }), {
-          suppressError: () => true,
-        })
-      }
-    }
-
-    await sdk.client.session.abort({ sessionID }).catch(() => {})
-    return async () => {}
-  }
+  const haltForHistoryMutation = (sessionID: string) =>
+    busy(sessionID) ? sdk.client.session.stop({ sessionID }) : Promise.resolve()
 
   const revertMutation = useMutation(() => ({
     mutationFn: async (input: { sessionID: string; messageID: string }) => {
       const prev = prompt.current().slice()
+      const prevContext = prompt.context.items().slice()
       const last = info()?.revert
       const value = draft(input.messageID)
       batch(() => {
         roll(input.sessionID, { messageID: input.messageID })
+        clearPromptContext()
         prompt.set(value)
       })
-      const release = await haltForHistoryMutation(input.sessionID)
-      await Promise.resolve()
+      await haltForHistoryMutation(input.sessionID)
         .then(() => sdk.client.session.revert(input))
         .then((result) => {
           if (result.data) merge(result.data)
@@ -2278,11 +2312,11 @@ export default function Page() {
         .catch((err) => {
           batch(() => {
             roll(input.sessionID, last)
+            restorePromptContext(prevContext)
             prompt.set(prev)
           })
           fail(err)
         })
-        .finally(() => release())
     },
   }))
 
@@ -2293,24 +2327,28 @@ export default function Page() {
 
       const next = userMessages().find((item) => item.id > id)
       const prev = prompt.current().slice()
+      const prevContext = prompt.context.items().slice()
       const last = info()?.revert
 
       batch(() => {
         roll(sessionID, next ? { messageID: next.id } : undefined)
         if (next) {
+          clearPromptContext()
           prompt.set(draft(next.id))
           return
         }
+        clearPromptContext()
         prompt.reset()
       })
 
-      const release = await haltForHistoryMutation(sessionID)
       const task = !next
-        ? sdk.client.session.unrevert({ sessionID })
-        : sdk.client.session.revert({
-            sessionID,
-            messageID: next.id,
-          })
+        ? haltForHistoryMutation(sessionID).then(() => sdk.client.session.unrevert({ sessionID }))
+        : haltForHistoryMutation(sessionID).then(() =>
+            sdk.client.session.revert({
+              sessionID,
+              messageID: next.id,
+            }),
+          )
 
       await task
         .then((result) => {
@@ -2319,11 +2357,11 @@ export default function Page() {
         .catch((err) => {
           batch(() => {
             roll(sessionID, last)
+            restorePromptContext(prevContext)
             prompt.set(prev)
           })
           fail(err)
         })
-        .finally(() => release())
     },
   }))
 
@@ -2369,7 +2407,10 @@ export default function Page() {
   const pendingLoading = createMemo(() => {
     const sessionID = params.id
     if (!sessionID) return false
-    return !!pendingFollowups.loading[sessionID]
+    return (
+      !!pendingFollowups.loading[sessionID] ||
+      (pendingFollowups.state[sessionID] === undefined && sync.data.session_pending[sessionID] === undefined)
+    )
   })
 
   const pendingRows = (lane: "steer" | "queue", items: SessionPendingItem[]) => {
@@ -2575,6 +2616,7 @@ export default function Page() {
                     queue: shouldQueueFollowup,
                     steer: shouldSteerFollowup,
                     pending: {
+                      ready: pendingReady(),
                       paused: currentPending().paused,
                       editing: !!currentPending().editing,
                       blockedBySteers: pendingBlockedBySteers(),
@@ -2609,7 +2651,9 @@ export default function Page() {
                     onQueue: queueFollowup,
                     onSteer: steerFollowup,
                     onAbort: () => {
+                      const rollback = optimisticStopPending(params.id!)
                       void refreshPending(params.id!, { force: true })
+                      return rollback
                     },
                     onEditCancel: cancelFollowupEdit,
                     onEditSubmit: commitFollowupEdit,

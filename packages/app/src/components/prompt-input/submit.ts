@@ -1,5 +1,5 @@
 import type { SessionPendingDraft } from "@opencode-ai/sdk/v2"
-import type { Session } from "@opencode-ai/sdk/v2/client"
+import type { Message, Session } from "@opencode-ai/sdk/v2/client"
 import { showToast } from "@opencode-ai/ui/toast"
 import { base64Encode } from "@opencode-ai/util/encode"
 import { Binary } from "@opencode-ai/util/binary"
@@ -111,7 +111,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
   }
 
   const messageID = input.messageID ?? Identifier.ascending("message")
-  const { requestParts } = buildRequestParts({
+  const { requestParts, optimisticParts } = buildRequestParts({
     prompt: input.draft.prompt,
     context: input.draft.context,
     images,
@@ -121,11 +121,37 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
     sessionDirectory: input.draft.sessionDirectory,
   })
 
+  const message: Message = {
+    id: messageID,
+    sessionID: input.draft.sessionID,
+    role: "user",
+    time: { created: Date.now() },
+    agent: input.draft.agent,
+    model: { ...input.draft.model, variant: input.draft.variant },
+  }
+
+  const add = () =>
+    input.sync.session.optimistic.add({
+      directory: input.draft.sessionDirectory,
+      sessionID: input.draft.sessionID,
+      message,
+      parts: optimisticParts,
+    })
+
+  const remove = () =>
+    input.sync.session.optimistic.remove({
+      directory: input.draft.sessionDirectory,
+      sessionID: input.draft.sessionID,
+      messageID,
+    })
+
   setBusy()
+  add()
 
   try {
     if (!(await wait())) {
       setIdle()
+      remove()
       return false
     }
 
@@ -140,6 +166,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
     return true
   } catch (err) {
     setIdle()
+    remove()
     throw err
   }
 }
@@ -167,7 +194,7 @@ type PromptSubmitInput = {
   onQueue?: (draft: FollowupDraft) => Promise<unknown> | unknown
   onSteer?: (draft: FollowupDraft) => Promise<unknown> | unknown
   onEditSubmit?: (draft: FollowupDraft) => Promise<boolean> | boolean
-  onAbort?: () => void
+  onAbort?: () => void | (() => void)
   onSubmit?: () => void
 }
 
@@ -210,20 +237,23 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const [, setStore] = globalSync.child(sdk.directory)
     setStore("todo", sessionID, [])
 
-    input.onAbort?.()
+    const rollbackAbort = input.onAbort?.()
 
     const queued = pending.get(sessionID)
     if (queued) {
       queued.abort.abort()
       queued.cleanup()
       pending.delete(sessionID)
+      if (typeof rollbackAbort === "function") rollbackAbort()
       return Promise.resolve()
     }
     return sdk.client.session
       .stop({
         sessionID,
       })
-      .catch(() => {})
+      .catch(() => {
+        if (typeof rollbackAbort === "function") rollbackAbort()
+      })
   }
 
   const restoreCommentItems = (items: CommentItem[]) => {
@@ -405,7 +435,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
     const restoreInput = () => {
       prompt.set(currentPrompt, input.promptLength(currentPrompt))
-      input.setMode(mode)
+      input.setMode(editingID ? "normal" : mode)
       input.setPopover(null)
       requestAnimationFrame(() => {
         const editor = input.editor()

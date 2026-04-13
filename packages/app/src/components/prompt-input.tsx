@@ -79,7 +79,7 @@ interface PromptInputProps {
   shouldSteer?: () => boolean
   onQueue?: (draft: FollowupDraft) => Promise<unknown> | unknown
   onSteer?: (draft: FollowupDraft) => Promise<unknown> | unknown
-  onAbort?: () => void
+  onAbort?: () => void | (() => void)
   onSubmit?: () => void
 }
 
@@ -313,6 +313,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   })
   const editing = createMemo(() => !!props.editingID)
   const stopping = createMemo(() => working() && blank())
+  const stopEditingRun = createMemo(() => working() && editing())
   const sendBlocked = createMemo(() => !!props.submitBlockedReason && !props.editingID)
   const tip = () => {
     if (stopping()) {
@@ -513,8 +514,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       title: language.t("command.prompt.mode.shell"),
       category: language.t("command.category.session"),
       keybind: shellModeKey,
-      disabled: store.mode === "shell",
-      onSelect: () => setMode("shell"),
+      disabled: store.mode === "shell" || editing(),
+      onSelect: () => {
+        if (editing()) return
+        setMode("shell")
+      },
     },
     {
       id: "prompt.mode.normal",
@@ -1416,7 +1420,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           onMouseDown={(e) => {
             const target = e.target
             if (!(target instanceof HTMLElement)) return
-            if (target.closest('[data-action="prompt-attach"], [data-action="prompt-submit"]')) {
+            if (
+              target.closest(
+                '[data-action="prompt-attach"], [data-action="prompt-submit"], [data-action="prompt-stop-editing"]',
+              )
+            ) {
               return
             }
             editorRef?.focus()
@@ -1494,6 +1502,20 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             />
 
             <div class="flex items-center gap-1 pointer-events-auto">
+              <Show when={stopEditingRun()}>
+                <Tooltip placement="top" value={language.t("prompt.action.stop")}>
+                  <IconButton
+                    data-action="prompt-stop-editing"
+                    type="button"
+                    icon="stop"
+                    variant="secondary"
+                    class="size-8"
+                    style={buttons()}
+                    onClick={abort}
+                    aria-label={language.t("prompt.action.stop")}
+                  />
+                </Tooltip>
+              </Show>
               <Tooltip placement="top" inactive={!working() && blank()} value={tip()}>
                 <IconButton
                   data-action="prompt-submit"

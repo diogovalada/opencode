@@ -248,10 +248,16 @@ export const SessionRoutes = lazy(() =>
         const sessionID = c.req.valid("param").sessionID
         const body = c.req.valid("json")
         await Session.get(sessionID)
-        const draft = await AppRuntime.runPromise(
-          SessionPrompt.Service.use((svc) => svc.snapshotPendingDraft(sessionID, body.draft)),
+        const pending = await AppRuntime.runPromise(
+          SessionPending.Service.use((pendingSvc) =>
+            pendingSvc.addResolved({
+              ...body,
+              sessionID,
+              resolveDraft: SessionPrompt.Service.use((promptSvc) => promptSvc.snapshotPendingDraft(sessionID, body.draft)),
+            }),
+          ),
         )
-        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.add({ ...body, sessionID, draft })))
+        await SessionPrompt.activatePending(sessionID)
         return c.json(pending)
       },
     )
@@ -367,6 +373,9 @@ export const SessionRoutes = lazy(() =>
         const pending = await AppRuntime.runPromise(
           SessionPending.Service.use((svc) => svc.moveLane({ ...params, lane: body.lane })),
         )
+        if (body.lane === "queue") {
+          await SessionPrompt.activatePending(params.sessionID)
+        }
         return c.json(pending)
       },
     )
@@ -424,11 +433,16 @@ export const SessionRoutes = lazy(() =>
         const params = c.req.valid("param")
         const body = c.req.valid("json")
         await Session.get(params.sessionID)
-        const draft = await AppRuntime.runPromise(
-          SessionPrompt.Service.use((svc) => svc.snapshotPendingDraft(params.sessionID, body.draft)),
-        )
         const pending = await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) => svc.commitEdit({ ...params, editorID: body.editorID, draft })),
+          SessionPending.Service.use((pendingSvc) =>
+            pendingSvc.commitEditResolved({
+              ...params,
+              editorID: body.editorID,
+              resolveDraft: SessionPrompt.Service.use((promptSvc) =>
+                promptSvc.snapshotPendingDraft(params.sessionID, body.draft),
+              ),
+            }),
+          ),
         )
         return c.json(pending)
       },
@@ -491,6 +505,7 @@ export const SessionRoutes = lazy(() =>
         const sessionID = c.req.valid("param").sessionID
         await Session.get(sessionID)
         const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.resume(sessionID)))
+        await SessionPrompt.activatePending(sessionID)
         return c.json(pending)
       },
     )
@@ -769,8 +784,31 @@ export const SessionRoutes = lazy(() =>
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
         await Session.get(sessionID)
-        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.pause(sessionID, { blockSteers: true })))
-        await SessionPrompt.cancel(sessionID)
+        const shouldStop = await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.requestStop(sessionID)))
+        const pendingInfo = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(sessionID)))
+        const shouldPauseScheduler =
+          pendingInfo.paused ||
+          pendingInfo.blockedSteers ||
+          !!pendingInfo.editing ||
+          pendingInfo.steer.length > 0 ||
+          pendingInfo.queue.length > 0
+        if (!shouldStop && !shouldPauseScheduler) {
+          await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.finishStop(sessionID)))
+          return c.json(true)
+        }
+        let beganStop = false
+        try {
+          await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.beginStop(sessionID, { blockSteers: true })))
+          beganStop = true
+          if (shouldStop) {
+            await SessionPrompt.cancel(sessionID)
+          }
+        } finally {
+          if (beganStop) {
+            await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.finishStop(sessionID))).catch(() => {})
+          }
+          await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.finishStop(sessionID)))
+        }
         return c.json(true)
       },
     )

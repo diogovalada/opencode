@@ -16,6 +16,13 @@ export function DialogMessage(props: {
   const sdk = useSDK()
   const message = createMemo(() => sync.data.message[props.sessionID]?.find((x) => x.id === props.messageID))
   const route = useRoute()
+  const busy = createMemo(() => {
+    const status = sync.data.session_status?.[props.sessionID]
+    if (status?.type !== "idle") return true
+    return (sync.data.message[props.sessionID] ?? []).some(
+      (item) => item.role === "assistant" && typeof item.time.completed !== "number",
+    )
+  })
 
   return (
     <DialogSelect
@@ -29,9 +36,8 @@ export function DialogMessage(props: {
             const msg = message()
             if (!msg) return
 
-            const status = sync.data.session_status?.[props.sessionID]
-            if (status?.type !== "idle") {
-              await sdk.client.session.stop({ sessionID: props.sessionID }).catch(() => {})
+            if (busy()) {
+              await sdk.client.session.stop({ sessionID: props.sessionID })
             }
 
             await sdk.client.session.revert({

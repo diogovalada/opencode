@@ -13,6 +13,9 @@ export namespace SessionRunState {
   export interface Interface {
     readonly assertNotBusy: (sessionID: SessionID) => Effect.Effect<void>
     readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
+    readonly requestStop: (sessionID: SessionID) => Effect.Effect<boolean>
+    readonly finishStop: (sessionID: SessionID) => Effect.Effect<void>
+    readonly isStopRequested: (sessionID: SessionID) => Effect.Effect<boolean>
     readonly busyKind: (sessionID: SessionID) => Effect.Effect<BusyKind>
     readonly isPromptRunning: (sessionID: SessionID) => Effect.Effect<boolean>
     readonly setPromptRunning: (sessionID: SessionID, running: boolean) => Effect.Effect<void>
@@ -40,6 +43,7 @@ export namespace SessionRunState {
           const scope = yield* Scope.Scope
           const runners = new Map<SessionID, Runner<MessageV2.WithParts, unknown>>()
           const activeTurns = new Set<SessionID>()
+          const stopRequested = new Set<SessionID>()
           yield* Effect.addFinalizer(
             Effect.fnUntraced(function* () {
               yield* Effect.forEach(runners.values(), (runner) => runner.cancel, {
@@ -48,9 +52,10 @@ export namespace SessionRunState {
               })
               runners.clear()
               activeTurns.clear()
+              stopRequested.clear()
             }),
           )
-          return { runners, activeTurns, scope }
+          return { runners, activeTurns, stopRequested, scope }
         }),
       )
 
@@ -94,6 +99,23 @@ export namespace SessionRunState {
         yield* existing.cancel
       })
 
+      const requestStop = Effect.fn("SessionRunState.requestStop")(function* (sessionID: SessionID) {
+        const data = yield* InstanceState.get(state)
+        data.stopRequested.add(sessionID)
+        const existing = data.runners.get(sessionID)
+        return !!existing?.busy
+      })
+
+      const finishStop = Effect.fn("SessionRunState.finishStop")(function* (sessionID: SessionID) {
+        const data = yield* InstanceState.get(state)
+        data.stopRequested.delete(sessionID)
+      })
+
+      const isStopRequested = Effect.fn("SessionRunState.isStopRequested")(function* (sessionID: SessionID) {
+        const data = yield* InstanceState.get(state)
+        return data.stopRequested.has(sessionID)
+      })
+
       const busyKind = Effect.fn("SessionRunState.busyKind")(function* (sessionID: SessionID) {
         const data = yield* InstanceState.get(state)
         const existing = data.runners.get(sessionID)
@@ -133,7 +155,18 @@ export namespace SessionRunState {
         return yield* (yield* runner(sessionID, onInterrupt)).startShell(work)
       })
 
-      return Service.of({ assertNotBusy, cancel, busyKind, isPromptRunning, setPromptRunning, ensureRunning, startShell })
+      return Service.of({
+        assertNotBusy,
+        cancel,
+        requestStop,
+        finishStop,
+        isStopRequested,
+        busyKind,
+        isPromptRunning,
+        setPromptRunning,
+        ensureRunning,
+        startShell,
+      })
     }),
   )
 

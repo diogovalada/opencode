@@ -30,6 +30,7 @@ export function SessionComposerRegion(props: {
     queue: (event: Event) => boolean
     steer: () => boolean
     pending: {
+      ready: boolean
       paused: boolean
       editing: boolean
       blockedBySteers: boolean
@@ -77,7 +78,7 @@ export function SessionComposerRegion(props: {
     submitBlockedReason?: string
     onQueue: (draft: FollowupDraft) => void
     onSteer: (draft: FollowupDraft) => void
-    onAbort: () => void
+    onAbort: () => void | (() => void)
     onEditCancel: () => Promise<boolean> | boolean
     onEditSubmit: (draft: FollowupDraft) => Promise<boolean> | boolean
     onEditLoaded: () => void
@@ -100,7 +101,8 @@ export function SessionComposerRegion(props: {
   const info = createMemo(() => (route.params.id ? sync.session.get(route.params.id) : undefined))
   const parentID = createMemo(() => info()?.parentID)
   const child = createMemo(() => !!parentID())
-  const showComposer = createMemo(() => !props.state.blocked() || child())
+  const editingPending = createMemo(() => !!props.followup?.editingID)
+  const showComposer = createMemo(() => !props.state.blocked() || child() || editingPending())
 
   const previewPrompt = () =>
     prompt
@@ -286,10 +288,12 @@ export function SessionComposerRegion(props: {
               <Show
                 when={
                   props.followup &&
-                  (props.followup.pending.paused ||
+                  (!props.followup.pending.ready ||
+                    props.followup.pending.paused ||
                     props.followup.pending.blockedBySteers ||
                     props.followup.pending.steer.length ||
-                    props.followup.pending.queue.length)
+                    props.followup.pending.queue.length ||
+                    props.followup.pending.loading)
                 }
               >
                 <SessionFollowupDock
@@ -311,7 +315,7 @@ export function SessionComposerRegion(props: {
               <Show
                 when={child()}
                 fallback={
-                  <Show when={!props.state.blocked()}>
+                  <Show when={!props.state.blocked() || editingPending()}>
                     <PromptInput
                       ref={props.inputRef}
                       newSessionWorktree={props.newSessionWorktree}

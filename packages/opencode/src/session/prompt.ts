@@ -73,6 +73,7 @@ const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested struc
     readonly prompt: (input: PromptInput) => Effect.Effect<MessageV2.WithParts, unknown>
     readonly promptAsync: (input: PromptInput) => Effect.Effect<void, unknown>
     readonly enqueuePrompt: (input: PromptInput) => Effect.Effect<void, unknown>
+    readonly activatePending: (sessionID: SessionID) => Effect.Effect<void>
     readonly snapshotPendingDraft: (
       sessionID: SessionID,
       draft: SessionPending.Draft,
@@ -2657,6 +2658,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         if (queuePumpRunning.has(sessionID)) return
         queuePumpRunning.add(sessionID)
         try {
+          if (yield* state.isStopRequested(sessionID)) return
           const info = yield* pending.get(sessionID)
           if (info.paused || info.steer.length > 0 || info.queue.length === 0) return
           const currentStatus = yield* status.get(sessionID)
@@ -2666,7 +2668,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           queuePumpRunning.delete(sessionID)
           const info = yield* pending.get(sessionID)
           const currentStatus = yield* status.get(sessionID)
-          if (!info.paused && info.steer.length === 0 && info.queue.length > 0 && currentStatus.type === "idle") {
+          if (
+            !(yield* state.isStopRequested(sessionID)) &&
+            !info.paused &&
+            info.steer.length === 0 &&
+            info.queue.length > 0 &&
+            currentStatus.type === "idle"
+          ) {
             yield* pumpPendingQueue(sessionID)
           }
         }
@@ -2693,6 +2701,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             }),
           ),
         )
+
+      const activatePending = Effect.fn("SessionPrompt.activatePending")(function* (sessionID: SessionID) {
+        yield* ensureSubscriptions()
+        const info = yield* pending.get(sessionID)
+        if (info.paused || info.steer.length > 0 || info.queue.length === 0) return
+        const current = yield* status.get(sessionID)
+        if (current.type !== "idle") return
+        yield* pumpWithErrorHandling(sessionID)
+      })
 
       const loopWithErrorHandling = (sessionID: SessionID) =>
         loop({ sessionID }).pipe(
@@ -2787,6 +2804,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         prompt,
         promptAsync,
         enqueuePrompt,
+        activatePending,
         snapshotPendingDraft,
         loop,
         shell,
@@ -2908,6 +2926,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     return runPromise((svc) => svc.enqueuePrompt(PromptInput.parse(input)))
   }
 
+  export async function activatePending(sessionID: SessionID) {
+    return runPromise((svc) => svc.activatePending(SessionID.zod.parse(sessionID)))
+  }
+
   export async function resolvePromptParts(template: string) {
     return runPromise((svc) => svc.resolvePromptParts(z.string().parse(template)))
   }
@@ -2950,7 +2972,18 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     arguments: z.string(),
     command: z.string(),
     variant: z.string().optional(),
-    parts: z.array(PromptInputPart).optional(),
+    parts: z
+      .array(
+        z.discriminatedUnion("type", [
+          MessageV2.FilePart.omit({
+            messageID: true,
+            sessionID: true,
+          }).partial({
+            id: true,
+          }),
+        ]),
+      )
+      .optional(),
   })
   export type CommandInput = z.infer<typeof CommandInput>
 
