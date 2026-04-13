@@ -409,6 +409,46 @@ describe("followup result handling", () => {
     expect(promptSetCalls).toHaveLength(0)
   })
 
+  test("keeps the draft when steering is blocked", async () => {
+    params = { id: "session-1" }
+    promptValue = [{ type: "text", content: "steer draft", start: 0, end: 11 }]
+    let steerCalls = 0
+
+    const submit = createPromptSubmit({
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: (mode) => setModeCalls.push(mode),
+      setPopover: (popover) => setPopoverCalls.push(popover),
+      submitBlocked: () => true,
+      shouldQueue: () => false,
+      shouldSteer: () => true,
+      followupPending: () => false,
+      setFollowupPending: (pending) => followupPendingCalls.push(pending),
+      onSteer: async () => {
+        steerCalls += 1
+        return { kind: "blocked", reason: "cannot_steer_now" } as const
+      },
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    expect(steerCalls).toBe(1)
+    expect(followupPendingCalls).toEqual([true, false])
+    expect(promptResetCalls).toBe(0)
+    expect(commentClearCalls).toBe(0)
+    expect(promptSetCalls).toHaveLength(0)
+  })
+
   test("clears the draft when queueing is applied", async () => {
     params = { id: "session-1" }
     promptValue = [{ type: "text", content: "queued draft", start: 0, end: 12 }]

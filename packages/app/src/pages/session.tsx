@@ -1889,6 +1889,7 @@ export default function Page() {
     navigateMessageByOffset,
     setActiveMessage,
     focusInput,
+    mergeSession: merge,
     review: reviewTab,
     historyMutationBlocked,
     runHistoryMutation: withHistoryMutation,
@@ -1946,13 +1947,13 @@ export default function Page() {
 
   const shouldQueueFollowup = (event: Event) => {
     if (!queueEnabled()) return false
-    if (!pendingController().canSteerSubmit) return true
     return event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
   }
 
-  const shouldSteerFollowup = createMemo(
-    () => !!params.id && !isChildSession() && !composer.blocked() && pendingController().canSteerSubmit,
-  )
+  const shouldSteerFollowup = createMemo(() => {
+    const sessionID = params.id
+    return !!sessionID && !isChildSession() && !composer.blocked() && busy(sessionID)
+  })
 
   const queueFollowup = (draft: FollowupDraft) =>
     pendingCoordinator.mutate(

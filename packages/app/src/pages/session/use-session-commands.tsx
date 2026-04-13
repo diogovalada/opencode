@@ -15,13 +15,14 @@ import { showToast } from "@opencode-ai/ui/toast"
 import { findLast } from "@opencode-ai/util/array"
 import { createSessionTabs } from "@/pages/session/helpers"
 import { extractPromptFromParts } from "@/utils/prompt"
-import { UserMessage } from "@opencode-ai/sdk/v2"
+import { type Session, UserMessage } from "@opencode-ai/sdk/v2"
 import { useSessionLayout } from "@/pages/session/session-layout"
 
 export type SessionCommandContext = {
   navigateMessageByOffset: (offset: number) => void
   setActiveMessage: (message: UserMessage | undefined) => void
   focusInput: () => void
+  mergeSession?: (session: Session) => void
   review?: () => boolean
   historyMutationBlocked?: () => boolean
   runHistoryMutation?: <T>(sessionID: string, task: () => Promise<T>) => Promise<T>
@@ -307,7 +308,10 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       const message = findLast(userMessages(), (x) => !revert || x.id < revert)
       if (!message) return
 
-      await sdk.client.session.revert({ sessionID, messageID: message.id })
+      const result = await sdk.client.session.revert({ sessionID, messageID: message.id })
+      if (result.data) {
+        actions.mergeSession?.(result.data)
+      }
       const parts = sync.data.part[message.id]
       if (parts) {
         const restored = extractPromptFromParts(parts, { directory: sdk.directory })
@@ -335,7 +339,10 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
 
       const next = userMessages().find((x) => x.id > revertMessageID)
       if (!next) {
-        await sdk.client.session.unrevert({ sessionID })
+        const result = await sdk.client.session.unrevert({ sessionID })
+        if (result.data) {
+          actions.mergeSession?.(result.data)
+        }
         clearPromptContext()
         prompt.reset()
         const last = findLast(userMessages(), (x) => x.id >= revertMessageID)
@@ -343,7 +350,10 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         return
       }
 
-      await sdk.client.session.revert({ sessionID, messageID: next.id })
+      const result = await sdk.client.session.revert({ sessionID, messageID: next.id })
+      if (result.data) {
+        actions.mergeSession?.(result.data)
+      }
       const parts = sync.data.part[next.id]
       if (parts) {
         const restored = extractPromptFromParts(parts, { directory: sdk.directory })
