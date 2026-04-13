@@ -1,0 +1,279 @@
+import type { SessionPending } from "@opencode-ai/sdk/v2/client"
+
+export type PendingRuntime = "idle" | "busy"
+export type PendingKnowledge = "unknown" | "known"
+export type PendingShape = "empty" | "queueOnly" | "steerOnly" | "mixed" | "blockedSteers"
+export type PendingEditAxis = "none" | "editingSelf" | "editingOther"
+export type PendingNetworkAxis = "quiescent" | "refreshing" | "mutating" | "historyMutating"
+export type PendingProjectionAxis = "none" | "stopProjected"
+export type PendingControllerMode =
+  | "hydratingExisting"
+  | "idleClear"
+  | "idlePending"
+  | "idleBlockedSteers"
+  | "busyCanSteer"
+  | "busyCannotSteer"
+  | "editingSelfIdle"
+  | "editingSelfBusy"
+  | "editingOther"
+  | "mutating"
+  | "historyMutating"
+export type PendingBlockReason =
+  | "pending_unknown"
+  | "mutation_in_flight"
+  | "history_mutation_in_flight"
+  | "editing_other"
+  | "editing_in_progress"
+  | "editing_requires_empty_composer"
+  | "blocked_by_pending"
+  | "cannot_steer_now"
+
+export type PendingActionResult<TState> =
+  | { kind: "applied"; state: TState }
+  | { kind: "blocked"; reason: PendingBlockReason }
+  | { kind: "failed"; error: unknown }
+
+export type PendingControllerInput = {
+  existingSession: boolean
+  runtime: PendingRuntime
+  pendingKnowledge: PendingKnowledge
+  pending?: SessionPending
+  localEditID?: string
+  editorID?: string
+  composerHasDraft: boolean
+  refreshInFlight: boolean
+  followupMutationInFlight: boolean
+  historyMutationInFlight: boolean
+  stopProjectionActive: boolean
+}
+
+export type PendingControllerState = {
+  runtime: PendingRuntime
+  pendingKnowledge: PendingKnowledge
+  networkAxis: PendingNetworkAxis
+  projectionAxis: PendingProjectionAxis
+  editAxis: PendingEditAxis
+  pendingShape: PendingShape
+  mode: PendingControllerMode
+  effectivePending?: SessionPending
+  canForegroundSubmit: boolean
+  canQueueSubmit: boolean
+  canSteerSubmit: boolean
+  canStartEdit: boolean
+  canSaveEdit: boolean
+  canCancelEdit: boolean
+  canRunHistoryMutation: boolean
+  canResume: boolean
+  canStop: boolean
+  dockLocked: boolean
+  submitBlockedReason?: PendingBlockReason
+}
+
+type PendingItemAction = "delete" | "move"
+
+const projectedPending = (input: PendingControllerInput) => {
+  if (input.pendingKnowledge !== "known" || !input.pending) return undefined
+  if (!input.stopProjectionActive) return input.pending
+  return {
+    ...input.pending,
+    paused: true,
+    canSteer: false,
+    blockedSteers: input.pending.blockedSteers || input.pending.steer.length > 0,
+  } satisfies SessionPending
+}
+
+const networkAxis = (input: PendingControllerInput): PendingNetworkAxis => {
+  if (input.historyMutationInFlight) return "historyMutating"
+  if (input.followupMutationInFlight) return "mutating"
+  if (input.refreshInFlight) return "refreshing"
+  return "quiescent"
+}
+
+const editAxis = (input: PendingControllerInput, pending?: SessionPending): PendingEditAxis => {
+  if (!pending?.editing) return "none"
+  if (pending.editing === input.localEditID && pending.editingOwner === input.editorID) return "editingSelf"
+  return "editingOther"
+}
+
+const pendingShape = (pending?: SessionPending): PendingShape => {
+  if (!pending) return "empty"
+  if (pending.blockedSteers) return "blockedSteers"
+  if (pending.steer.length > 0 && pending.queue.length > 0) return "mixed"
+  if (pending.steer.length > 0) return "steerOnly"
+  if (pending.queue.length > 0) return "queueOnly"
+  return "empty"
+}
+
+const controllerMode = (input: PendingControllerInput, effectivePending?: SessionPending): PendingControllerMode => {
+  const net = networkAxis(input)
+  const edit = editAxis(input, effectivePending)
+  const shape = pendingShape(effectivePending)
+
+  if (net === "historyMutating") return "historyMutating"
+  if (net === "mutating") return "mutating"
+  if (edit === "editingOther") return "editingOther"
+  if (edit === "editingSelf") return input.runtime === "busy" ? "editingSelfBusy" : "editingSelfIdle"
+  if (input.existingSession && input.pendingKnowledge === "unknown") return "hydratingExisting"
+  if (input.runtime === "busy") return effectivePending?.canSteer ? "busyCanSteer" : "busyCannotSteer"
+  if (shape === "blockedSteers") return "idleBlockedSteers"
+  if (shape === "empty") return "idleClear"
+  return "idlePending"
+}
+
+export const getForegroundSubmitBlockReason = (input: PendingControllerInput): PendingBlockReason | undefined => {
+  const effectivePending = projectedPending(input)
+  const net = networkAxis(input)
+  const edit = editAxis(input, effectivePending)
+  const shape = pendingShape(effectivePending)
+
+  if (net === "historyMutating") return "history_mutation_in_flight"
+  if (net === "mutating") return "mutation_in_flight"
+  if (edit === "editingOther") return "editing_other"
+  if (edit === "editingSelf") return "editing_in_progress"
+  if (input.existingSession && input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (input.runtime !== "idle") return "blocked_by_pending"
+  if (shape !== "empty") return "blocked_by_pending"
+  return undefined
+}
+
+export const getQueueSubmitBlockReason = (input: PendingControllerInput): PendingBlockReason | undefined => {
+  const effectivePending = projectedPending(input)
+  const net = networkAxis(input)
+  const edit = editAxis(input, effectivePending)
+
+  if (!input.existingSession) return "blocked_by_pending"
+  if (net === "historyMutating") return "history_mutation_in_flight"
+  if (net === "mutating") return "mutation_in_flight"
+  if (input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (edit === "editingOther") return "editing_other"
+  if (edit === "editingSelf") return "editing_in_progress"
+  if (input.runtime !== "busy") return "blocked_by_pending"
+  return undefined
+}
+
+export const getSteerSubmitBlockReason = (input: PendingControllerInput): PendingBlockReason | undefined => {
+  const queueReason = getQueueSubmitBlockReason(input)
+  if (queueReason) return queueReason
+  const effectivePending = projectedPending(input)
+  if (!effectivePending?.canSteer) return "cannot_steer_now"
+  return undefined
+}
+
+export const getStartEditBlockReason = (input: PendingControllerInput): PendingBlockReason | undefined => {
+  const effectivePending = projectedPending(input)
+  const net = networkAxis(input)
+  const edit = editAxis(input, effectivePending)
+  const shape = pendingShape(effectivePending)
+
+  if (net === "historyMutating") return "history_mutation_in_flight"
+  if (net === "mutating") return "mutation_in_flight"
+  if (input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (edit === "editingOther") return "editing_other"
+  if (edit === "editingSelf") return "editing_in_progress"
+  if (input.composerHasDraft) return "editing_requires_empty_composer"
+  if (shape === "empty") return "blocked_by_pending"
+  return undefined
+}
+
+export const getEditSaveBlockReason = (input: PendingControllerInput): PendingBlockReason | undefined => {
+  const effectivePending = projectedPending(input)
+  const net = networkAxis(input)
+  const edit = editAxis(input, effectivePending)
+
+  if (net === "historyMutating") return "history_mutation_in_flight"
+  if (net === "mutating") return "mutation_in_flight"
+  if (edit === "editingOther") return "editing_other"
+  if (edit !== "editingSelf") return "blocked_by_pending"
+  return undefined
+}
+
+export const getEditCancelBlockReason = getEditSaveBlockReason
+
+export const getHistoryMutationBlockReason = (input: PendingControllerInput): PendingBlockReason | undefined => {
+  const effectivePending = projectedPending(input)
+  const net = networkAxis(input)
+  const edit = editAxis(input, effectivePending)
+
+  if (net === "historyMutating") return "history_mutation_in_flight"
+  if (net === "mutating") return "mutation_in_flight"
+  if (edit === "editingOther") return "editing_other"
+  if (edit === "editingSelf") return "editing_in_progress"
+  if (input.existingSession && input.pendingKnowledge === "unknown") return "pending_unknown"
+  return undefined
+}
+
+export const getResumeBlockReason = (input: PendingControllerInput): PendingBlockReason | undefined => {
+  const effectivePending = projectedPending(input)
+  const net = networkAxis(input)
+  const edit = editAxis(input, effectivePending)
+
+  if (net === "historyMutating") return "history_mutation_in_flight"
+  if (net === "mutating") return "mutation_in_flight"
+  if (input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (edit === "editingOther") return "editing_other"
+  if (edit === "editingSelf") return "editing_in_progress"
+  if (input.runtime !== "idle") return "blocked_by_pending"
+  if (!effectivePending?.paused) return "blocked_by_pending"
+  if (effectivePending.blockedSteers) return "blocked_by_pending"
+  return undefined
+}
+
+export const getPendingItemActionBlockReason = (
+  input: PendingControllerInput,
+  action: PendingItemAction,
+  itemID?: string,
+): PendingBlockReason | undefined => {
+  const effectivePending = projectedPending(input)
+  const net = networkAxis(input)
+  const edit = editAxis(input, effectivePending)
+
+  if (net === "historyMutating") return "history_mutation_in_flight"
+  if (net === "mutating") return "mutation_in_flight"
+  if (input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (edit === "editingOther") return "editing_other"
+  if (action === "move" && edit === "editingSelf" && effectivePending?.editing === itemID) return "editing_in_progress"
+  return undefined
+}
+
+export const derivePendingControllerState = (input: PendingControllerInput): PendingControllerState => {
+  const effectivePending = projectedPending(input)
+  const state: PendingControllerState = {
+    runtime: input.runtime,
+    pendingKnowledge: input.pendingKnowledge,
+    networkAxis: networkAxis(input),
+    projectionAxis: input.stopProjectionActive ? "stopProjected" : "none",
+    editAxis: editAxis(input, effectivePending),
+    pendingShape: pendingShape(effectivePending),
+    mode: controllerMode(input, effectivePending),
+    effectivePending,
+    canForegroundSubmit: false,
+    canQueueSubmit: false,
+    canSteerSubmit: false,
+    canStartEdit: false,
+    canSaveEdit: false,
+    canCancelEdit: false,
+    canRunHistoryMutation: false,
+    canResume: false,
+    canStop: input.runtime === "busy",
+    dockLocked: false,
+    submitBlockedReason: undefined,
+  }
+
+  state.submitBlockedReason = getForegroundSubmitBlockReason(input)
+  state.canForegroundSubmit = !state.submitBlockedReason
+  state.canQueueSubmit = !getQueueSubmitBlockReason(input)
+  state.canSteerSubmit = !getSteerSubmitBlockReason(input)
+  state.canStartEdit = !getStartEditBlockReason(input)
+  state.canSaveEdit = !getEditSaveBlockReason(input)
+  state.canCancelEdit = !getEditCancelBlockReason(input)
+  state.canRunHistoryMutation = !getHistoryMutationBlockReason(input)
+  state.canResume = !getResumeBlockReason(input)
+  state.dockLocked =
+    (input.existingSession && input.pendingKnowledge === "unknown") ||
+    state.networkAxis === "mutating" ||
+    state.networkAxis === "historyMutating" ||
+    state.editAxis === "editingOther"
+
+  return state
+}
+
