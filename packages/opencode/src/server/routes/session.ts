@@ -1,5 +1,4 @@
 import { Hono } from "hono"
-import { stream } from "hono/streaming"
 import { describeRoute, validator, resolver } from "hono-openapi"
 import { SessionID, MessageID, PartID } from "@/session/schema"
 import z from "zod"
@@ -24,8 +23,6 @@ import { PermissionID } from "@/permission/schema"
 import { ModelID, ProviderID } from "@/provider/schema"
 import { errors } from "../error"
 import { lazy } from "../../util/lazy"
-import { Bus } from "../../bus"
-import { NamedError } from "@opencode-ai/util/error"
 
 const log = Log.create({ service: "server" })
 
@@ -217,6 +214,7 @@ export const SessionRoutes = lazy(() =>
       ),
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
+        await Session.get(sessionID)
         const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(sessionID)))
         return c.json(pending)
       },
@@ -236,7 +234,7 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404),
+          ...errors(400, 404, 409),
         },
       }),
       validator(
@@ -249,7 +247,17 @@ export const SessionRoutes = lazy(() =>
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
         const body = c.req.valid("json")
-        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.add({ ...body, sessionID })))
+        await Session.get(sessionID)
+        const pending = await AppRuntime.runPromise(
+          SessionPending.Service.use((pendingSvc) =>
+            pendingSvc.addResolved({
+              ...body,
+              sessionID,
+              resolveDraft: SessionPrompt.Service.use((promptSvc) => promptSvc.snapshotPendingDraft(sessionID, body.draft)),
+            }),
+          ),
+        )
+        await SessionPrompt.activatePending(sessionID)
         return c.json(pending)
       },
     )
@@ -268,14 +276,21 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404),
+          ...errors(400, 404, 409),
         },
       }),
       validator("param", SessionPending.ItemInput),
+      validator(
+        "query",
+        z.object({
+          editorID: z.string().optional(),
+        }),
+      ),
       async (c) => {
-        const pending = await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) => svc.remove(c.req.valid("param"))),
-        )
+        const params = c.req.valid("param")
+        const query = c.req.valid("query")
+        await Session.get(params.sessionID)
+        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.remove({ ...params, ...query })))
         return c.json(pending)
       },
     )
@@ -294,14 +309,14 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404),
+          ...errors(400, 404, 409),
         },
       }),
       validator("param", SessionPending.ItemInput),
       async (c) => {
-        const pending = await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) => svc.moveUp(c.req.valid("param"))),
-        )
+        const params = c.req.valid("param")
+        await Session.get(params.sessionID)
+        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.moveUp(params)))
         return c.json(pending)
       },
     )
@@ -320,14 +335,14 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404),
+          ...errors(400, 404, 409),
         },
       }),
       validator("param", SessionPending.ItemInput),
       async (c) => {
-        const pending = await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) => svc.moveDown(c.req.valid("param"))),
-        )
+        const params = c.req.valid("param")
+        await Session.get(params.sessionID)
+        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.moveDown(params)))
         return c.json(pending)
       },
     )
@@ -346,7 +361,7 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404),
+          ...errors(400, 404, 409),
         },
       }),
       validator("param", SessionPending.ItemInput),
@@ -354,9 +369,13 @@ export const SessionRoutes = lazy(() =>
       async (c) => {
         const params = c.req.valid("param")
         const body = c.req.valid("json")
+        await Session.get(params.sessionID)
         const pending = await AppRuntime.runPromise(
           SessionPending.Service.use((svc) => svc.moveLane({ ...params, lane: body.lane })),
         )
+        if (body.lane === "queue") {
+          await SessionPrompt.activatePending(params.sessionID)
+        }
         return c.json(pending)
       },
     )
@@ -375,13 +394,17 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404),
+          ...errors(400, 404, 409),
         },
       }),
       validator("param", SessionPending.ItemInput),
+      validator("json", z.object({ editorID: z.string() })),
       async (c) => {
+        const params = c.req.valid("param")
+        const body = c.req.valid("json")
+        await Session.get(params.sessionID)
         const pending = await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) => svc.startEdit(c.req.valid("param"))),
+          SessionPending.Service.use((svc) => svc.startEdit({ ...params, editorID: body.editorID })),
         )
         return c.json(pending)
       },
@@ -401,16 +424,25 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404),
+          ...errors(400, 404, 409),
         },
       }),
       validator("param", SessionPending.ItemInput),
-      validator("json", z.object({ draft: SessionPending.Draft })),
+      validator("json", z.object({ editorID: z.string(), draft: SessionPending.Draft })),
       async (c) => {
         const params = c.req.valid("param")
         const body = c.req.valid("json")
+        await Session.get(params.sessionID)
         const pending = await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) => svc.commitEdit({ ...params, draft: body.draft })),
+          SessionPending.Service.use((pendingSvc) =>
+            pendingSvc.commitEditResolved({
+              ...params,
+              editorID: body.editorID,
+              resolveDraft: SessionPrompt.Service.use((promptSvc) =>
+                promptSvc.snapshotPendingDraft(params.sessionID, body.draft),
+              ),
+            }),
+          ),
         )
         return c.json(pending)
       },
@@ -430,13 +462,17 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404),
+          ...errors(400, 404, 409),
         },
       }),
       validator("param", SessionPending.ItemInput),
+      validator("json", z.object({ editorID: z.string() })),
       async (c) => {
+        const params = c.req.valid("param")
+        const body = c.req.valid("json")
+        await Session.get(params.sessionID)
         const pending = await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) => svc.cancelEdit(c.req.valid("param"))),
+          SessionPending.Service.use((svc) => svc.cancelEdit({ ...params, editorID: body.editorID })),
         )
         return c.json(pending)
       },
@@ -456,7 +492,7 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404),
+          ...errors(400, 404, 409),
         },
       }),
       validator(
@@ -466,9 +502,10 @@ export const SessionRoutes = lazy(() =>
         }),
       ),
       async (c) => {
-        const pending = await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) => svc.resume(c.req.valid("param").sessionID)),
-        )
+        const sessionID = c.req.valid("param").sessionID
+        await Session.get(sessionID)
+        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.resume(sessionID)))
+        await SessionPrompt.activatePending(sessionID)
         return c.json(pending)
       },
     )
@@ -487,7 +524,7 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404),
+          ...errors(400, 404, 409),
         },
       }),
       validator(
@@ -497,8 +534,10 @@ export const SessionRoutes = lazy(() =>
         }),
       ),
       async (c) => {
+        const sessionID = c.req.valid("param").sessionID
+        await Session.get(sessionID)
         const pending = await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) => svc.moveAllSteersToQueue(c.req.valid("param").sessionID)),
+          SessionPending.Service.use((svc) => svc.moveAllSteersToQueue(sessionID)),
         )
         return c.json(pending)
       },
@@ -712,8 +751,64 @@ export const SessionRoutes = lazy(() =>
       ),
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
-        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.pause(sessionID)))
+        await Session.get(sessionID)
         await SessionPrompt.cancel(sessionID)
+        return c.json(true)
+      },
+    )
+    .post(
+      "/:sessionID/stop",
+      describeRoute({
+        summary: "Stop session",
+        description:
+          "Stop an active session and pause pending follow-ups, requiring explicit resolution or resume afterwards.",
+        operationId: "session.stop",
+        responses: {
+          200: {
+            description: "Stopped session",
+            content: {
+              "application/json": {
+                schema: resolver(z.boolean()),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator(
+        "param",
+        z.object({
+          sessionID: SessionID.zod,
+        }),
+      ),
+      async (c) => {
+        const sessionID = c.req.valid("param").sessionID
+        await Session.get(sessionID)
+        const shouldStop = await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.requestStop(sessionID)))
+        const pendingInfo = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(sessionID)))
+        const shouldPauseScheduler =
+          pendingInfo.paused ||
+          pendingInfo.blockedSteers ||
+          !!pendingInfo.editing ||
+          pendingInfo.steer.length > 0 ||
+          pendingInfo.queue.length > 0
+        if (!shouldStop && !shouldPauseScheduler) {
+          await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.finishStop(sessionID)))
+          return c.json(true)
+        }
+        let beganStop = false
+        try {
+          await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.beginStop(sessionID, { blockSteers: true })))
+          beganStop = true
+          if (shouldStop) {
+            await SessionPrompt.cancel(sessionID)
+          }
+        } finally {
+          if (beganStop) {
+            await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.finishStop(sessionID))).catch(() => {})
+          }
+          await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.finishStop(sessionID)))
+        }
         return c.json(true)
       },
     )
@@ -1132,7 +1227,7 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404),
+          ...errors(400, 404, 409),
         },
       }),
       validator(
@@ -1143,14 +1238,10 @@ export const SessionRoutes = lazy(() =>
       ),
       validator("json", SessionPrompt.PromptInput.omit({ sessionID: true })),
       async (c) => {
-        c.status(200)
-        c.header("Content-Type", "application/json")
-        return stream(c, async (stream) => {
-          const sessionID = c.req.valid("param").sessionID
-          const body = c.req.valid("json")
-          const msg = await SessionPrompt.prompt({ ...body, sessionID })
-          stream.write(JSON.stringify(msg))
-        })
+        const sessionID = c.req.valid("param").sessionID
+        const body = c.req.valid("json")
+        const msg = await SessionPrompt.prompt({ ...body, sessionID })
+        return c.json(msg)
       },
     )
     .post(
@@ -1164,7 +1255,7 @@ export const SessionRoutes = lazy(() =>
           204: {
             description: "Prompt accepted",
           },
-          ...errors(400, 404),
+          ...errors(400, 404, 409),
         },
       }),
       validator(
@@ -1177,14 +1268,7 @@ export const SessionRoutes = lazy(() =>
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
         const body = c.req.valid("json")
-        SessionPrompt.prompt({ ...body, sessionID }).catch((err) => {
-          log.error("prompt_async failed", { sessionID, error: err })
-          Bus.publish(Session.Event.Error, {
-            sessionID,
-            error: new NamedError.Unknown({ message: err instanceof Error ? err.message : String(err) }).toObject(),
-          })
-        })
-
+        await AppRuntime.runPromise(SessionPrompt.Service.use((svc) => svc.promptAsync({ ...body, sessionID })))
         return c.body(null, 204)
       },
     )
@@ -1208,7 +1292,7 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404),
+          ...errors(400, 404, 409),
         },
       }),
       validator(

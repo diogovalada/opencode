@@ -134,6 +134,30 @@ import type {
   SessionMessageResponses,
   SessionMessagesErrors,
   SessionMessagesResponses,
+  SessionPendingAddErrors,
+  SessionPendingAddResponses,
+  SessionPendingDeleteErrors,
+  SessionPendingDeleteResponses,
+  SessionPendingDraft,
+  SessionPendingEditCancelErrors,
+  SessionPendingEditCancelResponses,
+  SessionPendingEditCommitErrors,
+  SessionPendingEditCommitResponses,
+  SessionPendingEditStartErrors,
+  SessionPendingEditStartResponses,
+  SessionPendingErrors,
+  SessionPendingLane,
+  SessionPendingMoveAllSteersToQueueErrors,
+  SessionPendingMoveAllSteersToQueueResponses,
+  SessionPendingMoveDownErrors,
+  SessionPendingMoveDownResponses,
+  SessionPendingMoveLaneErrors,
+  SessionPendingMoveLaneResponses,
+  SessionPendingMoveUpErrors,
+  SessionPendingMoveUpResponses,
+  SessionPendingResponses,
+  SessionPendingResumeErrors,
+  SessionPendingResumeResponses,
   SessionPromptAsyncErrors,
   SessionPromptAsyncResponses,
   SessionPromptErrors,
@@ -146,28 +170,8 @@ import type {
   SessionShellResponses,
   SessionStatusErrors,
   SessionStatusResponses,
-  SessionPendingAddErrors,
-  SessionPendingAddResponses,
-  SessionPendingDeleteErrors,
-  SessionPendingDeleteResponses,
-  SessionPendingEditCancelErrors,
-  SessionPendingEditCancelResponses,
-  SessionPendingEditCommitErrors,
-  SessionPendingEditCommitResponses,
-  SessionPendingEditStartErrors,
-  SessionPendingEditStartResponses,
-  SessionPendingErrors,
-  SessionPendingMoveAllSteersToQueueErrors,
-  SessionPendingMoveAllSteersToQueueResponses,
-  SessionPendingMoveDownErrors,
-  SessionPendingMoveDownResponses,
-  SessionPendingMoveLaneErrors,
-  SessionPendingMoveLaneResponses,
-  SessionPendingMoveUpErrors,
-  SessionPendingMoveUpResponses,
-  SessionPendingResponses,
-  SessionPendingResumeErrors,
-  SessionPendingResumeResponses,
+  SessionStopErrors,
+  SessionStopResponses,
   SessionSummarizeErrors,
   SessionSummarizeResponses,
   SessionTodoErrors,
@@ -1883,10 +1887,10 @@ export class Session2 extends HeyApiClient {
   public pendingAdd<ThrowOnError extends boolean = false>(
     parameters: {
       sessionID: string
-      lane: "steer" | "queue"
-      draft: any
       directory?: string
       workspace?: string
+      lane?: SessionPendingLane
+      draft?: SessionPendingDraft
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -1927,6 +1931,7 @@ export class Session2 extends HeyApiClient {
       itemID: string
       directory?: string
       workspace?: string
+      editorID?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -1939,6 +1944,7 @@ export class Session2 extends HeyApiClient {
             { in: "path", key: "itemID" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "query", key: "editorID" },
           ],
         },
       ],
@@ -1954,6 +1960,11 @@ export class Session2 extends HeyApiClient {
     })
   }
 
+  /**
+   * Move pending item up
+   *
+   * Move a pending follow-up one slot earlier inside its current lane.
+   */
   public pendingMoveUp<ThrowOnError extends boolean = false>(
     parameters: {
       sessionID: string
@@ -1976,15 +1987,22 @@ export class Session2 extends HeyApiClient {
         },
       ],
     )
-    return (options?.client ?? this.client).post<SessionPendingMoveUpResponses, SessionPendingMoveUpErrors, ThrowOnError>(
-      {
-        url: "/session/{sessionID}/pending/{itemID}/move_up",
-        ...options,
-        ...params,
-      },
-    )
+    return (options?.client ?? this.client).post<
+      SessionPendingMoveUpResponses,
+      SessionPendingMoveUpErrors,
+      ThrowOnError
+    >({
+      url: "/session/{sessionID}/pending/{itemID}/move_up",
+      ...options,
+      ...params,
+    })
   }
 
+  /**
+   * Move pending item down
+   *
+   * Move a pending follow-up one slot later inside its current lane.
+   */
   public pendingMoveDown<ThrowOnError extends boolean = false>(
     parameters: {
       sessionID: string
@@ -2007,22 +2025,29 @@ export class Session2 extends HeyApiClient {
         },
       ],
     )
-    return (
-      options?.client ?? this.client
-    ).post<SessionPendingMoveDownResponses, SessionPendingMoveDownErrors, ThrowOnError>({
+    return (options?.client ?? this.client).post<
+      SessionPendingMoveDownResponses,
+      SessionPendingMoveDownErrors,
+      ThrowOnError
+    >({
       url: "/session/{sessionID}/pending/{itemID}/move_down",
       ...options,
       ...params,
     })
   }
 
+  /**
+   * Move pending item between lanes
+   *
+   * Move a pending follow-up between the queue and steer lanes.
+   */
   public pendingMoveLane<ThrowOnError extends boolean = false>(
     parameters: {
       sessionID: string
       itemID: string
-      lane: "steer" | "queue"
       directory?: string
       workspace?: string
+      lane?: SessionPendingLane
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2040,9 +2065,11 @@ export class Session2 extends HeyApiClient {
         },
       ],
     )
-    return (
-      options?.client ?? this.client
-    ).post<SessionPendingMoveLaneResponses, SessionPendingMoveLaneErrors, ThrowOnError>({
+    return (options?.client ?? this.client).post<
+      SessionPendingMoveLaneResponses,
+      SessionPendingMoveLaneErrors,
+      ThrowOnError
+    >({
       url: "/session/{sessionID}/pending/{itemID}/move_lane",
       ...options,
       ...params,
@@ -2054,12 +2081,18 @@ export class Session2 extends HeyApiClient {
     })
   }
 
+  /**
+   * Start editing a pending follow-up
+   *
+   * Mark one pending follow-up as being edited and pause pending delivery.
+   */
   public pendingEditStart<ThrowOnError extends boolean = false>(
     parameters: {
       sessionID: string
       itemID: string
       directory?: string
       workspace?: string
+      editorID?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2072,26 +2105,40 @@ export class Session2 extends HeyApiClient {
             { in: "path", key: "itemID" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "body", key: "editorID" },
           ],
         },
       ],
     )
-    return (
-      options?.client ?? this.client
-    ).post<SessionPendingEditStartResponses, SessionPendingEditStartErrors, ThrowOnError>({
+    return (options?.client ?? this.client).post<
+      SessionPendingEditStartResponses,
+      SessionPendingEditStartErrors,
+      ThrowOnError
+    >({
       url: "/session/{sessionID}/pending/{itemID}/edit_start",
       ...options,
       ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 
+  /**
+   * Save edits to a pending follow-up
+   *
+   * Replace a pending follow-up draft and keep the scheduler paused until resume.
+   */
   public pendingEditCommit<ThrowOnError extends boolean = false>(
     parameters: {
       sessionID: string
       itemID: string
-      draft: any
       directory?: string
       workspace?: string
+      editorID?: string
+      draft?: SessionPendingDraft
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2104,14 +2151,17 @@ export class Session2 extends HeyApiClient {
             { in: "path", key: "itemID" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "body", key: "editorID" },
             { in: "body", key: "draft" },
           ],
         },
       ],
     )
-    return (
-      options?.client ?? this.client
-    ).post<SessionPendingEditCommitResponses, SessionPendingEditCommitErrors, ThrowOnError>({
+    return (options?.client ?? this.client).post<
+      SessionPendingEditCommitResponses,
+      SessionPendingEditCommitErrors,
+      ThrowOnError
+    >({
       url: "/session/{sessionID}/pending/{itemID}/edit_commit",
       ...options,
       ...params,
@@ -2123,12 +2173,18 @@ export class Session2 extends HeyApiClient {
     })
   }
 
+  /**
+   * Cancel editing a pending follow-up
+   *
+   * End the active pending-edit session while keeping the scheduler paused.
+   */
   public pendingEditCancel<ThrowOnError extends boolean = false>(
     parameters: {
       sessionID: string
       itemID: string
       directory?: string
       workspace?: string
+      editorID?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2141,19 +2197,32 @@ export class Session2 extends HeyApiClient {
             { in: "path", key: "itemID" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "body", key: "editorID" },
           ],
         },
       ],
     )
-    return (
-      options?.client ?? this.client
-    ).post<SessionPendingEditCancelResponses, SessionPendingEditCancelErrors, ThrowOnError>({
+    return (options?.client ?? this.client).post<
+      SessionPendingEditCancelResponses,
+      SessionPendingEditCancelErrors,
+      ThrowOnError
+    >({
       url: "/session/{sessionID}/pending/{itemID}/edit_cancel",
       ...options,
       ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 
+  /**
+   * Resume pending follow-ups
+   *
+   * Resume automatic pending delivery when the scheduler is unblocked.
+   */
   public pendingResume<ThrowOnError extends boolean = false>(
     parameters: {
       sessionID: string
@@ -2174,15 +2243,22 @@ export class Session2 extends HeyApiClient {
         },
       ],
     )
-    return (options?.client ?? this.client).post<SessionPendingResumeResponses, SessionPendingResumeErrors, ThrowOnError>(
-      {
-        url: "/session/{sessionID}/pending/resume",
-        ...options,
-        ...params,
-      },
-    )
+    return (options?.client ?? this.client).post<
+      SessionPendingResumeResponses,
+      SessionPendingResumeErrors,
+      ThrowOnError
+    >({
+      url: "/session/{sessionID}/pending/resume",
+      ...options,
+      ...params,
+    })
   }
 
+  /**
+   * Resolve all steers into the queue
+   *
+   * Move all pending steer items to the front of the queue lane.
+   */
   public pendingMoveAllSteersToQueue<ThrowOnError extends boolean = false>(
     parameters: {
       sessionID: string
@@ -2203,9 +2279,11 @@ export class Session2 extends HeyApiClient {
         },
       ],
     )
-    return (
-      options?.client ?? this.client
-    ).post<SessionPendingMoveAllSteersToQueueResponses, SessionPendingMoveAllSteersToQueueErrors, ThrowOnError>({
+    return (options?.client ?? this.client).post<
+      SessionPendingMoveAllSteersToQueueResponses,
+      SessionPendingMoveAllSteersToQueueErrors,
+      ThrowOnError
+    >({
       url: "/session/{sessionID}/pending/move_all_steers_to_queue",
       ...options,
       ...params,
@@ -2321,6 +2399,38 @@ export class Session2 extends HeyApiClient {
     )
     return (options?.client ?? this.client).post<SessionAbortResponses, SessionAbortErrors, ThrowOnError>({
       url: "/session/{sessionID}/abort",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Stop session
+   *
+   * Stop an active session and pause pending follow-ups, requiring explicit resolution or resume afterwards.
+   */
+  public stop<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SessionStopResponses, SessionStopErrors, ThrowOnError>({
+      url: "/session/{sessionID}/stop",
       ...options,
       ...params,
     })
