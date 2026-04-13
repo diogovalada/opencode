@@ -299,6 +299,7 @@ export function SessionComposerRegion(props: {
                 }
               >
                 <SessionFollowupDock
+                  ready={props.followup!.pending.ready}
                   paused={props.followup!.pending.paused}
                   stopProjected={props.followup!.pending.stopProjected}
                   editing={props.followup!.pending.editing}

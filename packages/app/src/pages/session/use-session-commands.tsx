@@ -24,6 +24,7 @@ export type SessionCommandContext = {
   focusInput: () => void
   review?: () => boolean
   historyMutationBlocked?: () => boolean
+  runHistoryMutation?: <T>(sessionID: string, task: () => Promise<T>) => Promise<T>
 }
 
 const withCategory = (category: string) => {
@@ -120,6 +121,8 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const navigateMessageByOffset = actions.navigateMessageByOffset
   const setActiveMessage = actions.setActiveMessage
   const focusInput = actions.focusInput
+  const runHistoryMutation = async <T,>(sessionID: string, task: () => Promise<T>) =>
+    actions.runHistoryMutation ? actions.runHistoryMutation(sessionID, task) : task()
 
   const sessionCommand = withCategory(language.t("command.category.session"))
   const fileCommand = withCategory(language.t("command.category.file"))
@@ -295,24 +298,26 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     if (!sessionID) return
     if (actions.historyMutationBlocked?.()) return
 
-    if (busy(sessionID)) {
-      await sdk.client.session.stop({ sessionID })
-    }
+    await runHistoryMutation(sessionID, async () => {
+      if (busy(sessionID)) {
+        await sdk.client.session.stop({ sessionID })
+      }
 
-    const revert = info()?.revert?.messageID
-    const message = findLast(userMessages(), (x) => !revert || x.id < revert)
-    if (!message) return
+      const revert = info()?.revert?.messageID
+      const message = findLast(userMessages(), (x) => !revert || x.id < revert)
+      if (!message) return
 
-    await sdk.client.session.revert({ sessionID, messageID: message.id })
-    const parts = sync.data.part[message.id]
-    if (parts) {
-      const restored = extractPromptFromParts(parts, { directory: sdk.directory })
-      clearPromptContext()
-      prompt.set(restored)
-    }
+      await sdk.client.session.revert({ sessionID, messageID: message.id })
+      const parts = sync.data.part[message.id]
+      if (parts) {
+        const restored = extractPromptFromParts(parts, { directory: sdk.directory })
+        clearPromptContext()
+        prompt.set(restored)
+      }
 
-    const prev = findLast(userMessages(), (x) => x.id < message.id)
-    setActiveMessage(prev)
+      const prev = findLast(userMessages(), (x) => x.id < message.id)
+      setActiveMessage(prev)
+    })
   }
 
   const redo = async () => {
@@ -320,32 +325,34 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     if (!sessionID) return
     if (actions.historyMutationBlocked?.()) return
 
-    if (busy(sessionID)) {
-      await sdk.client.session.stop({ sessionID })
-    }
+    await runHistoryMutation(sessionID, async () => {
+      if (busy(sessionID)) {
+        await sdk.client.session.stop({ sessionID })
+      }
 
-    const revertMessageID = info()?.revert?.messageID
-    if (!revertMessageID) return
+      const revertMessageID = info()?.revert?.messageID
+      if (!revertMessageID) return
 
-    const next = userMessages().find((x) => x.id > revertMessageID)
-    if (!next) {
-      await sdk.client.session.unrevert({ sessionID })
-      clearPromptContext()
-      prompt.reset()
-      const last = findLast(userMessages(), (x) => x.id >= revertMessageID)
-      setActiveMessage(last)
-      return
-    }
+      const next = userMessages().find((x) => x.id > revertMessageID)
+      if (!next) {
+        await sdk.client.session.unrevert({ sessionID })
+        clearPromptContext()
+        prompt.reset()
+        const last = findLast(userMessages(), (x) => x.id >= revertMessageID)
+        setActiveMessage(last)
+        return
+      }
 
-    await sdk.client.session.revert({ sessionID, messageID: next.id })
-    const parts = sync.data.part[next.id]
-    if (parts) {
-      const restored = extractPromptFromParts(parts, { directory: sdk.directory })
-      clearPromptContext()
-      prompt.set(restored)
-    }
-    const prev = findLast(userMessages(), (x) => x.id < next.id)
-    setActiveMessage(prev)
+      await sdk.client.session.revert({ sessionID, messageID: next.id })
+      const parts = sync.data.part[next.id]
+      if (parts) {
+        const restored = extractPromptFromParts(parts, { directory: sdk.directory })
+        clearPromptContext()
+        prompt.set(restored)
+      }
+      const prev = findLast(userMessages(), (x) => x.id < next.id)
+      setActiveMessage(prev)
+    })
   }
 
   const compact = async () => {

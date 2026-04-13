@@ -570,6 +570,7 @@ export default function Page() {
   const [pendingUI, setPendingUI] = createStore({
     loading: {} as Record<string, boolean | undefined>,
     mutating: {} as Record<string, boolean | undefined>,
+    historyMutating: {} as Record<string, boolean | undefined>,
     localEdit: {} as Record<string, string | undefined>,
     editLoaded: {} as Record<string, string | undefined>,
     stopProjected: {} as Record<string, boolean | undefined>,
@@ -1744,8 +1745,20 @@ export default function Page() {
     })
   })
 
+  const withHistoryMutation = async <T,>(sessionID: string, task: () => Promise<T>) => {
+    if (pendingUI.historyMutating[sessionID]) {
+      throw new Error("history mutation already in progress")
+    }
+    setPendingUI("historyMutating", sessionID, true)
+    try {
+      return await task()
+    } finally {
+      setPendingUI("historyMutating", sessionID, undefined)
+    }
+  }
+
   const haltForHistoryMutation = (sessionID: string) =>
-    busy(sessionID) ? sdk.client.session.stop({ sessionID }).catch(() => {}) : Promise.resolve()
+    busy(sessionID) ? sdk.client.session.stop({ sessionID }) : Promise.resolve()
 
   const revertMutation = useMutation(() => ({
     mutationFn: async (input: { sessionID: string; messageID: string }) => {
@@ -1758,8 +1771,9 @@ export default function Page() {
         clearPromptContext()
         prompt.set(value)
       })
-      await haltForHistoryMutation(input.sessionID)
-        .then(() => sdk.client.session.revert(input))
+      await withHistoryMutation(input.sessionID, () =>
+        haltForHistoryMutation(input.sessionID).then(() => sdk.client.session.revert(input)),
+      )
         .then((result) => {
           if (result.data) merge(result.data)
         })
@@ -1795,16 +1809,17 @@ export default function Page() {
         prompt.reset()
       })
 
-      const task = !next
-        ? haltForHistoryMutation(sessionID).then(() => sdk.client.session.unrevert({ sessionID }))
-        : haltForHistoryMutation(sessionID).then(() =>
-            sdk.client.session.revert({
-              sessionID,
-              messageID: next.id,
-            }),
-          )
+      const task = () =>
+        !next
+          ? haltForHistoryMutation(sessionID).then(() => sdk.client.session.unrevert({ sessionID }))
+          : haltForHistoryMutation(sessionID).then(() =>
+              sdk.client.session.revert({
+                sessionID,
+                messageID: next.id,
+              }),
+            )
 
-      await task
+      await withHistoryMutation(sessionID, task)
         .then((result) => {
           if (result.data) merge(result.data)
         })
@@ -1819,7 +1834,14 @@ export default function Page() {
     },
   }))
 
-  const reverting = createMemo(() => revertMutation.isPending || restoreMutation.isPending)
+  const reverting = createMemo(() => {
+    const sessionID = params.id
+    return (
+      revertMutation.isPending ||
+      restoreMutation.isPending ||
+      (!!sessionID && !!pendingUI.historyMutating[sessionID])
+    )
+  })
   const restoring = createMemo(() => (restoreMutation.isPending ? restoreMutation.variables : undefined))
 
   const pendingControllerInput = (sessionID = params.id) => {
@@ -1835,7 +1857,7 @@ export default function Page() {
       composerHasDraft: composerHasDraft(),
       refreshInFlight: sessionID ? !!pendingUI.loading[sessionID] : false,
       followupMutationInFlight: sessionID ? !!pendingUI.mutating[sessionID] : false,
-      historyMutationInFlight: reverting(),
+      historyMutationInFlight: sessionID ? !!pendingUI.historyMutating[sessionID] : false,
       stopProjectionActive: sessionID ? !!pendingUI.stopProjected[sessionID] : false,
     } as const
   }
@@ -1869,6 +1891,7 @@ export default function Page() {
     focusInput,
     review: reviewTab,
     historyMutationBlocked,
+    runHistoryMutation: withHistoryMutation,
   })
 
   const editingFollowup = createMemo(() => {

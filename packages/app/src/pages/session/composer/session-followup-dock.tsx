@@ -19,6 +19,7 @@ type PendingRow = {
 }
 
 export function SessionFollowupDock(props: {
+  ready: boolean
   paused: boolean
   stopProjected?: boolean
   editing: boolean
@@ -83,34 +84,36 @@ export function SessionFollowupDock(props: {
         </Show>
       </div>
 
-      <div class="px-3 pb-7 pt-3 flex flex-col gap-3 max-h-52 overflow-y-auto no-scrollbar">
-        <Lane
-          title={language.t("settings.general.row.followup.option.steer")}
-          icon="arrow-right"
-          items={props.steer}
-          loading={props.loading}
-          moveLabel={language.t("settings.general.row.followup.option.queue")}
-          emptyLabel={language.t("session.followupDock.emptySteer")}
-          onMoveUp={props.onMoveUp}
-          onMoveDown={props.onMoveDown}
-          onMoveLane={(id) => props.onMoveLane(id, "queue")}
-          onEdit={props.onEdit}
-          onDelete={props.onDelete}
-        />
-        <Lane
-          title={language.t("settings.general.row.followup.option.queue")}
-          icon="arrow-down-to-line"
-          items={props.queue}
-          loading={props.loading}
-          moveLabel={language.t("settings.general.row.followup.option.steer")}
-          emptyLabel={language.t("session.followupDock.emptyQueue")}
-          onMoveUp={props.onMoveUp}
-          onMoveDown={props.onMoveDown}
-          onMoveLane={(id) => props.onMoveLane(id, "steer")}
-          onEdit={props.onEdit}
-          onDelete={props.onDelete}
-        />
-      </div>
+      <Show when={props.ready}>
+        <div class="px-3 pb-7 pt-3 flex flex-col gap-3 max-h-52 overflow-y-auto no-scrollbar">
+          <Lane
+            title={language.t("settings.general.row.followup.option.steer")}
+            icon="arrow-right"
+            items={props.steer}
+            loading={props.loading}
+            moveLabel={language.t("settings.general.row.followup.option.queue")}
+            emptyLabel={language.t("session.followupDock.emptySteer")}
+            onMoveUp={props.onMoveUp}
+            onMoveDown={props.onMoveDown}
+            onMoveLane={(id) => props.onMoveLane(id, "queue")}
+            onEdit={props.onEdit}
+            onDelete={props.onDelete}
+          />
+          <Lane
+            title={language.t("settings.general.row.followup.option.queue")}
+            icon="arrow-down-to-line"
+            items={props.queue}
+            loading={props.loading}
+            moveLabel={language.t("settings.general.row.followup.option.steer")}
+            emptyLabel={language.t("session.followupDock.emptyQueue")}
+            onMoveUp={props.onMoveUp}
+            onMoveDown={props.onMoveDown}
+            onMoveLane={(id) => props.onMoveLane(id, "steer")}
+            onEdit={props.onEdit}
+            onDelete={props.onDelete}
+          />
+        </div>
+      </Show>
     </DockTray>
   )
 }
