@@ -30,8 +30,26 @@ export type PendingBlockReason =
 
 export type PendingActionResult<TState> =
   | { kind: "applied"; state: TState }
-  | { kind: "blocked"; reason: PendingBlockReason }
-  | { kind: "failed"; error: unknown }
+  | { kind: "blocked"; reason: PendingBlockReason; state?: TState }
+  | { kind: "failed"; error: unknown; state?: TState }
+
+export type PendingSnapshotCoordinatorBindings = {
+  emptyState: SessionPending
+  isKnown: (sessionID: string) => boolean
+  read: (sessionID: string) => SessionPending
+  write: (sessionID: string, pending: SessionPending) => void
+  isLoading: (sessionID: string) => boolean
+  setLoading: (sessionID: string, next: boolean | undefined) => void
+  isMutating: (sessionID: string) => boolean
+  setMutating: (sessionID: string, next: boolean | undefined) => void
+  fetch: (sessionID: string) => Promise<SessionPending | undefined>
+  onError: (error: unknown) => void
+}
+
+export type PendingMutationOptions = {
+  throwOnError?: boolean
+  suppressError?: (error: unknown) => boolean
+}
 
 export type PendingControllerInput = {
   existingSession: boolean
@@ -277,3 +295,96 @@ export const derivePendingControllerState = (input: PendingControllerInput): Pen
   return state
 }
 
+const nextVersion = (versions: Map<string, number>, sessionID: string) => {
+  const next = (versions.get(sessionID) ?? 0) + 1
+  versions.set(sessionID, next)
+  return next
+}
+
+export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordinatorBindings) {
+  const refreshVersions = new Map<string, number>()
+  const mutationVersions = new Map<string, number>()
+  const refreshTasks = new Map<string, Promise<void>>()
+
+  const blocked = (sessionID: string, reason?: PendingBlockReason): PendingActionResult<SessionPending> => ({
+    kind: "blocked",
+    reason: reason ?? "blocked_by_pending",
+    state: bindings.isKnown(sessionID) ? bindings.read(sessionID) : bindings.emptyState,
+  })
+
+  const refresh = (sessionID: string, opts?: { force?: boolean }) => {
+    if (!opts?.force) {
+      if (bindings.isMutating(sessionID)) return refreshTasks.get(sessionID)
+      if (bindings.isLoading(sessionID)) return refreshTasks.get(sessionID)
+      if (bindings.isKnown(sessionID)) return refreshTasks.get(sessionID)
+    } else if (bindings.isMutating(sessionID)) {
+      return refreshTasks.get(sessionID)
+    }
+
+    const refreshVersion = nextVersion(refreshVersions, sessionID)
+    const seenMutationVersion = mutationVersions.get(sessionID) ?? 0
+    bindings.setLoading(sessionID, true)
+
+    let task: Promise<void>
+    task = bindings
+      .fetch(sessionID)
+      .then((pending) => {
+        if (!pending) return
+        if ((refreshVersions.get(sessionID) ?? 0) !== refreshVersion) return
+        if ((mutationVersions.get(sessionID) ?? 0) !== seenMutationVersion) return
+        bindings.write(sessionID, pending)
+      })
+      .catch((error) => {
+        bindings.onError(error)
+      })
+      .finally(() => {
+        if ((refreshVersions.get(sessionID) ?? 0) === refreshVersion) {
+          bindings.setLoading(sessionID, undefined)
+        }
+        if (refreshTasks.get(sessionID) === task) refreshTasks.delete(sessionID)
+      })
+
+    refreshTasks.set(sessionID, task)
+    return task
+  }
+
+  const mutate = async (
+    sessionID: string,
+    reason: PendingBlockReason | undefined,
+    task: () => Promise<{ data?: SessionPending }>,
+    opts?: PendingMutationOptions,
+  ): Promise<PendingActionResult<SessionPending>> => {
+    if (reason) return blocked(sessionID, reason)
+    if (!bindings.isKnown(sessionID)) return blocked(sessionID, "pending_unknown")
+    if (bindings.isMutating(sessionID)) return blocked(sessionID, "mutation_in_flight")
+
+    nextVersion(mutationVersions, sessionID)
+    bindings.setMutating(sessionID, true)
+
+    try {
+      const result = await task()
+      const next = result.data ?? bindings.emptyState
+      bindings.write(sessionID, next)
+      return {
+        kind: "applied",
+        state: next,
+      }
+    } catch (error) {
+      if (!opts?.suppressError?.(error)) bindings.onError(error)
+      if (opts?.throwOnError) throw error
+      return {
+        kind: "failed",
+        error,
+        state: bindings.isKnown(sessionID) ? bindings.read(sessionID) : bindings.emptyState,
+      }
+    } finally {
+      bindings.setMutating(sessionID, undefined)
+    }
+  }
+
+  return {
+    blocked,
+    refresh,
+    mutate,
+  }
+}

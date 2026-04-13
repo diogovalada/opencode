@@ -40,7 +40,7 @@ import { usePrompt } from "@/context/prompt"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { useTerminal } from "@/context/terminal"
-import { type FollowupActionResult, type FollowupDraft } from "@/components/prompt-input/submit"
+import { type FollowupDraft } from "@/components/prompt-input/submit"
 import { createSessionComposerState, SessionComposerRegion } from "@/pages/session/composer"
 import {
   createOpenReviewFile,
@@ -50,6 +50,7 @@ import {
   shouldFocusTerminalOnKeyDown,
 } from "@/pages/session/helpers"
 import {
+  createPendingSnapshotCoordinator,
   derivePendingControllerState,
   getEditCancelBlockReason,
   getEditSaveBlockReason,
@@ -1604,8 +1605,6 @@ export default function Page() {
     )
   }
 
-  type PendingMutationResult = FollowupActionResult<SessionPending>
-
   const clearPromptContext = () => {
     for (const item of prompt.context.items()) {
       prompt.context.remove(item.key)
@@ -1642,66 +1641,28 @@ export default function Page() {
     } satisfies SessionPending
   }
 
-  const blockedPendingMutation = (
-    sessionID: string,
-    reason: ReturnType<typeof getQueueSubmitBlockReason> | undefined,
-  ): PendingMutationResult => ({
-    kind: "blocked",
-    reason: reason ?? "blocked_by_pending",
-    state: rawPendingState(sessionID),
+  const pendingCoordinator = createPendingSnapshotCoordinator({
+    emptyState: emptyPending,
+    isKnown: pendingStateKnown,
+    read: rawPendingState,
+    write: (sessionID, next) => sync.set("session_pending", sessionID, next),
+    isLoading: (sessionID) => !!pendingUI.loading[sessionID],
+    setLoading: (sessionID, next) => setPendingUI("loading", sessionID, next),
+    isMutating: (sessionID) => !!pendingUI.mutating[sessionID],
+    setMutating: (sessionID, next) => setPendingUI("mutating", sessionID, next),
+    fetch: async (sessionID) => {
+      const result = await sdk.client.session.pending({ sessionID })
+      return result.data
+    },
+    onError: fail,
   })
-
-  const refreshPending = async (sessionID: string, opts?: { force?: boolean }) => {
-    if (pendingUI.mutating[sessionID]) return
-    if (pendingUI.loading[sessionID] && !opts?.force) return
-    setPendingUI("loading", sessionID, true)
-    try {
-      await sync.session.pending(sessionID, { force: opts?.force })
-    } catch (err) {
-      fail(err)
-    } finally {
-      setPendingUI("loading", sessionID, undefined)
-    }
-  }
-
-  const withPendingMutation = async (
-    sessionID: string,
-    reason: ReturnType<typeof getQueueSubmitBlockReason> | undefined,
-    task: () => Promise<{ data?: SessionPending }>,
-    opts?: { throwOnError?: boolean; suppressError?: (error: unknown) => boolean },
-  ): Promise<PendingMutationResult> => {
-    if (reason) return blockedPendingMutation(sessionID, reason)
-    if (!pendingStateKnown(sessionID)) return blockedPendingMutation(sessionID, "pending_unknown")
-    if (pendingUI.mutating[sessionID]) return blockedPendingMutation(sessionID, "mutation_in_flight")
-
-    setPendingUI("mutating", sessionID, true)
-    try {
-      const result = await task()
-      const next = result.data ?? emptyPending
-      sync.set("session_pending", sessionID, next)
-      return {
-        kind: "applied",
-        state: next,
-      }
-    } catch (err) {
-      if (!opts?.suppressError?.(err)) fail(err)
-      if (opts?.throwOnError) throw err
-      return {
-        kind: "failed",
-        error: err,
-        state: rawPendingState(sessionID),
-      }
-    } finally {
-      setPendingUI("mutating", sessionID, undefined)
-    }
-  }
 
   createEffect(() => {
     const sessionID = params.id
     if (!sessionID) return
-    void refreshPending(sessionID, { force: true })
+    void pendingCoordinator.refresh(sessionID, { force: true })
     const timer = window.setInterval(() => {
-      void refreshPending(sessionID, { force: true })
+      void pendingCoordinator.refresh(sessionID, { force: true })
     }, 1000)
     onCleanup(() => window.clearInterval(timer))
   })
@@ -1711,7 +1672,7 @@ export default function Page() {
       () => [params.id, sync.data.session_status[params.id ?? ""]?.type] as const,
       ([sessionID]) => {
         if (!sessionID) return
-        void refreshPending(sessionID, { force: true })
+        void pendingCoordinator.refresh(sessionID, { force: true })
       },
       { defer: true },
     ),
@@ -1959,7 +1920,7 @@ export default function Page() {
   )
 
   const queueFollowup = (draft: FollowupDraft) =>
-    withPendingMutation(
+    pendingCoordinator.mutate(
       draft.sessionID,
       getQueueSubmitBlockReason(pendingControllerInput(draft.sessionID)),
       () =>
@@ -1977,7 +1938,7 @@ export default function Page() {
 
   const steerFollowup = async (draft: FollowupDraft) => {
     try {
-      return await withPendingMutation(
+      return await pendingCoordinator.mutate(
         draft.sessionID,
         getSteerSubmitBlockReason(pendingControllerInput(draft.sessionID)),
         () =>
@@ -1994,15 +1955,15 @@ export default function Page() {
       )
     } catch (err) {
       if (!isSteerUnavailableError(err)) throw err
-      await refreshPending(draft.sessionID, { force: true }).catch(() => {})
-      return blockedPendingMutation(draft.sessionID, "cannot_steer_now")
+      await pendingCoordinator.refresh(draft.sessionID, { force: true })?.catch(() => {})
+      return pendingCoordinator.blocked(draft.sessionID, "cannot_steer_now")
     }
   }
 
   const movePendingUp = (itemID: string) => {
     const sessionID = params.id
     if (!sessionID) return
-    return withPendingMutation(
+    return pendingCoordinator.mutate(
       sessionID,
       getPendingItemActionBlockReason(pendingControllerInput(sessionID), "move", itemID),
       () => sdk.client.session.pendingMoveUp({ sessionID, itemID }),
@@ -2012,7 +1973,7 @@ export default function Page() {
   const movePendingDown = (itemID: string) => {
     const sessionID = params.id
     if (!sessionID) return
-    return withPendingMutation(
+    return pendingCoordinator.mutate(
       sessionID,
       getPendingItemActionBlockReason(pendingControllerInput(sessionID), "move", itemID),
       () => sdk.client.session.pendingMoveDown({ sessionID, itemID }),
@@ -2026,29 +1987,31 @@ export default function Page() {
       lane === "steer" && !pendingCanSteer()
         ? "cannot_steer_now"
         : getPendingItemActionBlockReason(pendingControllerInput(sessionID), "move", itemID)
-    return withPendingMutation(
-      sessionID,
-      blockReason,
-      () => sdk.client.session.pendingMoveLane({ sessionID, itemID, lane }),
-      lane === "steer"
-        ? {
-            throwOnError: true,
-            suppressError: isSteerUnavailableError,
-          }
-        : undefined,
-    ).catch((err) => {
-      if (lane === "steer" && isSteerUnavailableError(err)) {
-        void refreshPending(sessionID, { force: true })
-        return blockedPendingMutation(sessionID, "cannot_steer_now")
-      }
-      throw err
-    })
+    return pendingCoordinator
+      .mutate(
+        sessionID,
+        blockReason,
+        () => sdk.client.session.pendingMoveLane({ sessionID, itemID, lane }),
+        lane === "steer"
+          ? {
+              throwOnError: true,
+              suppressError: isSteerUnavailableError,
+            }
+          : undefined,
+      )
+      .catch((err) => {
+        if (lane === "steer" && isSteerUnavailableError(err)) {
+          void pendingCoordinator.refresh(sessionID, { force: true })
+          return pendingCoordinator.blocked(sessionID, "cannot_steer_now")
+        }
+        throw err
+      })
   }
 
   const deletePending = async (itemID: string) => {
     const sessionID = params.id
     if (!sessionID) return
-    const next = await withPendingMutation(
+    const next = await pendingCoordinator.mutate(
       sessionID,
       getPendingItemActionBlockReason(pendingControllerInput(sessionID), "delete", itemID),
       () =>
@@ -2074,7 +2037,7 @@ export default function Page() {
     const sessionID = params.id
     if (!sessionID) return
     setPendingUI("editLoaded", sessionID, undefined)
-    const next = await withPendingMutation(
+    const next = await pendingCoordinator.mutate(
       sessionID,
       getStartEditBlockReason(pendingControllerInput(sessionID)),
       () =>
@@ -2103,8 +2066,8 @@ export default function Page() {
   const commitFollowupEdit = async (draft: FollowupDraft) => {
     const sessionID = params.id
     const itemID = effectiveEditingID()
-    if (!sessionID || !itemID) return blockedPendingMutation(draft.sessionID, "blocked_by_pending")
-    const next = await withPendingMutation(
+    if (!sessionID || !itemID) return pendingCoordinator.blocked(draft.sessionID, "blocked_by_pending")
+    const next = await pendingCoordinator.mutate(
       sessionID,
       getEditSaveBlockReason(pendingControllerInput(sessionID)),
       () =>
@@ -2131,8 +2094,8 @@ export default function Page() {
   const cancelFollowupEdit = async () => {
     const sessionID = params.id
     const itemID = effectiveEditingID()
-    if (!sessionID || !itemID) return blockedPendingMutation(params.id ?? "", "blocked_by_pending")
-    const next = await withPendingMutation(
+    if (!sessionID || !itemID) return pendingCoordinator.blocked(params.id ?? "", "blocked_by_pending")
+    const next = await pendingCoordinator.mutate(
       sessionID,
       getEditCancelBlockReason(pendingControllerInput(sessionID)),
       () =>
@@ -2174,7 +2137,7 @@ export default function Page() {
   const resumePending = () => {
     const sessionID = params.id
     if (!sessionID) return
-    return withPendingMutation(
+    return pendingCoordinator.mutate(
       sessionID,
       getResumeBlockReason(pendingControllerInput(sessionID)),
       () => sdk.client.session.pendingResume({ sessionID }),
@@ -2184,7 +2147,7 @@ export default function Page() {
   const moveAllSteersToQueue = () => {
     const sessionID = params.id
     if (!sessionID) return
-    return withPendingMutation(
+    return pendingCoordinator.mutate(
       sessionID,
       getResumeBlockReason(pendingControllerInput(sessionID)),
       () => sdk.client.session.pendingMoveAllSteersToQueue({ sessionID }),
@@ -2193,15 +2156,11 @@ export default function Page() {
 
   const pendingBlockedBySteers = createMemo(() => currentPending().blockedSteers)
 
-  const pendingLoading = createMemo(() => {
-    const sessionID = params.id
-    if (!sessionID) return false
-    return !!pendingUI.mutating[sessionID] || !!pendingUI.loading[sessionID] || !pendingStateKnown(sessionID)
-  })
+  const pendingDockLocked = createMemo(() => pendingController().dockLocked)
 
   const pendingRows = (lane: "steer" | "queue", items: SessionPendingItem[]) => {
     const editingID = currentPending().editing
-    const locked = pendingLoading() || !!editingID
+    const locked = pendingDockLocked() || !!editingID
     const canPromote = lane === "steer" || pendingCanSteer()
 
     return items.map((item, index) => ({
@@ -2211,13 +2170,13 @@ export default function Page() {
       disableUp: locked || index === 0,
       disableDown: locked || index === items.length - 1,
       disableMoveLane: locked || !canPromote,
-      disableEdit: !!editingID || composerHasDraft() || pendingLoading(),
+      disableEdit: !!editingID || composerHasDraft() || pendingDockLocked(),
       editHint:
-        !pendingLoading() && !editingID && composerHasDraft()
+        !pendingDockLocked() && !editingID && composerHasDraft()
           ? language.t("session.followupDock.editDisabledDraft")
           : undefined,
       disableDelete:
-        pendingLoading() ||
+        pendingDockLocked() ||
         (editingID === item.id && !!currentPending().editingOwner && currentPending().editingOwner !== pendingEditorID),
     }))
   }
@@ -2406,7 +2365,7 @@ export default function Page() {
                       paused: currentPending().paused,
                       editing: !!currentPending().editing,
                       blockedBySteers: pendingBlockedBySteers(),
-                      loading: pendingLoading(),
+                      loading: pendingDockLocked(),
                       steer: pendingRows("steer", currentPending().steer),
                       queue: pendingRows("queue", currentPending().queue),
                       onResume: () => {
@@ -2439,7 +2398,7 @@ export default function Page() {
                     onAbort: () => {
                       if (!params.id) return
                       const rollback = optimisticStopPending(params.id)
-                      void refreshPending(params.id, { force: true })
+                      void pendingCoordinator.refresh(params.id, { force: true })
                       return rollback
                     },
                     onEditCancel: cancelFollowupEdit,

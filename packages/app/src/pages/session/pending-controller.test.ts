@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { SessionPending } from "@opencode-ai/sdk/v2/client"
 import {
+  createPendingSnapshotCoordinator,
   derivePendingControllerState,
   getEditCancelBlockReason,
   getEditSaveBlockReason,
@@ -36,6 +37,16 @@ const base = (input: Partial<Parameters<typeof derivePendingControllerState>[0]>
   stopProjectionActive: false,
   ...input,
 })
+
+const deferred = <T>() => {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise
+    reject = rejectPromise
+  })
+  return { promise, resolve, reject }
+}
 
 describe("pending controller", () => {
   test("T1 existing idle session with unknown pending blocks foreground submit", () => {
@@ -245,5 +256,84 @@ describe("pending controller", () => {
         "item-1",
       ),
     ).toBe("editing_in_progress")
+  })
+})
+
+describe("pending snapshot coordinator", () => {
+  test("blocked mutations return the current pending snapshot", async () => {
+    const state = {
+      current: pending({ queue: [{ id: "q1" } as SessionPending["queue"][number]] }),
+      loading: false,
+      mutating: false,
+      known: true,
+    }
+    const coordinator = createPendingSnapshotCoordinator({
+      emptyState: pending(),
+      isKnown: () => state.known,
+      read: () => state.current,
+      write: (_sessionID, next) => {
+        state.current = next
+      },
+      isLoading: () => state.loading,
+      setLoading: (_sessionID, next) => {
+        state.loading = !!next
+      },
+      isMutating: () => state.mutating,
+      setMutating: (_sessionID, next) => {
+        state.mutating = !!next
+      },
+      fetch: async () => undefined,
+      onError: () => undefined,
+    })
+
+    const result = await coordinator.mutate("s1", "mutation_in_flight", async () => ({ data: pending() }))
+    expect(result).toEqual({
+      kind: "blocked",
+      reason: "mutation_in_flight",
+      state: state.current,
+    })
+  })
+
+  test("refresh started before a mutation cannot overwrite the mutation snapshot", async () => {
+    const refreshResult = deferred<SessionPending | undefined>()
+    const state = {
+      current: pending({ queue: [{ id: "before" } as SessionPending["queue"][number]] }),
+      loading: false,
+      mutating: false,
+      known: true,
+    }
+    const coordinator = createPendingSnapshotCoordinator({
+      emptyState: pending(),
+      isKnown: () => state.known,
+      read: () => state.current,
+      write: (_sessionID, next) => {
+        state.current = next
+      },
+      isLoading: () => state.loading,
+      setLoading: (_sessionID, next) => {
+        state.loading = !!next
+      },
+      isMutating: () => state.mutating,
+      setMutating: (_sessionID, next) => {
+        state.mutating = !!next
+      },
+      fetch: async () => refreshResult.promise,
+      onError: () => undefined,
+    })
+
+    const inflightRefresh = coordinator.refresh("s1", { force: true })
+    const mutation = await coordinator.mutate("s1", undefined, async () => ({
+      data: pending({ queue: [{ id: "after" } as SessionPending["queue"][number]] }),
+    }))
+
+    expect(mutation).toEqual({
+      kind: "applied",
+      state: pending({ queue: [{ id: "after" } as SessionPending["queue"][number]] }),
+    })
+
+    refreshResult.resolve(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] }))
+    await inflightRefresh
+
+    expect(state.current.queue.map((item) => item.id)).toEqual(["after"])
   })
 })
