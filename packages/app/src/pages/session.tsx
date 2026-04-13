@@ -1,4 +1,5 @@
 import type { Project, UserMessage, VcsFileDiff } from "@opencode-ai/sdk/v2"
+import type { SessionPending, SessionPendingItem } from "@opencode-ai/sdk/v2/client"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useMutation } from "@tanstack/solid-query"
 import {
@@ -37,10 +38,9 @@ import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { usePrompt } from "@/context/prompt"
 import { useSDK } from "@/context/sdk"
-import { useSettings } from "@/context/settings"
 import { useSync } from "@/context/sync"
 import { useTerminal } from "@/context/terminal"
-import { type FollowupDraft, sendFollowupDraft } from "@/components/prompt-input/submit"
+import { type FollowupActionResult, type FollowupDraft } from "@/components/prompt-input/submit"
 import { createSessionComposerState, SessionComposerRegion } from "@/pages/session/composer"
 import {
   createOpenReviewFile,
@@ -49,6 +49,18 @@ import {
   focusTerminalById,
   shouldFocusTerminalOnKeyDown,
 } from "@/pages/session/helpers"
+import {
+  derivePendingControllerState,
+  getEditCancelBlockReason,
+  getEditSaveBlockReason,
+  getHistoryMutationBlockReason,
+  getPendingItemActionBlockReason,
+  getQueueSubmitBlockReason,
+  getResumeBlockReason,
+  getStartEditBlockReason,
+  getSteerSubmitBlockReason,
+} from "@/pages/session/pending-controller"
+import { fromPendingDraft, pendingDraftPreview, toPendingDraft } from "@/pages/session/pending-draft"
 import { MessageTimeline } from "@/pages/session/message-timeline"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
 import { useSessionLayout } from "@/pages/session/session-layout"
@@ -59,15 +71,14 @@ import { useSessionCommands } from "@/pages/session/use-session-commands"
 import { useSessionHashScroll } from "@/pages/session/use-session-hash-scroll"
 import { Identifier } from "@/utils/id"
 import { diffs as list } from "@/utils/diffs"
-import { Persist, persisted } from "@/utils/persist"
 import { extractPromptFromParts } from "@/utils/prompt"
 import { same } from "@/utils/same"
 import { formatServerError } from "@/utils/server-errors"
+import { uuid } from "@/utils/uuid"
 
 const emptyUserMessages: UserMessage[] = []
-type FollowupItem = FollowupDraft & { id: string }
-type FollowupEdit = Pick<FollowupItem, "id" | "prompt" | "context">
-const emptyFollowups: FollowupItem[] = []
+const emptyPending: SessionPending = { canSteer: false, paused: false, blockedSteers: false, steer: [], queue: [] }
+const pendingEditorStorageKey = "opencode.pending-editor-id"
 
 type ChangeMode = "git" | "branch" | "turn"
 type VcsMode = "git" | "branch"
@@ -317,7 +328,21 @@ function createSessionHistoryWindow(input: SessionHistoryWindowInput) {
   }
 }
 
+function getPendingEditorID() {
+  try {
+    if (typeof sessionStorage === "undefined") return uuid()
+    const existing = sessionStorage.getItem(pendingEditorStorageKey)
+    if (existing) return existing
+    const next = uuid()
+    sessionStorage.setItem(pendingEditorStorageKey, next)
+    return next
+  } catch {
+    return uuid()
+  }
+}
+
 export default function Page() {
+  const pendingEditorID = getPendingEditorID()
   const globalSync = useGlobalSync()
   const layout = useLayout()
   const local = useLocal()
@@ -326,7 +351,6 @@ export default function Page() {
   const dialog = useDialog()
   const language = useLanguage()
   const sdk = useSDK()
-  const settings = useSettings()
   const prompt = usePrompt()
   const comments = useComments()
   const terminal = useTerminal()
@@ -541,20 +565,13 @@ export default function Page() {
     },
   })
 
-  const [followup, setFollowup] = persisted(
-    Persist.workspace(sdk.directory, "followup", ["followup.v1"]),
-    createStore<{
-      items: Record<string, FollowupItem[] | undefined>
-      failed: Record<string, string | undefined>
-      paused: Record<string, boolean | undefined>
-      edit: Record<string, FollowupEdit | undefined>
-    }>({
-      items: {},
-      failed: {},
-      paused: {},
-      edit: {},
-    }),
-  )
+  const [pendingUI, setPendingUI] = createStore({
+    loading: {} as Record<string, boolean | undefined>,
+    mutating: {} as Record<string, boolean | undefined>,
+    localEdit: {} as Record<string, string | undefined>,
+    editLoaded: {} as Record<string, string | undefined>,
+    stopProjected: {} as Record<string, boolean | undefined>,
+  })
 
   createComputed((prev) => {
     const key = sessionKey()
@@ -1123,13 +1140,6 @@ export default function Page() {
     inputRef?.focus()
   }
 
-  useSessionCommands({
-    navigateMessageByOffset,
-    setActiveMessage,
-    focusInput,
-    review: reviewTab,
-  })
-
   const openReviewFile = createOpenReviewFile({
     showAllFiles,
     tabForPath: file.tab,
@@ -1594,133 +1604,188 @@ export default function Page() {
     )
   }
 
-  const queuedFollowups = createMemo(() => {
-    const id = params.id
-    if (!id) return emptyFollowups
-    return followup.items[id] ?? emptyFollowups
-  })
+  type PendingMutationResult = FollowupActionResult<SessionPending>
 
-  const editingFollowup = createMemo(() => {
-    const id = params.id
-    if (!id) return
-    return followup.edit[id]
-  })
+  const clearPromptContext = () => {
+    for (const item of prompt.context.items()) {
+      prompt.context.remove(item.key)
+    }
+  }
 
-  const followupMutation = useMutation(() => ({
-    mutationFn: async (input: { sessionID: string; id: string; manual?: boolean }) => {
-      const item = (followup.items[input.sessionID] ?? []).find((entry) => entry.id === input.id)
-      if (!item) return
-
-      if (input.manual) setFollowup("paused", input.sessionID, undefined)
-      setFollowup("failed", input.sessionID, undefined)
-
-      const ok = await sendFollowupDraft({
-        client: sdk.client,
-        sync,
-        globalSync,
-        draft: item,
-        optimisticBusy: item.sessionDirectory === sdk.directory,
-      }).catch((err) => {
-        setFollowup("failed", input.sessionID, input.id)
-        fail(err)
-        return false
+  const restorePromptContext = (items: ReturnType<typeof prompt.context.items>) => {
+    for (const item of items) {
+      prompt.context.add({
+        type: item.type,
+        path: item.path,
+        selection: item.selection,
+        comment: item.comment,
+        commentID: item.commentID,
+        commentOrigin: item.commentOrigin,
+        preview: item.preview,
       })
-      if (!ok) return
+    }
+  }
 
-      setFollowup("items", input.sessionID, (items) => (items ?? []).filter((entry) => entry.id !== input.id))
-      if (input.manual) resumeScroll()
-    },
-  }))
+  const isSteerUnavailableError = (error: unknown) =>
+    typeof error === "object" && error !== null && "name" in error && error.name === "SessionSteerUnavailableError"
 
-  const followupBusy = (sessionID: string) =>
-    followupMutation.isPending && followupMutation.variables?.sessionID === sessionID
+  const pendingStateKnown = (sessionID: string) => sync.data.session_pending[sessionID] !== undefined
+  const rawPendingState = (sessionID: string) => sync.data.session_pending[sessionID] ?? emptyPending
+  const effectivePendingState = (sessionID: string) => {
+    const next = rawPendingState(sessionID)
+    if (!pendingUI.stopProjected[sessionID]) return next
+    return {
+      ...next,
+      canSteer: false,
+      paused: true,
+      blockedSteers: next.blockedSteers || next.steer.length > 0,
+    } satisfies SessionPending
+  }
 
-  const sendingFollowup = createMemo(() => {
-    const id = params.id
-    if (!id) return
-    if (!followupBusy(id)) return
-    return followupMutation.variables?.id
+  const blockedPendingMutation = (
+    sessionID: string,
+    reason: ReturnType<typeof getQueueSubmitBlockReason> | undefined,
+  ): PendingMutationResult => ({
+    kind: "blocked",
+    reason: reason ?? "blocked_by_pending",
+    state: rawPendingState(sessionID),
   })
 
-  const queueEnabled = createMemo(() => {
-    const id = params.id
-    if (!id) return false
-    return settings.general.followup() === "queue" && busy(id) && !composer.blocked() && !isChildSession()
-  })
-
-  const followupText = (item: FollowupDraft) => {
-    const text = item.prompt
-      .map((part) => {
-        if (part.type === "image") return `[image:${part.filename}]`
-        if (part.type === "file") return `[file:${part.path}]`
-        if (part.type === "agent") return `@${part.name}`
-        return part.content
-      })
-      .join("")
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => !!line)
-
-    if (text) return text
-    return `[${language.t("common.attachment")}]`
+  const refreshPending = async (sessionID: string, opts?: { force?: boolean }) => {
+    if (pendingUI.mutating[sessionID]) return
+    if (pendingUI.loading[sessionID] && !opts?.force) return
+    setPendingUI("loading", sessionID, true)
+    try {
+      await sync.session.pending(sessionID, { force: opts?.force })
+    } catch (err) {
+      fail(err)
+    } finally {
+      setPendingUI("loading", sessionID, undefined)
+    }
   }
 
-  const queueFollowup = (draft: FollowupDraft) => {
-    setFollowup("items", draft.sessionID, (items) => [
-      ...(items ?? []),
-      { id: Identifier.ascending("message"), ...draft },
-    ])
-    setFollowup("failed", draft.sessionID, undefined)
-    setFollowup("paused", draft.sessionID, undefined)
+  const withPendingMutation = async (
+    sessionID: string,
+    reason: ReturnType<typeof getQueueSubmitBlockReason> | undefined,
+    task: () => Promise<{ data?: SessionPending }>,
+    opts?: { throwOnError?: boolean; suppressError?: (error: unknown) => boolean },
+  ): Promise<PendingMutationResult> => {
+    if (reason) return blockedPendingMutation(sessionID, reason)
+    if (!pendingStateKnown(sessionID)) return blockedPendingMutation(sessionID, "pending_unknown")
+    if (pendingUI.mutating[sessionID]) return blockedPendingMutation(sessionID, "mutation_in_flight")
+
+    setPendingUI("mutating", sessionID, true)
+    try {
+      const result = await task()
+      const next = result.data ?? emptyPending
+      sync.set("session_pending", sessionID, next)
+      return {
+        kind: "applied",
+        state: next,
+      }
+    } catch (err) {
+      if (!opts?.suppressError?.(err)) fail(err)
+      if (opts?.throwOnError) throw err
+      return {
+        kind: "failed",
+        error: err,
+        state: rawPendingState(sessionID),
+      }
+    } finally {
+      setPendingUI("mutating", sessionID, undefined)
+    }
   }
 
-  const followupDock = createMemo(() => queuedFollowups().map((item) => ({ id: item.id, text: followupText(item) })))
-
-  const sendFollowup = (sessionID: string, id: string, opts?: { manual?: boolean }) => {
-    if (sync.session.get(sessionID)?.parentID) return Promise.resolve()
-    const item = (followup.items[sessionID] ?? []).find((entry) => entry.id === id)
-    if (!item) return Promise.resolve()
-    if (followupBusy(sessionID)) return Promise.resolve()
-
-    return followupMutation.mutateAsync({ sessionID, id, manual: opts?.manual })
-  }
-
-  const editFollowup = (id: string) => {
+  createEffect(() => {
     const sessionID = params.id
     if (!sessionID) return
-    if (followupBusy(sessionID)) return
+    void refreshPending(sessionID, { force: true })
+    const timer = window.setInterval(() => {
+      void refreshPending(sessionID, { force: true })
+    }, 1000)
+    onCleanup(() => window.clearInterval(timer))
+  })
 
-    const item = queuedFollowups().find((entry) => entry.id === id)
-    if (!item) return
+  createEffect(
+    on(
+      () => [params.id, sync.data.session_status[params.id ?? ""]?.type] as const,
+      ([sessionID]) => {
+        if (!sessionID) return
+        void refreshPending(sessionID, { force: true })
+      },
+      { defer: true },
+    ),
+  )
 
-    setFollowup("items", sessionID, (items) => (items ?? []).filter((entry) => entry.id !== id))
-    setFollowup("failed", sessionID, (value) => (value === id ? undefined : value))
-    setFollowup("edit", sessionID, {
-      id: item.id,
-      prompt: item.prompt,
-      context: item.context,
-    })
+  createEffect(
+    on(
+      () => [params.id, sync.data.session_pending[params.id ?? ""]] as const,
+      ([sessionID, pending]) => {
+        if (!sessionID || !pendingUI.stopProjected[sessionID] || !pending) return
+        const noPending =
+          pending.steer.length === 0 && pending.queue.length === 0 && !pending.blockedSteers && !pending.editing
+        if (pending.paused || pending.blockedSteers || (!busy(sessionID) && noPending)) {
+          setPendingUI("stopProjected", sessionID, undefined)
+        }
+      },
+      { defer: true },
+    ),
+  )
+
+  const optimisticStopPending = (sessionID: string) => {
+    setPendingUI("stopProjected", sessionID, true)
+    return () => setPendingUI("stopProjected", sessionID, undefined)
   }
 
-  const clearFollowupEdit = () => {
+  const pendingReady = createMemo(() => {
+    const id = params.id
+    if (!id) return true
+    return pendingStateKnown(id)
+  })
+
+  const localEditingID = createMemo(() => {
     const id = params.id
     if (!id) return
-    setFollowup("edit", id, undefined)
-  }
+    return pendingUI.localEdit[id]
+  })
 
-  const halt = (sessionID: string) =>
-    busy(sessionID) ? sdk.client.session.abort({ sessionID }).catch(() => {}) : Promise.resolve()
+  const composerHasDraft = createMemo(() => {
+    const text = prompt
+      .current()
+      .map((part) => ("content" in part ? part.content : ""))
+      .join("")
+      .trim()
+    return text.length > 0 || prompt.current().some((part) => part.type === "image") || prompt.context.items().length > 0
+  })
+
+  const effectiveEditingID = createMemo(() => {
+    const id = params.id
+    if (!id) return
+    const pending = effectivePendingState(id)
+    const localEdit = localEditingID()
+    if (localEdit && pending.editing === localEdit && pending.editingOwner === pendingEditorID) {
+      return localEdit
+    }
+    if (composerHasDraft()) return
+    if (pending.editingOwner === pendingEditorID) return pending.editing
+    return
+  })
+
+  const haltForHistoryMutation = (sessionID: string) =>
+    busy(sessionID) ? sdk.client.session.stop({ sessionID }).catch(() => {}) : Promise.resolve()
 
   const revertMutation = useMutation(() => ({
     mutationFn: async (input: { sessionID: string; messageID: string }) => {
       const prev = prompt.current().slice()
+      const prevContext = prompt.context.items().slice()
       const last = info()?.revert
       const value = draft(input.messageID)
       batch(() => {
         roll(input.sessionID, { messageID: input.messageID })
+        clearPromptContext()
         prompt.set(value)
       })
-      await halt(input.sessionID)
+      await haltForHistoryMutation(input.sessionID)
         .then(() => sdk.client.session.revert(input))
         .then((result) => {
           if (result.data) merge(result.data)
@@ -1728,6 +1793,7 @@ export default function Page() {
         .catch((err) => {
           batch(() => {
             roll(input.sessionID, last)
+            restorePromptContext(prevContext)
             prompt.set(prev)
           })
           fail(err)
@@ -1742,20 +1808,23 @@ export default function Page() {
 
       const next = userMessages().find((item) => item.id > id)
       const prev = prompt.current().slice()
+      const prevContext = prompt.context.items().slice()
       const last = info()?.revert
 
       batch(() => {
         roll(sessionID, next ? { messageID: next.id } : undefined)
         if (next) {
+          clearPromptContext()
           prompt.set(draft(next.id))
           return
         }
+        clearPromptContext()
         prompt.reset()
       })
 
       const task = !next
-        ? halt(sessionID).then(() => sdk.client.session.unrevert({ sessionID }))
-        : halt(sessionID).then(() =>
+        ? haltForHistoryMutation(sessionID).then(() => sdk.client.session.unrevert({ sessionID }))
+        : haltForHistoryMutation(sessionID).then(() =>
             sdk.client.session.revert({
               sessionID,
               messageID: next.id,
@@ -1769,6 +1838,7 @@ export default function Page() {
         .catch((err) => {
           batch(() => {
             roll(sessionID, last)
+            restorePromptContext(prevContext)
             prompt.set(prev)
           })
           fail(err)
@@ -1779,13 +1849,315 @@ export default function Page() {
   const reverting = createMemo(() => revertMutation.isPending || restoreMutation.isPending)
   const restoring = createMemo(() => (restoreMutation.isPending ? restoreMutation.variables : undefined))
 
+  const pendingControllerInput = (sessionID = params.id) => {
+    const existingSession = !!sessionID
+    const runtime = sessionID && busy(sessionID) ? "busy" : "idle"
+    return {
+      existingSession,
+      runtime,
+      pendingKnowledge: existingSession && !pendingStateKnown(sessionID) ? "unknown" : "known",
+      pending: sessionID ? rawPendingState(sessionID) : emptyPending,
+      localEditID: sessionID ? pendingUI.localEdit[sessionID] : undefined,
+      editorID: pendingEditorID,
+      composerHasDraft: composerHasDraft(),
+      refreshInFlight: sessionID ? !!pendingUI.loading[sessionID] : false,
+      followupMutationInFlight: sessionID ? !!pendingUI.mutating[sessionID] : false,
+      historyMutationInFlight: reverting(),
+      stopProjectionActive: sessionID ? !!pendingUI.stopProjected[sessionID] : false,
+    } as const
+  }
+
+  const pendingController = createMemo(() => derivePendingControllerState(pendingControllerInput()))
+
+  const currentPending = createMemo(() => {
+    const pending = pendingController().effectivePending
+    return pending ?? emptyPending
+  })
+
+  const historyMutationBlocked = createMemo(() => !!getHistoryMutationBlockReason(pendingControllerInput()))
+
+  const blockedReasonText = (reason?: ReturnType<typeof getQueueSubmitBlockReason>) => {
+    if (!reason) return
+    switch (reason) {
+      case "editing_other":
+      case "editing_in_progress":
+      case "editing_requires_empty_composer":
+        return language.t("session.followupDock.editingBlocked")
+      default:
+        return language.t("session.followupDock.pendingBlocked")
+    }
+  }
+
+  const submitBlockedReason = createMemo(() => blockedReasonText(pendingController().submitBlockedReason))
+
+  useSessionCommands({
+    navigateMessageByOffset,
+    setActiveMessage,
+    focusInput,
+    review: reviewTab,
+    historyMutationBlocked,
+  })
+
+  const editingFollowup = createMemo(() => {
+    const id = params.id
+    if (!id) return
+    const editID = effectiveEditingID()
+    if (!editID) return
+    const pending = currentPending()
+    if (pending.editing !== editID) return
+    const item = [...pending.steer, ...pending.queue].find((entry) => entry.id === editID)
+    if (!item) return
+    const draft = fromPendingDraft({
+      draft: item.draft,
+      directory: sdk.directory,
+      attachmentName: language.t("common.attachment"),
+    })
+    return {
+      id: item.id,
+      prompt: draft.prompt,
+      context: draft.context,
+      agent: draft.agent,
+      model: draft.model,
+      variant: draft.variant,
+      baseDraft: structuredClone(item.draft),
+    }
+  })
+
+  createEffect(() => {
+    const id = params.id
+    if (!id) return
+    const localEdit = pendingUI.localEdit[id]
+    if (!localEdit) return
+    if (currentPending().editing === localEdit && currentPending().editingOwner === pendingEditorID) return
+    batch(() => {
+      setPendingUI("localEdit", id, undefined)
+      setPendingUI("editLoaded", id, undefined)
+      comments.clear()
+      prompt.reset()
+      clearPromptContext()
+    })
+  })
+
+  const queueEnabled = createMemo(() => {
+    if (!params.id || isChildSession() || composer.blocked()) return false
+    return pendingController().canQueueSubmit
+  })
+
+  const pendingCanSteer = createMemo(() => {
+    const pending = currentPending()
+    return pending.canSteer && !pending.paused && !pending.blockedSteers
+  })
+
+  const shouldQueueFollowup = (event: Event) => {
+    if (!queueEnabled()) return false
+    if (!pendingController().canSteerSubmit) return true
+    return event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+  }
+
+  const shouldSteerFollowup = createMemo(
+    () => !!params.id && !isChildSession() && !composer.blocked() && pendingController().canSteerSubmit,
+  )
+
+  const queueFollowup = (draft: FollowupDraft) =>
+    withPendingMutation(
+      draft.sessionID,
+      getQueueSubmitBlockReason(pendingControllerInput(draft.sessionID)),
+      () =>
+        sdk.client.session.pendingAdd({
+          sessionID: draft.sessionID,
+          lane: "queue",
+          draft: toPendingDraft({
+            draft,
+            commandNames: sync.data.command.map((item) => item.name),
+            attachmentName: language.t("common.attachment"),
+          }),
+        }),
+      { throwOnError: true },
+    )
+
+  const steerFollowup = async (draft: FollowupDraft) => {
+    try {
+      return await withPendingMutation(
+        draft.sessionID,
+        getSteerSubmitBlockReason(pendingControllerInput(draft.sessionID)),
+        () =>
+          sdk.client.session.pendingAdd({
+            sessionID: draft.sessionID,
+            lane: "steer",
+            draft: toPendingDraft({
+              draft,
+              commandNames: sync.data.command.map((item) => item.name),
+              attachmentName: language.t("common.attachment"),
+            }),
+          }),
+        { throwOnError: true, suppressError: isSteerUnavailableError },
+      )
+    } catch (err) {
+      if (!isSteerUnavailableError(err)) throw err
+      await refreshPending(draft.sessionID, { force: true }).catch(() => {})
+      return blockedPendingMutation(draft.sessionID, "cannot_steer_now")
+    }
+  }
+
+  const movePendingUp = (itemID: string) => {
+    const sessionID = params.id
+    if (!sessionID) return
+    return withPendingMutation(
+      sessionID,
+      getPendingItemActionBlockReason(pendingControllerInput(sessionID), "move", itemID),
+      () => sdk.client.session.pendingMoveUp({ sessionID, itemID }),
+    )
+  }
+
+  const movePendingDown = (itemID: string) => {
+    const sessionID = params.id
+    if (!sessionID) return
+    return withPendingMutation(
+      sessionID,
+      getPendingItemActionBlockReason(pendingControllerInput(sessionID), "move", itemID),
+      () => sdk.client.session.pendingMoveDown({ sessionID, itemID }),
+    )
+  }
+
+  const movePending = (itemID: string, lane: "steer" | "queue") => {
+    const sessionID = params.id
+    if (!sessionID) return
+    const blockReason =
+      lane === "steer" && !pendingCanSteer()
+        ? "cannot_steer_now"
+        : getPendingItemActionBlockReason(pendingControllerInput(sessionID), "move", itemID)
+    return withPendingMutation(
+      sessionID,
+      blockReason,
+      () => sdk.client.session.pendingMoveLane({ sessionID, itemID, lane }),
+      lane === "steer"
+        ? {
+            throwOnError: true,
+            suppressError: isSteerUnavailableError,
+          }
+        : undefined,
+    ).catch((err) => {
+      if (lane === "steer" && isSteerUnavailableError(err)) {
+        void refreshPending(sessionID, { force: true })
+        return blockedPendingMutation(sessionID, "cannot_steer_now")
+      }
+      throw err
+    })
+  }
+
+  const deletePending = async (itemID: string) => {
+    const sessionID = params.id
+    if (!sessionID) return
+    const next = await withPendingMutation(
+      sessionID,
+      getPendingItemActionBlockReason(pendingControllerInput(sessionID), "delete", itemID),
+      () =>
+        sdk.client.session.pendingDelete({
+          sessionID,
+          itemID,
+          editorID: currentPending().editing === itemID ? pendingEditorID : undefined,
+        }),
+    )
+    if (next.kind === "applied" && effectiveEditingID() === itemID && next.state.editing !== itemID) {
+      batch(() => {
+        setPendingUI("localEdit", sessionID, undefined)
+        setPendingUI("editLoaded", sessionID, undefined)
+        comments.clear()
+        prompt.reset()
+        clearPromptContext()
+      })
+    }
+    return next
+  }
+
+  const editFollowup = async (itemID: string) => {
+    const sessionID = params.id
+    if (!sessionID) return
+    setPendingUI("editLoaded", sessionID, undefined)
+    const next = await withPendingMutation(
+      sessionID,
+      getStartEditBlockReason(pendingControllerInput(sessionID)),
+      () =>
+        sdk.client.session.pendingEditStart({
+          sessionID,
+          itemID,
+          editorID: pendingEditorID,
+        }),
+    )
+    if (next.kind === "applied") {
+      setPendingUI("localEdit", sessionID, next.state.editing === itemID ? itemID : undefined)
+    }
+    return next
+  }
+
+  const clearFollowupEdit = () => {
+    const sessionID = params.id
+    const itemID = effectiveEditingID()
+    if (!sessionID || !itemID) return
+    batch(() => {
+      setPendingUI("localEdit", sessionID, itemID)
+      setPendingUI("editLoaded", sessionID, itemID)
+    })
+  }
+
+  const commitFollowupEdit = async (draft: FollowupDraft) => {
+    const sessionID = params.id
+    const itemID = effectiveEditingID()
+    if (!sessionID || !itemID) return blockedPendingMutation(draft.sessionID, "blocked_by_pending")
+    const next = await withPendingMutation(
+      sessionID,
+      getEditSaveBlockReason(pendingControllerInput(sessionID)),
+      () =>
+        sdk.client.session.pendingEditCommit({
+          sessionID,
+          itemID,
+          editorID: pendingEditorID,
+          draft: toPendingDraft({
+            draft,
+            commandNames: sync.data.command.map((item) => item.name),
+            attachmentName: language.t("common.attachment"),
+          }),
+        }),
+    )
+    if (next.kind === "applied") {
+      batch(() => {
+        setPendingUI("localEdit", sessionID, next.state.editing === itemID ? itemID : undefined)
+        setPendingUI("editLoaded", sessionID, undefined)
+      })
+    }
+    return next
+  }
+
+  const cancelFollowupEdit = async () => {
+    const sessionID = params.id
+    const itemID = effectiveEditingID()
+    if (!sessionID || !itemID) return blockedPendingMutation(params.id ?? "", "blocked_by_pending")
+    const next = await withPendingMutation(
+      sessionID,
+      getEditCancelBlockReason(pendingControllerInput(sessionID)),
+      () =>
+        sdk.client.session.pendingEditCancel({
+          sessionID,
+          itemID,
+          editorID: pendingEditorID,
+        }),
+    )
+    if (next.kind === "applied") {
+      batch(() => {
+        setPendingUI("localEdit", sessionID, next.state.editing === itemID ? itemID : undefined)
+        setPendingUI("editLoaded", sessionID, undefined)
+      })
+    }
+    return next
+  }
+
   const revert = (input: { sessionID: string; messageID: string }) => {
-    if (reverting()) return
+    if (reverting() || historyMutationBlocked()) return
     return revertMutation.mutateAsync(input)
   }
 
   const restore = (id: string) => {
-    if (!params.id || reverting()) return
+    if (!params.id || reverting() || historyMutationBlocked()) return
     return restoreMutation.mutateAsync(id)
   }
 
@@ -1799,21 +2171,56 @@ export default function Page() {
 
   const actions = { revert }
 
-  createEffect(() => {
+  const resumePending = () => {
     const sessionID = params.id
     if (!sessionID) return
+    return withPendingMutation(
+      sessionID,
+      getResumeBlockReason(pendingControllerInput(sessionID)),
+      () => sdk.client.session.pendingResume({ sessionID }),
+    )
+  }
 
-    const item = queuedFollowups()[0]
-    if (!item) return
-    if (followupBusy(sessionID)) return
-    if (followup.failed[sessionID] === item.id) return
-    if (followup.paused[sessionID]) return
-    if (isChildSession()) return
-    if (composer.blocked()) return
-    if (busy(sessionID)) return
+  const moveAllSteersToQueue = () => {
+    const sessionID = params.id
+    if (!sessionID) return
+    return withPendingMutation(
+      sessionID,
+      getResumeBlockReason(pendingControllerInput(sessionID)),
+      () => sdk.client.session.pendingMoveAllSteersToQueue({ sessionID }),
+    )
+  }
 
-    void sendFollowup(sessionID, item.id)
+  const pendingBlockedBySteers = createMemo(() => currentPending().blockedSteers)
+
+  const pendingLoading = createMemo(() => {
+    const sessionID = params.id
+    if (!sessionID) return false
+    return !!pendingUI.mutating[sessionID] || !!pendingUI.loading[sessionID] || !pendingStateKnown(sessionID)
   })
+
+  const pendingRows = (lane: "steer" | "queue", items: SessionPendingItem[]) => {
+    const editingID = currentPending().editing
+    const locked = pendingLoading() || !!editingID
+    const canPromote = lane === "steer" || pendingCanSteer()
+
+    return items.map((item, index) => ({
+      id: item.id,
+      text: item.draft.preview,
+      editing: editingID === item.id,
+      disableUp: locked || index === 0,
+      disableDown: locked || index === items.length - 1,
+      disableMoveLane: locked || !canPromote,
+      disableEdit: !!editingID || composerHasDraft() || pendingLoading(),
+      editHint:
+        !pendingLoading() && !editingID && composerHasDraft()
+          ? language.t("session.followupDock.editDisabledDraft")
+          : undefined,
+      disableDelete:
+        pendingLoading() ||
+        (editingID === item.id && !!currentPending().editingOwner && currentPending().editingOwner !== pendingEditorID),
+    }))
+  }
 
   createResizeObserver(
     () => promptDock,
@@ -1992,20 +2399,51 @@ export default function Page() {
             followup={
               params.id && !isChildSession()
                 ? {
-                    queue: queueEnabled,
-                    items: followupDock(),
-                    sending: sendingFollowup(),
+                    queue: shouldQueueFollowup,
+                    steer: shouldSteerFollowup,
+                    pending: {
+                      ready: pendingReady(),
+                      paused: currentPending().paused,
+                      editing: !!currentPending().editing,
+                      blockedBySteers: pendingBlockedBySteers(),
+                      loading: pendingLoading(),
+                      steer: pendingRows("steer", currentPending().steer),
+                      queue: pendingRows("queue", currentPending().queue),
+                      onResume: () => {
+                        void resumePending()
+                      },
+                      onMoveAllSteersToQueue: () => {
+                        void moveAllSteersToQueue()
+                      },
+                      onMoveUp: (id) => {
+                        void movePendingUp(id)
+                      },
+                      onMoveDown: (id) => {
+                        void movePendingDown(id)
+                      },
+                      onMoveLane: (id, lane) => {
+                        void movePending(id, lane)
+                      },
+                      onEdit: (id) => {
+                        void editFollowup(id)
+                      },
+                      onDelete: (id) => {
+                        void deletePending(id)
+                      },
+                    },
+                    editingID: effectiveEditingID(),
                     edit: editingFollowup(),
+                    submitBlockedReason: submitBlockedReason(),
                     onQueue: queueFollowup,
+                    onSteer: steerFollowup,
                     onAbort: () => {
-                      const id = params.id
-                      if (!id) return
-                      setFollowup("paused", id, true)
+                      if (!params.id) return
+                      const rollback = optimisticStopPending(params.id)
+                      void refreshPending(params.id, { force: true })
+                      return rollback
                     },
-                    onSend: (id) => {
-                      void sendFollowup(params.id!, id, { manual: true })
-                    },
-                    onEdit: editFollowup,
+                    onEditCancel: cancelFollowupEdit,
+                    onEditSubmit: commitFollowupEdit,
                     onEditLoaded: clearFollowupEdit,
                   }
                 : undefined

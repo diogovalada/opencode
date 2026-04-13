@@ -23,6 +23,7 @@ export type SessionCommandContext = {
   setActiveMessage: (message: UserMessage | undefined) => void
   focusInput: () => void
   review?: () => boolean
+  historyMutationBlocked?: () => boolean
 }
 
 const withCategory = (category: string) => {
@@ -69,12 +70,23 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
 
   const idle = { type: "idle" as const }
   const status = () => sync.data.session_status[params.id ?? ""] ?? idle
+  const busy = (sessionID: string) => {
+    if ((sync.data.session_status[sessionID] ?? idle).type !== "idle") return true
+    return (sync.data.message[sessionID] ?? []).some(
+      (item) => item.role === "assistant" && typeof item.time.completed !== "number",
+    )
+  }
   const messages = () => {
     const id = params.id
     if (!id) return []
     return sync.data.message[id] ?? []
   }
   const userMessages = () => messages().filter((m) => m.role === "user") as UserMessage[]
+  const clearPromptContext = () => {
+    for (const item of prompt.context.items()) {
+      prompt.context.remove(item.key)
+    }
+  }
   const visibleUserMessages = () => {
     const revert = info()?.revert?.messageID
     if (!revert) return userMessages()
@@ -281,9 +293,10 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const undo = async () => {
     const sessionID = params.id
     if (!sessionID) return
+    if (actions.historyMutationBlocked?.()) return
 
-    if (status().type !== "idle") {
-      await sdk.client.session.abort({ sessionID }).catch(() => {})
+    if (busy(sessionID)) {
+      await sdk.client.session.stop({ sessionID })
     }
 
     const revert = info()?.revert?.messageID
@@ -294,6 +307,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     const parts = sync.data.part[message.id]
     if (parts) {
       const restored = extractPromptFromParts(parts, { directory: sdk.directory })
+      clearPromptContext()
       prompt.set(restored)
     }
 
@@ -304,6 +318,11 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const redo = async () => {
     const sessionID = params.id
     if (!sessionID) return
+    if (actions.historyMutationBlocked?.()) return
+
+    if (busy(sessionID)) {
+      await sdk.client.session.stop({ sessionID })
+    }
 
     const revertMessageID = info()?.revert?.messageID
     if (!revertMessageID) return
@@ -311,6 +330,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     const next = userMessages().find((x) => x.id > revertMessageID)
     if (!next) {
       await sdk.client.session.unrevert({ sessionID })
+      clearPromptContext()
       prompt.reset()
       const last = findLast(userMessages(), (x) => x.id >= revertMessageID)
       setActiveMessage(last)
@@ -318,6 +338,12 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     }
 
     await sdk.client.session.revert({ sessionID, messageID: next.id })
+    const parts = sync.data.part[next.id]
+    if (parts) {
+      const restored = extractPromptFromParts(parts, { directory: sdk.directory })
+      clearPromptContext()
+      prompt.set(restored)
+    }
     const prev = findLast(userMessages(), (x) => x.id < next.id)
     setActiveMessage(prev)
   }
@@ -385,7 +411,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       title: language.t("command.session.undo"),
       description: language.t("command.session.undo.description"),
       slash: "undo",
-      disabled: !params.id || visibleUserMessages().length === 0,
+      disabled: !params.id || visibleUserMessages().length === 0 || !!actions.historyMutationBlocked?.(),
       onSelect: undo,
     }),
     sessionCommand({
@@ -393,7 +419,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       title: language.t("command.session.redo"),
       description: language.t("command.session.redo.description"),
       slash: "redo",
-      disabled: !params.id || !info()?.revert?.messageID,
+      disabled: !params.id || !info()?.revert?.messageID || !!actions.historyMutationBlocked?.(),
       onSelect: redo,
     }),
     sessionCommand({
