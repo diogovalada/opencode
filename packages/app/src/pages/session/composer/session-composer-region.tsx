@@ -14,7 +14,7 @@ import { SessionFollowupDock } from "@/pages/session/composer/session-followup-d
 import { SessionRevertDock } from "@/pages/session/composer/session-revert-dock"
 import type { SessionComposerState } from "@/pages/session/composer/session-composer-state"
 import { SessionTodoDock } from "@/pages/session/composer/session-todo-dock"
-import type { FollowupDraft } from "@/components/prompt-input/submit"
+import type { FollowupActionResult, FollowupDraft } from "@/components/prompt-input/submit"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 
 export function SessionComposerRegion(props: {
@@ -76,11 +76,11 @@ export function SessionComposerRegion(props: {
       baseDraft?: FollowupDraft["pendingBaseDraft"]
     }
     submitBlockedReason?: string
-    onQueue: (draft: FollowupDraft) => void
-    onSteer: (draft: FollowupDraft) => void
+    onQueue: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
+    onSteer: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
     onAbort: () => void | (() => void)
-    onEditCancel: () => Promise<boolean> | boolean
-    onEditSubmit: (draft: FollowupDraft) => Promise<boolean> | boolean
+    onEditCancel: () => Promise<FollowupActionResult> | FollowupActionResult
+    onEditSubmit: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
     onEditLoaded: () => void
   }
   revert?: {

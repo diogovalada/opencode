@@ -48,7 +48,7 @@ import { usePrompt, type Prompt, type ContextItem, type FileContextItem } from "
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { useTerminal } from "@/context/terminal"
-import { type FollowupDraft } from "@/components/prompt-input/submit"
+import { type FollowupActionBlockReason, type FollowupActionResult, type FollowupDraft } from "@/components/prompt-input/submit"
 import { buildCommandRequestParts, buildRequestParts } from "@/components/prompt-input/build-request-parts"
 import { createSessionComposerState, SessionComposerRegion } from "@/pages/session/composer"
 import {
@@ -77,6 +77,7 @@ import { uuid } from "@/utils/uuid"
 const emptyUserMessages: UserMessage[] = []
 const emptyPending: SessionPending = { canSteer: false, paused: false, blockedSteers: false, steer: [], queue: [] }
 const pendingEditorStorageKey = "opencode.pending-editor-id"
+type PendingMutationResult = FollowupActionResult<SessionPending>
 
 function getPendingEditorID() {
   try {
@@ -589,14 +590,22 @@ export default function Page() {
     editLoaded: {},
     syncVersion: {},
   })
-  const pendingRequestVersion = new Map<string, number>()
+  const pendingRefreshVersion = new Map<string, number>()
+  const pendingMutationVersion = new Map<string, number>()
   const pendingStopProjectionVersion = new Map<string, number>()
-  const nextPendingRequestVersion = (sessionID: string) => {
-    const next = (pendingRequestVersion.get(sessionID) ?? 0) + 1
-    pendingRequestVersion.set(sessionID, next)
+  const nextPendingRefreshVersion = (sessionID: string) => {
+    const next = (pendingRefreshVersion.get(sessionID) ?? 0) + 1
+    pendingRefreshVersion.set(sessionID, next)
     return next
   }
-  const isCurrentPendingRequest = (sessionID: string, version: number) => pendingRequestVersion.get(sessionID) === version
+  const isCurrentPendingRefresh = (sessionID: string, version: number) => pendingRefreshVersion.get(sessionID) === version
+  const nextPendingMutationVersion = (sessionID: string) => {
+    const next = (pendingMutationVersion.get(sessionID) ?? 0) + 1
+    pendingMutationVersion.set(sessionID, next)
+    return next
+  }
+  const currentPendingMutationVersion = (sessionID: string) => pendingMutationVersion.get(sessionID) ?? 0
+  const isCurrentPendingMutation = (sessionID: string, version: number) => pendingMutationVersion.get(sessionID) === version
   const nextPendingStopProjectionVersion = (sessionID: string) => {
     const next = (pendingStopProjectionVersion.get(sessionID) ?? 0) + 1
     pendingStopProjectionVersion.set(sessionID, next)
@@ -611,6 +620,8 @@ export default function Page() {
     pendingStopProjectionVersion.delete(sessionID)
     return true
   }
+  const pendingStateKnown = (sessionID: string) =>
+    pendingFollowups.state[sessionID] !== undefined || sync.data.session_pending[sessionID] !== undefined
 
   createComputed((prev) => {
     const key = sessionKey()
@@ -1901,13 +1912,18 @@ export default function Page() {
   const refreshPending = async (sessionID: string, opts?: { force?: boolean }) => {
     if (pendingFollowups.mutating[sessionID]) return
     if (pendingFollowups.loading[sessionID] && !opts?.force) return
-    const requestVersion = nextPendingRequestVersion(sessionID)
+    const refreshVersion = nextPendingRefreshVersion(sessionID)
     const syncVersion = pendingFollowups.syncVersion[sessionID] ?? 0
     const stopProjectionVersion = currentPendingStopProjectionVersion(sessionID)
+    const mutationVersion = currentPendingMutationVersion(sessionID)
     setPendingFollowups("loading", sessionID, true)
     try {
       const result = await sdk.client.session.pending({ sessionID })
-      if (isCurrentPendingRequest(sessionID, requestVersion) && (pendingFollowups.syncVersion[sessionID] ?? 0) === syncVersion) {
+      if (
+        isCurrentPendingRefresh(sessionID, refreshVersion) &&
+        (pendingFollowups.syncVersion[sessionID] ?? 0) === syncVersion &&
+        currentPendingMutationVersion(sessionID) === mutationVersion
+      ) {
         const next = result.data ?? emptyPending
         if (!shouldAcceptPendingState(sessionID, next, stopProjectionVersion)) return
         setPendingFollowups("state", sessionID, next)
@@ -1915,7 +1931,7 @@ export default function Page() {
     } catch (err) {
       fail(err)
     } finally {
-      if (isCurrentPendingRequest(sessionID, requestVersion)) {
+      if (isCurrentPendingRefresh(sessionID, refreshVersion)) {
         setPendingFollowups("loading", sessionID, undefined)
       }
     }
@@ -1951,30 +1967,53 @@ export default function Page() {
     sessionID: string,
     task: () => Promise<{ data?: SessionPending }>,
     opts?: { throwOnError?: boolean; suppressError?: (error: unknown) => boolean },
-  ) => {
-    if (pendingFollowups.mutating[sessionID]) {
-      return knownPendingState(sessionID)
+  ): Promise<PendingMutationResult> => {
+    const blocked = (reason: FollowupActionBlockReason): PendingMutationResult => ({
+      kind: "blocked",
+      reason,
+      state: knownPendingState(sessionID),
+    })
+
+    if (!pendingStateKnown(sessionID)) {
+      return blocked("pending_unknown")
     }
-    const requestVersion = nextPendingRequestVersion(sessionID)
+    if (pendingFollowups.mutating[sessionID]) {
+      return blocked("mutation_in_flight")
+    }
+    const mutationVersion = nextPendingMutationVersion(sessionID)
     const syncVersion = pendingFollowups.syncVersion[sessionID] ?? 0
     const stopProjectionVersion = currentPendingStopProjectionVersion(sessionID)
     setPendingFollowups("mutating", sessionID, true)
     try {
       const result = await task()
-      if (isCurrentPendingRequest(sessionID, requestVersion) && (pendingFollowups.syncVersion[sessionID] ?? 0) === syncVersion) {
-        const next = result.data ?? emptyPending
+      let next = result.data ?? emptyPending
+      if (isCurrentPendingMutation(sessionID, mutationVersion) && (pendingFollowups.syncVersion[sessionID] ?? 0) === syncVersion) {
         if (!shouldAcceptPendingState(sessionID, next, stopProjectionVersion)) {
-          return knownPendingState(sessionID)
+          return {
+            kind: "applied",
+            state: knownPendingState(sessionID),
+          }
         }
         setPendingFollowups("state", sessionID, next)
+      } else {
+        next = knownPendingState(sessionID)
       }
-      return result.data ?? emptyPending
+      return {
+        kind: "applied",
+        state: next,
+      }
     } catch (err) {
       if (!opts?.suppressError?.(err)) fail(err)
       if (opts?.throwOnError) throw err
-      return knownPendingState(sessionID)
+      return {
+        kind: "failed",
+        error: err,
+        state: knownPendingState(sessionID),
+      }
     } finally {
-      setPendingFollowups("mutating", sessionID, undefined)
+      if (isCurrentPendingMutation(sessionID, mutationVersion)) {
+        setPendingFollowups("mutating", sessionID, undefined)
+      }
     }
   }
 
@@ -2047,12 +2086,15 @@ export default function Page() {
     return
   })
 
-  const historyMutationBlocked = createMemo(() => !!effectiveEditingID())
+  const historyMutationBlocked = createMemo(() => {
+    const id = params.id
+    return !!effectiveEditingID() || (!!id && !pendingReady())
+  })
 
   const submitBlockedReason = createMemo(() => {
     const id = params.id
     if (!id) return
-    if (!pendingReady() && !effectiveEditingID() && busy(id)) {
+    if (!pendingReady() && !effectiveEditingID()) {
       return language.t("session.followupDock.pendingBlocked")
     }
     if (!!currentPending().editing && !effectiveEditingID() && busy(id)) {
@@ -2156,11 +2198,11 @@ export default function Page() {
     withPendingMutation(
       draft.sessionID,
       () =>
-      sdk.client.session.pendingAdd({
-        sessionID: draft.sessionID,
-        lane: "queue",
-        draft: toPendingDraft(draft),
-      }),
+        sdk.client.session.pendingAdd({
+          sessionID: draft.sessionID,
+          lane: "queue",
+          draft: toPendingDraft(draft),
+        }),
       { throwOnError: true },
     )
 
@@ -2179,7 +2221,11 @@ export default function Page() {
     } catch (err) {
       if (!isSteerUnavailableError(err)) throw err
       await refreshPending(draft.sessionID, { force: true }).catch(() => {})
-      throw err
+      return {
+        kind: "blocked",
+        reason: "cannot_steer_now",
+        state: knownPendingState(draft.sessionID),
+      } satisfies PendingMutationResult
     }
   }
 
@@ -2209,7 +2255,11 @@ export default function Page() {
     ).catch((err) => {
       if (lane === "steer" && isSteerUnavailableError(err)) {
         void refreshPending(sessionID, { force: true })
-        return knownPendingState(sessionID)
+        return {
+          kind: "blocked",
+          reason: "cannot_steer_now",
+          state: knownPendingState(sessionID),
+        } satisfies PendingMutationResult
       }
       throw err
     })
@@ -2225,7 +2275,7 @@ export default function Page() {
         editorID: currentPending().editing === itemID ? pendingEditorID : undefined,
       }),
     )
-    if (effectiveEditingID() === itemID && next.editing !== itemID) {
+    if (next.kind === "applied" && effectiveEditingID() === itemID && next.state.editing !== itemID) {
       batch(() => {
         setPendingFollowups("localEdit", sessionID, undefined)
         setPendingFollowups("editLoaded", sessionID, undefined)
@@ -2248,7 +2298,9 @@ export default function Page() {
         editorID: pendingEditorID,
       }),
     )
-    setPendingFollowups("localEdit", sessionID, next.editing === itemID ? itemID : undefined)
+    if (next.kind === "applied") {
+      setPendingFollowups("localEdit", sessionID, next.state.editing === itemID ? itemID : undefined)
+    }
     return next
   }
 
@@ -2263,7 +2315,12 @@ export default function Page() {
   const commitFollowupEdit = async (draft: FollowupDraft) => {
     const sessionID = params.id
     const itemID = effectiveEditingID()
-    if (!sessionID || !itemID) return false
+    if (!sessionID || !itemID) {
+      return {
+        kind: "blocked",
+        reason: "blocked_by_pending",
+      } satisfies PendingMutationResult
+    }
     const next = await withPendingMutation(sessionID, () =>
       sdk.client.session.pendingEditCommit({
         sessionID,
@@ -2272,17 +2329,24 @@ export default function Page() {
         draft: toPendingDraft(draft),
       }),
     )
-    batch(() => {
-      setPendingFollowups("localEdit", sessionID, next.editing === itemID ? itemID : undefined)
-      setPendingFollowups("editLoaded", sessionID, undefined)
-    })
-    return next.editing === undefined
+    if (next.kind === "applied") {
+      batch(() => {
+        setPendingFollowups("localEdit", sessionID, next.state.editing === itemID ? itemID : undefined)
+        setPendingFollowups("editLoaded", sessionID, undefined)
+      })
+    }
+    return next
   }
 
   const cancelFollowupEdit = async () => {
     const sessionID = params.id
     const itemID = effectiveEditingID()
-    if (!sessionID || !itemID) return false
+    if (!sessionID || !itemID) {
+      return {
+        kind: "blocked",
+        reason: "blocked_by_pending",
+      } satisfies PendingMutationResult
+    }
     const next = await withPendingMutation(sessionID, () =>
       sdk.client.session.pendingEditCancel({
         sessionID,
@@ -2290,11 +2354,13 @@ export default function Page() {
         editorID: pendingEditorID,
       }),
     )
-    batch(() => {
-      setPendingFollowups("localEdit", sessionID, next.editing === itemID ? itemID : undefined)
-      setPendingFollowups("editLoaded", sessionID, undefined)
-    })
-    return next.editing === undefined
+    if (next.kind === "applied") {
+      batch(() => {
+        setPendingFollowups("localEdit", sessionID, next.state.editing === itemID ? itemID : undefined)
+        setPendingFollowups("editLoaded", sessionID, undefined)
+      })
+    }
+    return next
   }
 
   const haltForHistoryMutation = (sessionID: string) =>

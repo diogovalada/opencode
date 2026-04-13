@@ -48,7 +48,7 @@ import {
   type PromptHistoryStoredEntry,
   promptLength,
 } from "./prompt-input/history"
-import { createPromptSubmit, type FollowupDraft } from "./prompt-input/submit"
+import { createPromptSubmit, type FollowupActionResult, type FollowupDraft } from "./prompt-input/submit"
 import { PromptPopover, type AtOption, type SlashCommand } from "./prompt-input/slash-popover"
 import { PromptContextItems } from "./prompt-input/context-items"
 import { PromptImageAttachments } from "./prompt-input/image-attachments"
@@ -72,13 +72,13 @@ interface PromptInputProps {
     baseDraft?: FollowupDraft["pendingBaseDraft"]
   }
   onEditLoaded?: () => void
-  onEditCancel?: () => Promise<boolean> | boolean
-  onEditSubmit?: (draft: FollowupDraft) => Promise<boolean> | boolean
+  onEditCancel?: () => Promise<FollowupActionResult> | FollowupActionResult
+  onEditSubmit?: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
   submitBlockedReason?: string
   shouldQueue?: (event: Event) => boolean
   shouldSteer?: () => boolean
-  onQueue?: (draft: FollowupDraft) => Promise<unknown> | unknown
-  onSteer?: (draft: FollowupDraft) => Promise<unknown> | unknown
+  onQueue?: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
+  onSteer?: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
   onAbort?: () => void | (() => void)
   onSubmit?: () => void
 }
@@ -1584,8 +1584,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       if (followupPending()) return
                       setFollowupPending(true)
                       try {
-                        const ok = await props.onEditCancel?.()
-                        if (ok !== false) {
+                        const result = await props.onEditCancel?.()
+                        if (!result || result.kind === "applied") {
                           comments.clear()
                           prompt.reset()
                           clearPromptContext()

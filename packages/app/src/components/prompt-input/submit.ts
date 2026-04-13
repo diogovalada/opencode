@@ -1,4 +1,4 @@
-import type { SessionPendingDraft } from "@opencode-ai/sdk/v2"
+import type { SessionPending, SessionPendingDraft } from "@opencode-ai/sdk/v2"
 import type { Message, Session } from "@opencode-ai/sdk/v2/client"
 import { showToast } from "@opencode-ai/ui/toast"
 import { base64Encode } from "@opencode-ai/util/encode"
@@ -39,6 +39,20 @@ export type FollowupDraft = {
   variant?: string
   pendingBaseDraft?: SessionPendingDraft
 }
+
+export type FollowupActionBlockReason =
+  | "pending_unknown"
+  | "mutation_in_flight"
+  | "history_mutation_in_flight"
+  | "editing_other"
+  | "editing_requires_empty_composer"
+  | "blocked_by_pending"
+  | "cannot_steer_now"
+
+export type FollowupActionResult<TState = SessionPending> =
+  | { kind: "applied"; state: TState }
+  | { kind: "blocked"; reason: FollowupActionBlockReason; state?: TState }
+  | { kind: "failed"; error: unknown; state?: TState }
 
 type FollowupSendInput = {
   client: ReturnType<typeof useSDK>["client"]
@@ -193,9 +207,9 @@ type PromptSubmitInput = {
   shouldSteer?: Accessor<boolean>
   followupPending?: Accessor<boolean>
   setFollowupPending?: (pending: boolean) => void
-  onQueue?: (draft: FollowupDraft) => Promise<unknown> | unknown
-  onSteer?: (draft: FollowupDraft) => Promise<unknown> | unknown
-  onEditSubmit?: (draft: FollowupDraft) => Promise<boolean> | boolean
+  onQueue?: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
+  onSteer?: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
+  onEditSubmit?: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
   onAbort?: () => void | (() => void)
   onSubmit?: () => void
 }
@@ -459,9 +473,11 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     if (editingID) {
       input.setFollowupPending?.(true)
       try {
-        const ok = await input.onEditSubmit?.(draft)
-        if (ok !== false) {
+        const result = await input.onEditSubmit?.(draft)
+        if (!result || result.kind === "applied") {
           clearDraftState()
+        } else if (result.kind === "failed") {
+          restoreInput()
         }
       } finally {
         input.setFollowupPending?.(false)
@@ -472,8 +488,12 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     if (!isNewSession && mode === "normal" && input.shouldQueue?.(event)) {
       input.setFollowupPending?.(true)
       try {
-        await input.onQueue?.(draft)
-        clearDraftState()
+        const result = await input.onQueue?.(draft)
+        if (!result || result.kind === "applied") {
+          clearDraftState()
+        } else if (result.kind === "failed") {
+          restoreInput()
+        }
       } catch {
         restoreInput()
       } finally {
@@ -485,8 +505,12 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     if (!isNewSession && mode === "normal" && input.shouldSteer?.()) {
       input.setFollowupPending?.(true)
       try {
-        await input.onSteer?.(draft)
-        clearDraftState()
+        const result = await input.onSteer?.(draft)
+        if (!result || result.kind === "applied") {
+          clearDraftState()
+        } else if (result.kind === "failed") {
+          restoreInput()
+        }
       } catch {
         restoreInput()
       } finally {
