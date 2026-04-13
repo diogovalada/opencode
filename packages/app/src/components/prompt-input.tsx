@@ -591,6 +591,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   })
 
   const [composing, setComposing] = createSignal(false)
+  const [followupPending, setFollowupPending] = createSignal(false)
   const isImeComposing = (event: KeyboardEvent) => event.isComposing || composing() || event.keyCode === 229
 
   const handleBlur = () => {
@@ -1194,6 +1195,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     submitBlocked: sendBlocked,
     shouldQueue: props.shouldQueue,
     shouldSteer: props.shouldSteer,
+    followupPending,
+    setFollowupPending,
     onQueue: props.onQueue,
     onSteer: props.onSteer,
     onEditSubmit: props.onEditSubmit,
@@ -1347,6 +1350,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault()
       if (event.repeat) return
+      if (followupPending()) return
       if (sendBlocked() && !stopping()) return
       if (
         working() &&
@@ -1520,7 +1524,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 <IconButton
                   data-action="prompt-submit"
                   type="submit"
-                  disabled={store.mode !== "normal" || (blank() && !working()) || (!stopping() && sendBlocked())}
+                  disabled={
+                    store.mode !== "normal" ||
+                    followupPending() ||
+                    (blank() && !working()) ||
+                    (!stopping() && sendBlocked())
+                  }
                   tabIndex={store.mode === "normal" ? undefined : -1}
                   icon={stopping() ? "stop" : "arrow-up"}
                   variant="primary"
@@ -1572,6 +1581,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     class="size-8 p-0"
                     style={buttons()}
                     onClick={async () => {
+                      if (followupPending()) return
+                      setFollowupPending(true)
+                      try {
                         const ok = await props.onEditCancel?.()
                         if (ok !== false) {
                           comments.clear()
@@ -1580,9 +1592,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                           setStore("mode", "normal")
                           setStore("popover", null)
                           queueScroll()
+                        }
+                      } finally {
+                        setFollowupPending(false)
                       }
                     }}
-                    disabled={store.mode !== "normal"}
+                    disabled={store.mode !== "normal" || followupPending()}
                     tabIndex={store.mode === "normal" ? undefined : -1}
                     aria-label={language.t("prompt.action.cancelEdit")}
                   >

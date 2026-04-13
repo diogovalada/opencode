@@ -23,6 +23,7 @@ export type SessionCommandContext = {
   setActiveMessage: (message: UserMessage | undefined) => void
   focusInput: () => void
   review?: () => boolean
+  historyMutationBlocked?: () => boolean
 }
 
 const withCategory = (category: string) => {
@@ -292,6 +293,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const undo = async () => {
     const sessionID = params.id
     if (!sessionID) return
+    if (actions.historyMutationBlocked?.()) return
 
     if (busy(sessionID)) {
       await sdk.client.session.stop({ sessionID })
@@ -316,6 +318,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const redo = async () => {
     const sessionID = params.id
     if (!sessionID) return
+    if (actions.historyMutationBlocked?.()) return
 
     if (busy(sessionID)) {
       await sdk.client.session.stop({ sessionID })
@@ -408,7 +411,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       title: language.t("command.session.undo"),
       description: language.t("command.session.undo.description"),
       slash: "undo",
-      disabled: !params.id || visibleUserMessages().length === 0,
+      disabled: !params.id || visibleUserMessages().length === 0 || !!actions.historyMutationBlocked?.(),
       onSelect: undo,
     }),
     sessionCommand({
@@ -416,7 +419,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       title: language.t("command.session.redo"),
       description: language.t("command.session.redo.description"),
       slash: "redo",
-      disabled: !params.id || !info()?.revert?.messageID,
+      disabled: !params.id || !info()?.revert?.messageID || !!actions.historyMutationBlocked?.(),
       onSelect: redo,
     }),
     sessionCommand({

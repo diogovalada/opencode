@@ -191,6 +191,8 @@ type PromptSubmitInput = {
   submitBlocked?: Accessor<boolean>
   shouldQueue?: (event: Event) => boolean
   shouldSteer?: Accessor<boolean>
+  followupPending?: Accessor<boolean>
+  setFollowupPending?: (pending: boolean) => void
   onQueue?: (draft: FollowupDraft) => Promise<unknown> | unknown
   onSteer?: (draft: FollowupDraft) => Promise<unknown> | unknown
   onEditSubmit?: (draft: FollowupDraft) => Promise<boolean> | boolean
@@ -310,6 +312,8 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       if (input.working()) abort()
       return
     }
+
+    if (input.followupPending?.()) return
 
     const currentModel = local.model.current()
     const currentAgent = local.agent.current()
@@ -453,29 +457,40 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
 
     if (editingID) {
-      const ok = await input.onEditSubmit?.(draft)
-      if (ok !== false) {
-        clearDraftState()
+      input.setFollowupPending?.(true)
+      try {
+        const ok = await input.onEditSubmit?.(draft)
+        if (ok !== false) {
+          clearDraftState()
+        }
+      } finally {
+        input.setFollowupPending?.(false)
       }
       return
     }
 
     if (!isNewSession && mode === "normal" && input.shouldQueue?.(event)) {
+      input.setFollowupPending?.(true)
       try {
         await input.onQueue?.(draft)
         clearDraftState()
       } catch {
         restoreInput()
+      } finally {
+        input.setFollowupPending?.(false)
       }
       return
     }
 
     if (!isNewSession && mode === "normal" && input.shouldSteer?.()) {
+      input.setFollowupPending?.(true)
       try {
         await input.onSteer?.(draft)
         clearDraftState()
       } catch {
         restoreInput()
+      } finally {
+        input.setFollowupPending?.(false)
       }
       return
     }

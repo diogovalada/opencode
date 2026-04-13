@@ -1177,13 +1177,6 @@ export default function Page() {
     inputRef?.focus()
   }
 
-  useSessionCommands({
-    navigateMessageByOffset,
-    setActiveMessage,
-    focusInput,
-    review: reviewTab,
-  })
-
   const openReviewFile = createOpenReviewFile({
     showAllFiles,
     tabForPath: file.tab,
@@ -1956,6 +1949,9 @@ export default function Page() {
     task: () => Promise<{ data?: SessionPending }>,
     opts?: { throwOnError?: boolean; suppressError?: (error: unknown) => boolean },
   ) => {
+    if (pendingFollowups.loading[sessionID]) {
+      return knownPendingState(sessionID)
+    }
     const requestVersion = nextPendingRequestVersion(sessionID)
     const syncVersion = pendingFollowups.syncVersion[sessionID] ?? 0
     const stopProjectionVersion = currentPendingStopProjectionVersion(sessionID)
@@ -2050,10 +2046,12 @@ export default function Page() {
     return
   })
 
+  const historyMutationBlocked = createMemo(() => !!effectiveEditingID())
+
   const submitBlockedReason = createMemo(() => {
     const id = params.id
     if (!id) return
-    if (!pendingReady() && !effectiveEditingID()) {
+    if (!pendingReady() && !effectiveEditingID() && busy(id)) {
       return language.t("session.followupDock.pendingBlocked")
     }
     if (!!currentPending().editing && !effectiveEditingID() && busy(id)) {
@@ -2070,6 +2068,14 @@ export default function Page() {
       return language.t("session.followupDock.pendingBlocked")
     }
     return
+  })
+
+  useSessionCommands({
+    navigateMessageByOffset,
+    setActiveMessage,
+    focusInput,
+    review: reviewTab,
+    historyMutationBlocked,
   })
 
   const editingFollowup = createMemo(() => {
@@ -2295,6 +2301,7 @@ export default function Page() {
 
   const revertMutation = useMutation(() => ({
     mutationFn: async (input: { sessionID: string; messageID: string }) => {
+      if (historyMutationBlocked()) return
       const prev = prompt.current().slice()
       const prevContext = prompt.context.items().slice()
       const last = info()?.revert
@@ -2324,6 +2331,7 @@ export default function Page() {
     mutationFn: async (id: string) => {
       const sessionID = params.id
       if (!sessionID) return
+      if (historyMutationBlocked()) return
 
       const next = userMessages().find((item) => item.id > id)
       const prev = prompt.current().slice()
@@ -2369,12 +2377,12 @@ export default function Page() {
   const restoring = createMemo(() => (restoreMutation.isPending ? restoreMutation.variables : undefined))
 
   const revert = (input: { sessionID: string; messageID: string }) => {
-    if (reverting()) return
+    if (reverting() || historyMutationBlocked()) return
     return revertMutation.mutateAsync(input)
   }
 
   const restore = (id: string) => {
-    if (!params.id || reverting()) return
+    if (!params.id || reverting() || historyMutationBlocked()) return
     return restoreMutation.mutateAsync(id)
   }
 
@@ -2666,7 +2674,7 @@ export default function Page() {
                 ? {
                     items: rolled(),
                     restoring: restoring(),
-                    disabled: reverting(),
+                    disabled: reverting() || historyMutationBlocked(),
                     onRestore: restore,
                   }
                 : undefined
