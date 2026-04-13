@@ -577,12 +577,14 @@ export default function Page() {
   const [pendingFollowups, setPendingFollowups] = createStore<{
     state: Record<string, SessionPending | undefined>
     loading: Record<string, boolean | undefined>
+    mutating: Record<string, boolean | undefined>
     localEdit: Record<string, string | undefined>
     editLoaded: Record<string, string | undefined>
     syncVersion: Record<string, number | undefined>
   }>({
     state: {},
     loading: {},
+    mutating: {},
     localEdit: {},
     editLoaded: {},
     syncVersion: {},
@@ -1897,6 +1899,7 @@ export default function Page() {
   }
 
   const refreshPending = async (sessionID: string, opts?: { force?: boolean }) => {
+    if (pendingFollowups.mutating[sessionID]) return
     if (pendingFollowups.loading[sessionID] && !opts?.force) return
     const requestVersion = nextPendingRequestVersion(sessionID)
     const syncVersion = pendingFollowups.syncVersion[sessionID] ?? 0
@@ -1949,13 +1952,13 @@ export default function Page() {
     task: () => Promise<{ data?: SessionPending }>,
     opts?: { throwOnError?: boolean; suppressError?: (error: unknown) => boolean },
   ) => {
-    if (pendingFollowups.loading[sessionID]) {
+    if (pendingFollowups.mutating[sessionID]) {
       return knownPendingState(sessionID)
     }
     const requestVersion = nextPendingRequestVersion(sessionID)
     const syncVersion = pendingFollowups.syncVersion[sessionID] ?? 0
     const stopProjectionVersion = currentPendingStopProjectionVersion(sessionID)
-    setPendingFollowups("loading", sessionID, true)
+    setPendingFollowups("mutating", sessionID, true)
     try {
       const result = await task()
       if (isCurrentPendingRequest(sessionID, requestVersion) && (pendingFollowups.syncVersion[sessionID] ?? 0) === syncVersion) {
@@ -1971,9 +1974,7 @@ export default function Page() {
       if (opts?.throwOnError) throw err
       return knownPendingState(sessionID)
     } finally {
-      if (isCurrentPendingRequest(sessionID, requestVersion)) {
-        setPendingFollowups("loading", sessionID, undefined)
-      }
+      setPendingFollowups("mutating", sessionID, undefined)
     }
   }
 
@@ -2416,6 +2417,7 @@ export default function Page() {
     const sessionID = params.id
     if (!sessionID) return false
     return (
+      !!pendingFollowups.mutating[sessionID] ||
       !!pendingFollowups.loading[sessionID] ||
       (pendingFollowups.state[sessionID] === undefined && sync.data.session_pending[sessionID] === undefined)
     )
