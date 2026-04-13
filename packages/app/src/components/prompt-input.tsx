@@ -75,6 +75,7 @@ interface PromptInputProps {
   onEditCancel?: () => Promise<FollowupActionResult> | FollowupActionResult
   onEditSubmit?: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
   submitBlockedReason?: string
+  followupEnabled?: boolean
   shouldQueue?: (event: Event) => boolean
   shouldSteer?: () => boolean
   onQueue?: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
@@ -314,7 +315,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const editing = createMemo(() => !!props.editingID)
   const stopping = createMemo(() => working() && blank())
   const stopEditingRun = createMemo(() => working() && editing())
-  const sendBlocked = createMemo(() => !!props.submitBlockedReason && !props.editingID)
+  const sendBlocked = createMemo(() => !!props.submitBlockedReason && !props.editingID && !props.followupEnabled)
   const tip = () => {
     if (stopping()) {
       return (

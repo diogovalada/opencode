@@ -20,6 +20,7 @@ type PendingRow = {
 
 export function SessionFollowupDock(props: {
   paused: boolean
+  stopProjected?: boolean
   editing: boolean
   blockedBySteers: boolean
   loading: boolean
@@ -51,26 +52,31 @@ export function SessionFollowupDock(props: {
             when={props.editing}
             fallback={
               <Show
-                when={props.blockedBySteers}
+                when={props.stopProjected}
                 fallback={
                   <Show when={props.paused}>
-                    <div class="text-12-regular text-text-weak">{language.t("session.followupDock.paused")}</div>
+                    <Show
+                      when={props.blockedBySteers}
+                      fallback={<div class="text-12-regular text-text-weak">{language.t("session.followupDock.paused")}</div>}
+                    >
+                      <div class="text-12-regular text-text-weak">{language.t("session.followupDock.blocked")}</div>
+                    </Show>
                   </Show>
                 }
               >
-                <div class="text-12-regular text-text-weak">{language.t("session.followupDock.blocked")}</div>
+                <div class="text-12-regular text-text-weak">{language.t("session.followupDock.paused")}</div>
               </Show>
             }
           >
             <div class="text-12-regular text-text-weak">{language.t("session.followupDock.editingBlocked")}</div>
           </Show>
         </div>
-        <Show when={props.blockedBySteers && !props.editing}>
+        <Show when={props.blockedBySteers && !props.editing && !props.stopProjected}>
           <Button size="small" variant="secondary" disabled={props.loading} onClick={props.onMoveAllSteersToQueue}>
             {language.t("session.followupDock.moveAllSteersToQueue")}
           </Button>
         </Show>
-        <Show when={props.paused && !props.blockedBySteers && !props.editing}>
+        <Show when={props.paused && !props.blockedBySteers && !props.editing && !props.stopProjected}>
           <Button size="small" variant="secondary" disabled={props.loading} onClick={props.onResume}>
             {language.t("common.resume")}
           </Button>

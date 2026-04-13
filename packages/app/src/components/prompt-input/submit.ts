@@ -341,8 +341,6 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return
     }
 
-    if (input.submitBlocked?.()) return
-
     input.addToHistory(currentPrompt, mode)
     input.resetHistoryNavigation()
     promptProbe.start()
@@ -519,6 +517,8 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       }
       return
     }
+
+    if (input.submitBlocked?.()) return
 
     promptProbe.submit({ sessionID: session.id, directory: sessionDirectory })
     input.onSubmit?.()

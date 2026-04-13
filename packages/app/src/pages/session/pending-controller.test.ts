@@ -9,6 +9,7 @@ import {
   getHistoryMutationBlockReason,
   getPendingItemActionBlockReason,
   getQueueSubmitBlockReason,
+  getResolveBlockedSteersBlockReason,
   getResumeBlockReason,
   getStartEditBlockReason,
   getSteerSubmitBlockReason,
@@ -198,6 +199,20 @@ describe("pending controller", () => {
     ).toBeUndefined()
   })
 
+  test("paused idle blocked-steer state enables move-all-steers-to-queue", () => {
+    expect(
+      getResolveBlockedSteersBlockReason(
+        base({
+          pending: pending({
+            paused: true,
+            blockedSteers: true,
+            steer: [{ id: "s1" } as SessionPending["steer"][number]],
+          }),
+        }),
+      ),
+    ).toBeUndefined()
+  })
+
   test("T15 queue submit is blocked while another followup mutation is in flight", () => {
     expect(
       getQueueSubmitBlockReason(
@@ -237,6 +252,33 @@ describe("pending controller", () => {
     const state = derivePendingControllerState(base({ pendingKnowledge: "unknown" }))
     expect(state.dockLocked).toBe(true)
     expect(state.mode).toBe("hydratingExisting")
+  })
+
+  test("self-owned server edit without matching local edit is not foreign edit", () => {
+    const state = derivePendingControllerState(
+      base({
+        pending: pending({ editing: "item-1", editingOwner: "editor-self" }),
+        localEditID: undefined,
+      }),
+    )
+    expect(state.editAxis).toBe("none")
+    expect(state.mode).toBe("idleClear")
+  })
+
+  test("stop projection does not surface blocked-steers recovery UI", () => {
+    const state = derivePendingControllerState(
+      base({
+        runtime: "busy",
+        stopProjectionActive: true,
+        pending: pending({
+          paused: false,
+          blockedSteers: false,
+          steer: [{ id: "s1" } as SessionPending["steer"][number]],
+        }),
+      }),
+    )
+    expect(state.pendingShape).toBe("blockedSteers")
+    expect(state.showBlockedSteersRecovery).toBe(false)
   })
 
   test("starting edit requires an empty composer", () => {

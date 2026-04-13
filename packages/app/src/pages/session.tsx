@@ -57,6 +57,7 @@ import {
   getHistoryMutationBlockReason,
   getPendingItemActionBlockReason,
   getQueueSubmitBlockReason,
+  getResolveBlockedSteersBlockReason,
   getResumeBlockReason,
   getStartEditBlockReason,
   getSteerSubmitBlockReason,
@@ -1727,9 +1728,20 @@ export default function Page() {
     if (localEdit && pending.editing === localEdit && pending.editingOwner === pendingEditorID) {
       return localEdit
     }
-    if (composerHasDraft()) return
-    if (pending.editingOwner === pendingEditorID) return pending.editing
     return
+  })
+
+  createEffect(() => {
+    const id = params.id
+    if (!id) return
+    const pending = currentPending()
+    if (!pending.editing || pending.editingOwner !== pendingEditorID) return
+    if (composerHasDraft()) return
+    if (pendingUI.localEdit[id] === pending.editing) return
+    batch(() => {
+      setPendingUI("localEdit", id, pending.editing)
+      setPendingUI("editLoaded", id, undefined)
+    })
   })
 
   const haltForHistoryMutation = (sessionID: string) =>
@@ -2149,27 +2161,28 @@ export default function Page() {
     if (!sessionID) return
     return pendingCoordinator.mutate(
       sessionID,
-      getResumeBlockReason(pendingControllerInput(sessionID)),
+      getResolveBlockedSteersBlockReason(pendingControllerInput(sessionID)),
       () => sdk.client.session.pendingMoveAllSteersToQueue({ sessionID }),
     )
   }
 
-  const pendingBlockedBySteers = createMemo(() => currentPending().blockedSteers)
+  const pendingBlockedBySteers = createMemo(() => pendingController().showBlockedSteersRecovery)
+  const pendingStopProjected = createMemo(() => pendingController().projectionAxis === "stopProjected")
 
   const pendingDockLocked = createMemo(() => pendingController().dockLocked)
 
   const pendingRows = (lane: "steer" | "queue", items: SessionPendingItem[]) => {
     const editingID = currentPending().editing
-    const locked = pendingDockLocked() || !!editingID
+    const locked = pendingDockLocked()
     const canPromote = lane === "steer" || pendingCanSteer()
 
     return items.map((item, index) => ({
       id: item.id,
       text: item.draft.preview,
       editing: editingID === item.id,
-      disableUp: locked || index === 0,
-      disableDown: locked || index === items.length - 1,
-      disableMoveLane: locked || !canPromote,
+      disableUp: locked || editingID === item.id || index === 0,
+      disableDown: locked || editingID === item.id || index === items.length - 1,
+      disableMoveLane: locked || editingID === item.id || !canPromote,
       disableEdit: !!editingID || composerHasDraft() || pendingDockLocked(),
       editHint:
         !pendingDockLocked() && !editingID && composerHasDraft()
@@ -2363,6 +2376,7 @@ export default function Page() {
                     pending: {
                       ready: pendingReady(),
                       paused: currentPending().paused,
+                      stopProjected: pendingStopProjected(),
                       editing: !!currentPending().editing,
                       blockedBySteers: pendingBlockedBySteers(),
                       loading: pendingDockLocked(),
@@ -2393,6 +2407,7 @@ export default function Page() {
                     editingID: effectiveEditingID(),
                     edit: editingFollowup(),
                     submitBlockedReason: submitBlockedReason(),
+                    followupEnabled: pendingController().canQueueSubmit || pendingController().canSteerSubmit,
                     onQueue: queueFollowup,
                     onSteer: steerFollowup,
                     onAbort: () => {

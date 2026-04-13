@@ -82,8 +82,10 @@ export type PendingControllerState = {
   canCancelEdit: boolean
   canRunHistoryMutation: boolean
   canResume: boolean
+  canResolveBlockedSteers: boolean
   canStop: boolean
   dockLocked: boolean
+  showBlockedSteersRecovery: boolean
   submitBlockedReason?: PendingBlockReason
 }
 
@@ -110,6 +112,7 @@ const networkAxis = (input: PendingControllerInput): PendingNetworkAxis => {
 const editAxis = (input: PendingControllerInput, pending?: SessionPending): PendingEditAxis => {
   if (!pending?.editing) return "none"
   if (pending.editing === input.localEditID && pending.editingOwner === input.editorID) return "editingSelf"
+  if (pending.editingOwner === input.editorID) return "none"
   return "editingOther"
 }
 
@@ -236,6 +239,22 @@ export const getResumeBlockReason = (input: PendingControllerInput): PendingBloc
   return undefined
 }
 
+export const getResolveBlockedSteersBlockReason = (input: PendingControllerInput): PendingBlockReason | undefined => {
+  const effectivePending = projectedPending(input)
+  const net = networkAxis(input)
+  const edit = editAxis(input, effectivePending)
+
+  if (net === "historyMutating") return "history_mutation_in_flight"
+  if (net === "mutating") return "mutation_in_flight"
+  if (input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (edit === "editingOther") return "editing_other"
+  if (edit === "editingSelf") return "editing_in_progress"
+  if (input.runtime !== "idle") return "blocked_by_pending"
+  if (!effectivePending?.paused) return "blocked_by_pending"
+  if (!effectivePending.blockedSteers) return "blocked_by_pending"
+  return undefined
+}
+
 export const getPendingItemActionBlockReason = (
   input: PendingControllerInput,
   action: PendingItemAction,
@@ -272,8 +291,10 @@ export const derivePendingControllerState = (input: PendingControllerInput): Pen
     canCancelEdit: false,
     canRunHistoryMutation: false,
     canResume: false,
+    canResolveBlockedSteers: false,
     canStop: input.runtime === "busy",
     dockLocked: false,
+    showBlockedSteersRecovery: false,
     submitBlockedReason: undefined,
   }
 
@@ -286,6 +307,8 @@ export const derivePendingControllerState = (input: PendingControllerInput): Pen
   state.canCancelEdit = !getEditCancelBlockReason(input)
   state.canRunHistoryMutation = !getHistoryMutationBlockReason(input)
   state.canResume = !getResumeBlockReason(input)
+  state.canResolveBlockedSteers = !getResolveBlockedSteersBlockReason(input)
+  state.showBlockedSteersRecovery = !input.stopProjectionActive && !!input.pending?.blockedSteers
   state.dockLocked =
     (input.existingSession && input.pendingKnowledge === "unknown") ||
     state.networkAxis === "mutating" ||

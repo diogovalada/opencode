@@ -468,7 +468,7 @@ describe("followup result handling", () => {
       setMode: (mode) => setModeCalls.push(mode),
       setPopover: (popover) => setPopoverCalls.push(popover),
       submitBlocked: () => true,
-      shouldQueue: () => true,
+      shouldQueue: () => false,
       followupPending: () => false,
       setFollowupPending: (pending) => followupPendingCalls.push(pending),
       onQueue: async () => {
@@ -483,5 +483,87 @@ describe("followup result handling", () => {
     expect(queueCalls).toBe(0)
     expect(followupPendingCalls).toHaveLength(0)
     expect(promptResetCalls).toBe(0)
+  })
+
+  test("queue followup still runs when foreground submit is blocked", async () => {
+    params = { id: "session-1" }
+    promptValue = [{ type: "text", content: "queued draft", start: 0, end: 12 }]
+    let queueCalls = 0
+
+    const submit = createPromptSubmit({
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: (mode) => setModeCalls.push(mode),
+      setPopover: (popover) => setPopoverCalls.push(popover),
+      submitBlocked: () => true,
+      shouldQueue: () => true,
+      shouldSteer: () => false,
+      followupPending: () => false,
+      setFollowupPending: (pending) => followupPendingCalls.push(pending),
+      onQueue: async () => {
+        queueCalls += 1
+        return {
+          kind: "applied",
+          state: { canSteer: false, paused: false, blockedSteers: false, steer: [], queue: [] },
+        } as const
+      },
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    expect(queueCalls).toBe(1)
+    expect(promptResetCalls).toBe(1)
+    expect(commentClearCalls).toBe(1)
+  })
+
+  test("steer followup still runs when foreground submit is blocked", async () => {
+    params = { id: "session-1" }
+    promptValue = [{ type: "text", content: "steer draft", start: 0, end: 11 }]
+    let steerCalls = 0
+
+    const submit = createPromptSubmit({
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: (mode) => setModeCalls.push(mode),
+      setPopover: (popover) => setPopoverCalls.push(popover),
+      submitBlocked: () => true,
+      shouldQueue: () => false,
+      shouldSteer: () => true,
+      followupPending: () => false,
+      setFollowupPending: (pending) => followupPendingCalls.push(pending),
+      onSteer: async () => {
+        steerCalls += 1
+        return {
+          kind: "applied",
+          state: { canSteer: false, paused: false, blockedSteers: false, steer: [], queue: [] },
+        } as const
+      },
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    expect(steerCalls).toBe(1)
+    expect(promptResetCalls).toBe(1)
+    expect(commentClearCalls).toBe(1)
   })
 })
