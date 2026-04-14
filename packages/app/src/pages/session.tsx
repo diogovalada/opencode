@@ -2193,6 +2193,7 @@ export default function Page() {
   const pendingStopProjected = createMemo(() => pendingController().projectionAxis === "stopProjected")
 
   const pendingDockLocked = createMemo(() => pendingController().dockLocked)
+  const pendingDockState = createMemo(() => (pendingReady() ? currentPending() : undefined))
 
   const pendingRows = (lane: "steer" | "queue", items: SessionPendingItem[]) => {
     const editingID = currentPending().editing
@@ -2398,13 +2399,13 @@ export default function Page() {
                     steer: shouldSteerFollowup,
                     pending: {
                       ready: pendingReady(),
-                      paused: currentPending().paused,
+                      paused: pendingDockState()?.paused ?? false,
                       stopProjected: pendingStopProjected(),
-                      editing: !!currentPending().editing,
-                      blockedBySteers: pendingBlockedBySteers(),
+                      editing: !!pendingDockState()?.editing,
+                      blockedBySteers: pendingReady() ? pendingBlockedBySteers() : false,
                       loading: pendingDockLocked(),
-                      steer: pendingRows("steer", currentPending().steer),
-                      queue: pendingRows("queue", currentPending().queue),
+                      steer: pendingRows("steer", pendingDockState()?.steer ?? []),
+                      queue: pendingRows("queue", pendingDockState()?.queue ?? []),
                       onResume: () => {
                         void resumePending()
                       },
