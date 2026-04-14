@@ -8,11 +8,13 @@ import {
   getForegroundSubmitBlockReason,
   getHistoryMutationBlockReason,
   getPendingItemActionBlockReason,
+  getPendingMoveLaneBlockReason,
   getQueueSubmitBlockReason,
   getResolveBlockedSteersBlockReason,
   getResumeBlockReason,
   getStartEditBlockReason,
   getSteerSubmitBlockReason,
+  getVisibleEditingItemID,
 } from "./pending-controller"
 
 const pending = (input: Partial<SessionPending> = {}): SessionPending => ({
@@ -268,6 +270,28 @@ describe("pending controller", () => {
     expect(state.mode).toBe("idleClear")
   })
 
+  test("visible editing item hides self-owned server edit until local edit is adopted", () => {
+    expect(
+      getVisibleEditingItemID(
+        base({
+          pending: pending({ editing: "item-1", editingOwner: "editor-self" }),
+          localEditID: undefined,
+        }),
+      ),
+    ).toBeUndefined()
+  })
+
+  test("visible editing item tracks foreign edit ownership", () => {
+    expect(
+      getVisibleEditingItemID(
+        base({
+          pending: pending({ editing: "item-1", editingOwner: "editor-other" }),
+          localEditID: undefined,
+        }),
+      ),
+    ).toBe("item-1")
+  })
+
   test("stop projection does not surface blocked-steers recovery UI", () => {
     const state = derivePendingControllerState(
       base({
@@ -301,6 +325,19 @@ describe("pending controller", () => {
         "item-1",
       ),
     ).toBe("editing_in_progress")
+  })
+
+  test("moving an item to steer is blocked when steering is unavailable", () => {
+    expect(
+      getPendingMoveLaneBlockReason(
+        base({
+          runtime: "busy",
+          pending: pending({ canSteer: false }),
+        }),
+        "item-1",
+        "steer",
+      ),
+    ).toBe("cannot_steer_now")
   })
 })
 

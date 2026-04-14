@@ -56,11 +56,13 @@ import {
   getEditSaveBlockReason,
   getHistoryMutationBlockReason,
   getPendingItemActionBlockReason,
+  getPendingMoveLaneBlockReason,
   getQueueSubmitBlockReason,
   getResolveBlockedSteersBlockReason,
   getResumeBlockReason,
   getStartEditBlockReason,
   getSteerSubmitBlockReason,
+  getVisibleEditingItemID,
 } from "@/pages/session/pending-controller"
 import { fromPendingDraft, pendingDraftPreview, toPendingDraft } from "@/pages/session/pending-draft"
 import { MessageTimeline } from "@/pages/session/message-timeline"
@@ -1849,6 +1851,7 @@ export default function Page() {
   }
 
   const pendingController = createMemo(() => derivePendingControllerState(pendingControllerInput()))
+  const visiblePendingEditingID = createMemo(() => getVisibleEditingItemID(pendingControllerInput()))
 
   const historyMutationBlocked = createMemo(() => !!getHistoryMutationBlockReason(pendingControllerInput()))
 
@@ -1996,11 +1999,7 @@ export default function Page() {
     const sessionID = params.id
     if (!sessionID) return
     const input = pendingControllerInput(sessionID)
-    const pending = pendingController().effectivePending
-    const blockReason =
-      lane === "steer" && input.pendingKnowledge === "known" && !pending?.canSteer
-        ? "cannot_steer_now"
-        : getPendingItemActionBlockReason(input, "move", itemID)
+    const blockReason = getPendingMoveLaneBlockReason(input, itemID, lane)
     return pendingCoordinator
       .mutate(
         sessionID,
@@ -2174,27 +2173,30 @@ export default function Page() {
   const pendingDockLocked = createMemo(() => pendingController().dockLocked)
 
   const pendingRows = (lane: "steer" | "queue", items: SessionPendingItem[]) => {
-    const pending = pendingController().effectivePending
-    const editingID = pending?.editing
+    const input = pendingControllerInput()
+    const editingID = visiblePendingEditingID()
     const locked = pendingDockLocked()
-    const canPromote = lane === "steer" || !!pending?.canSteer
 
-    return items.map((item, index) => ({
-      id: item.id,
-      text: item.draft.preview,
-      editing: editingID === item.id,
-      disableUp: locked || editingID === item.id || index === 0,
-      disableDown: locked || editingID === item.id || index === items.length - 1,
-      disableMoveLane: locked || editingID === item.id || !canPromote,
-      disableEdit: !!editingID || composerHasDraft() || pendingDockLocked(),
-      editHint:
-        !pendingDockLocked() && !editingID && composerHasDraft()
-          ? language.t("session.followupDock.editDisabledDraft")
-          : undefined,
-      disableDelete:
-        pendingDockLocked() ||
-        (editingID === item.id && !!pending?.editingOwner && pending.editingOwner !== pendingEditorID),
-    }))
+    return items.map((item, index) => {
+      const moveReason = getPendingItemActionBlockReason(input, "move", item.id)
+      const moveLaneReason = getPendingMoveLaneBlockReason(input, item.id, lane === "steer" ? "queue" : "steer")
+      const editReason = getStartEditBlockReason(input)
+      const deleteReason = getPendingItemActionBlockReason(input, "delete", item.id)
+      return {
+        id: item.id,
+        text: item.draft.preview,
+        editing: editingID === item.id,
+        disableUp: locked || !!moveReason || index === 0,
+        disableDown: locked || !!moveReason || index === items.length - 1,
+        disableMoveLane: locked || !!moveLaneReason,
+        disableEdit: !!editReason,
+        editHint:
+          editReason === "editing_requires_empty_composer"
+            ? language.t("session.followupDock.editDisabledDraft")
+            : undefined,
+        disableDelete: locked || !!deleteReason,
+      }
+    })
   }
 
   createResizeObserver(
@@ -2380,7 +2382,7 @@ export default function Page() {
                       ready: pendingReady(),
                       paused: pendingController().effectivePending?.paused ?? false,
                       stopProjected: pendingStopProjected(),
-                      editing: !!pendingController().effectivePending?.editing,
+                      editing: !!visiblePendingEditingID(),
                       blockedBySteers: pendingBlockedBySteers(),
                       loading: pendingDockLocked(),
                       steer: pendingRows("steer", pendingController().effectivePending?.steer ?? []),

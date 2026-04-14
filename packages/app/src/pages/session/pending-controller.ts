@@ -91,6 +91,7 @@ export type PendingControllerState = {
 }
 
 type PendingItemAction = "delete" | "move"
+type PendingLane = "steer" | "queue"
 
 const projectedPending = (input: PendingControllerInput) => {
   if (input.pendingKnowledge !== "known" || !input.pending) return undefined
@@ -115,6 +116,18 @@ const editAxis = (input: PendingControllerInput, pending?: SessionPending): Pend
   if (pending.editing === input.localEditID && pending.editingOwner === input.editorID) return "editingSelf"
   if (pending.editingOwner === input.editorID) return "none"
   return "editingOther"
+}
+
+export const getVisibleEditingItemID = (input: PendingControllerInput): string | undefined => {
+  const effectivePending = projectedPending(input)
+  switch (editAxis(input, effectivePending)) {
+    case "editingSelf":
+      return input.localEditID
+    case "editingOther":
+      return effectivePending?.editing
+    default:
+      return undefined
+  }
 }
 
 const pendingShape = (pending?: SessionPending): PendingShape => {
@@ -270,6 +283,19 @@ export const getPendingItemActionBlockReason = (
   if (input.pendingKnowledge === "unknown") return "pending_unknown"
   if (edit === "editingOther") return "editing_other"
   if (action === "move" && edit === "editingSelf" && effectivePending?.editing === itemID) return "editing_in_progress"
+  return undefined
+}
+
+export const getPendingMoveLaneBlockReason = (
+  input: PendingControllerInput,
+  itemID: string,
+  lane: PendingLane,
+): PendingBlockReason | undefined => {
+  const reason = getPendingItemActionBlockReason(input, "move", itemID)
+  if (reason) return reason
+  if (lane !== "steer") return undefined
+  const effectivePending = projectedPending(input)
+  if (input.pendingKnowledge === "known" && !effectivePending?.canSteer) return "cannot_steer_now"
   return undefined
 }
 
