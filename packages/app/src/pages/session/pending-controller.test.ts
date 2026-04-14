@@ -149,17 +149,20 @@ describe("pending controller", () => {
     expect(state.mode).toBe("busyCanSteer")
     expect(state.canQueueSubmit).toBe(true)
     expect(state.canSteerSubmit).toBe(true)
+    expect(state.primaryFollowupLane).toBe("steer")
   })
 
   test("T11 busy without steer capability blocks steer explicitly", () => {
-    expect(
-      getSteerSubmitBlockReason(
-        base({
-          runtime: "busy",
-          pending: pending({ canSteer: false }),
-        }),
-      ),
-    ).toBe("cannot_steer_now")
+    const state = derivePendingControllerState(
+      base({
+        runtime: "busy",
+        pending: pending({ canSteer: false }),
+      }),
+    )
+    expect(getSteerSubmitBlockReason(base({ runtime: "busy", pending: pending({ canSteer: false }) }))).toBe(
+      "cannot_steer_now",
+    )
+    expect(state.primaryFollowupLane).toBe("queue")
   })
 
   test("T12 idle with queued items blocks foreground submit", () => {

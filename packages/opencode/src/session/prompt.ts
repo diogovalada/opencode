@@ -2708,7 +2708,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         if (info.paused || info.steer.length > 0 || info.queue.length === 0) return
         const current = yield* status.get(sessionID)
         if (current.type !== "idle") return
-        yield* pumpWithErrorHandling(sessionID)
+        run.fork(pumpWithErrorHandling(sessionID))
       })
 
       const loopWithErrorHandling = (sessionID: SessionID) =>

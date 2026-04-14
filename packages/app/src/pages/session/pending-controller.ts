@@ -74,6 +74,7 @@ export type PendingControllerState = {
   pendingShape: PendingShape
   mode: PendingControllerMode
   effectivePending?: SessionPending
+  primaryFollowupLane?: "queue" | "steer"
   canForegroundSubmit: boolean
   canQueueSubmit: boolean
   canSteerSubmit: boolean
@@ -283,6 +284,7 @@ export const derivePendingControllerState = (input: PendingControllerInput): Pen
     pendingShape: pendingShape(effectivePending),
     mode: controllerMode(input, effectivePending),
     effectivePending,
+    primaryFollowupLane: undefined,
     canForegroundSubmit: false,
     canQueueSubmit: false,
     canSteerSubmit: false,
@@ -308,6 +310,8 @@ export const derivePendingControllerState = (input: PendingControllerInput): Pen
   state.canRunHistoryMutation = !getHistoryMutationBlockReason(input)
   state.canResume = !getResumeBlockReason(input)
   state.canResolveBlockedSteers = !getResolveBlockedSteersBlockReason(input)
+  state.primaryFollowupLane =
+    input.runtime === "busy" ? (state.canSteerSubmit ? "steer" : state.canQueueSubmit ? "queue" : undefined) : undefined
   state.showBlockedSteersRecovery = !input.stopProjectionActive && !!input.pending?.blockedSteers
   state.dockLocked =
     (input.existingSession && input.pendingKnowledge === "unknown") ||

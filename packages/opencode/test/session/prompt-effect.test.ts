@@ -910,6 +910,66 @@ it.live(
 )
 
 it.live(
+  "activatePending returns before the queued turn completes",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const gate = defer<void>()
+        const prompt = yield* SessionPrompt.Service
+        const pending = yield* SessionPending.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({ title: "Pinned" })
+
+        yield* llm.hold("queued", gate.promise)
+
+        yield* pending.add({
+          sessionID: chat.id,
+          lane: "queue",
+          draft: {
+            kind: "prompt",
+            preview: "queued",
+            composer: {
+              prompt: [],
+              context: [],
+            },
+            request: {
+              messageID: MessageID.ascending(),
+              agent: "build",
+              model: ref,
+              parts: [{ type: "text", text: "queued" }],
+            },
+          },
+        })
+
+        const activation = yield* prompt.activatePending(chat.id).pipe(Effect.forkChild)
+
+        yield* llm.wait(1)
+
+        const activationExit = yield* Fiber.await(activation).pipe(Effect.timeout("500 millis"))
+        expect(Exit.isSuccess(activationExit)).toBe(true)
+
+        gate.resolve()
+
+        yield* Effect.gen(function* () {
+          const end = Date.now() + 5000
+          while (Date.now() < end) {
+            const info = yield* pending.get(chat.id)
+            const msgs = yield* sessions.messages({ sessionID: chat.id })
+            const assistants = msgs.filter((msg) => msg.info.role === "assistant")
+            if (info.queue.length === 0 && assistants.length > 0) return
+            yield* Effect.sleep(20)
+          }
+          throw new Error("timed out waiting for queued turn to finish after activatePending returned")
+        })
+
+        expect(yield* llm.calls).toBe(1)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  6_000,
+)
+
+it.live(
   "prompt_async while a run is active queues a distinct next turn",
   () =>
     provideTmpdirServer(

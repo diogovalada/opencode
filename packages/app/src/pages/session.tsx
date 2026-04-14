@@ -1925,6 +1925,7 @@ export default function Page() {
     if (!id) return
     const localEdit = pendingUI.localEdit[id]
     if (!localEdit) return
+    if (!pendingStateKnown(id)) return
     if (currentPending().editing === localEdit && currentPending().editingOwner === pendingEditorID) return
     batch(() => {
       setPendingUI("localEdit", id, undefined)
@@ -1947,13 +1948,11 @@ export default function Page() {
 
   const shouldQueueFollowup = (event: Event) => {
     if (!queueEnabled()) return false
+    if (pendingController().primaryFollowupLane === "queue") return true
     return event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
   }
 
-  const shouldSteerFollowup = createMemo(() => {
-    const sessionID = params.id
-    return !!sessionID && !isChildSession() && !composer.blocked() && busy(sessionID)
-  })
+  const shouldSteerFollowup = createMemo(() => pendingController().primaryFollowupLane === "steer")
 
   const queueFollowup = (draft: FollowupDraft) =>
     pendingCoordinator.mutate(
