@@ -83,11 +83,11 @@ describe("pending controller", () => {
     ).toBeUndefined()
   })
 
-  test("T5 refreshing does not block edit save for active self edit", () => {
+  test("T5 refreshing does not block edit save for an active local edit", () => {
     expect(
       getEditSaveBlockReason(
         base({
-          pending: pending({ editing: "item-1", editingOwner: "editor-self" }),
+          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
           localEditID: "item-1",
           refreshInFlight: true,
         }),
@@ -109,7 +109,7 @@ describe("pending controller", () => {
     expect(
       getHistoryMutationBlockReason(
         base({
-          pending: pending({ editing: "item-1", editingOwner: "editor-self" }),
+          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
           localEditID: "item-1",
         }),
       ),
@@ -120,7 +120,7 @@ describe("pending controller", () => {
     const state = derivePendingControllerState(
       base({
         runtime: "busy",
-        pending: pending({ editing: "item-1", editingOwner: "editor-self" }),
+        pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
         localEditID: "item-1",
       }),
     )
@@ -132,7 +132,7 @@ describe("pending controller", () => {
     expect(
       getPendingItemActionBlockReason(
         base({
-          pending: pending({ editing: "item-1", editingOwner: "editor-self" }),
+          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
           localEditID: "item-1",
         }),
         "delete",
@@ -141,11 +141,12 @@ describe("pending controller", () => {
     ).toBeUndefined()
   })
 
-  test("deleting an unrelated item remains allowed during a foreign edit", () => {
+  test("deleting an unrelated item remains allowed during a local edit", () => {
     expect(
       getPendingItemActionBlockReason(
         base({
-          pending: pending({ editing: "item-1", editingOwner: "editor-other" }),
+          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
+          localEditID: "item-1",
         }),
         "delete",
         "item-2",
@@ -153,16 +154,17 @@ describe("pending controller", () => {
     ).toBeUndefined()
   })
 
-  test("deleting the foreign-edited item remains blocked", () => {
+  test("deleting the edited item remains allowed when the edit is local", () => {
     expect(
       getPendingItemActionBlockReason(
         base({
-          pending: pending({ editing: "item-1", editingOwner: "editor-other" }),
+          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
+          localEditID: "item-1",
         }),
         "delete",
         "item-1",
       ),
-    ).toBe("editing_other")
+    ).toBeUndefined()
   })
 
   test("T10 busy can steer enables both queue and steer submits", () => {
@@ -258,7 +260,7 @@ describe("pending controller", () => {
       getEditSaveBlockReason(
         base({
           followupMutationInFlight: true,
-          pending: pending({ editing: "item-1", editingOwner: "editor-self" }),
+          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
           localEditID: "item-1",
         }),
       ),
@@ -270,7 +272,7 @@ describe("pending controller", () => {
       getEditCancelBlockReason(
         base({
           followupMutationInFlight: true,
-          pending: pending({ editing: "item-1", editingOwner: "editor-self" }),
+          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
           localEditID: "item-1",
         }),
       ),
@@ -283,37 +285,37 @@ describe("pending controller", () => {
     expect(state.mode).toBe("hydratingExisting")
   })
 
-  test("self-owned server edit without matching local edit is still treated as self edit", () => {
+  test("local edit stays active while the item remains present", () => {
     const state = derivePendingControllerState(
       base({
-        pending: pending({ editing: "item-1", editingOwner: "editor-self" }),
-        localEditID: undefined,
+        pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
+        localEditID: "item-1",
       }),
     )
     expect(state.editAxis).toBe("editingSelf")
     expect(state.mode).toBe("editingSelfIdle")
   })
 
-  test("visible editing item falls back to the server-owned self edit when local edit is not adopted yet", () => {
+  test("visible editing item stays visible while pending state is still hydrating", () => {
     expect(
       getVisibleEditingItemID(
         base({
-          pending: pending({ editing: "item-1", editingOwner: "editor-self" }),
-          localEditID: undefined,
+          pendingKnowledge: "unknown",
+          localEditID: "item-1",
         }),
       ),
     ).toBe("item-1")
   })
 
-  test("visible editing item tracks foreign edit ownership", () => {
+  test("visible editing item clears once the pending item disappears", () => {
     expect(
       getVisibleEditingItemID(
         base({
-          pending: pending({ editing: "item-1", editingOwner: "editor-other" }),
-          localEditID: undefined,
+          pending: pending({ queue: [{ id: "item-2" } as SessionPending["queue"][number]] }),
+          localEditID: "item-1",
         }),
       ),
-    ).toBe("item-1")
+    ).toBeUndefined()
   })
 
   test("stop projection does not surface blocked-steers recovery UI", () => {
@@ -338,30 +340,30 @@ describe("pending controller", () => {
     )
   })
 
-  test("moving the currently edited item is blocked", () => {
+  test("moving the currently edited item remains allowed", () => {
     expect(
       getPendingItemActionBlockReason(
         base({
-          pending: pending({ editing: "item-1", editingOwner: "editor-self" }),
+          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
           localEditID: "item-1",
         }),
         "move",
         "item-1",
       ),
-    ).toBe("editing_in_progress")
+    ).toBeUndefined()
   })
 
-  test("moving a different item is also blocked while a self-owned edit is active", () => {
+  test("moving a different item also remains allowed while a local edit is active", () => {
     expect(
       getPendingItemActionBlockReason(
         base({
-          pending: pending({ editing: "item-1", editingOwner: "editor-self" }),
-          localEditID: undefined,
+          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
+          localEditID: "item-1",
         }),
         "move",
         "item-2",
       ),
-    ).toBe("editing_in_progress")
+    ).toBeUndefined()
   })
 
   test("moving an item to steer is blocked when steering is unavailable", () => {

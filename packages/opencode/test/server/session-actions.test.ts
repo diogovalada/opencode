@@ -157,7 +157,7 @@ describe("session action routes", () => {
     })
   })
 
-  test("pending edit commit resolves drafts only for the active editor", async () => {
+  test("pending edit commit updates by item id without requiring a server-side edit lock", async () => {
     await using tmp = await tmpdir({ git: true })
     await Instance.provide({
       directory: tmp.path,
@@ -188,38 +188,45 @@ describe("session action routes", () => {
         if (!itemID) throw new Error("expected pending item")
 
         await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) => svc.startEdit({ sessionID: session.id, itemID, editorID: "owner-a" })),
+          SessionRunState.Service.use((svc) => svc.setPromptRunning(session.id, true)),
+        )
+        await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) => svc.moveLane({ sessionID: session.id, itemID, lane: "steer" })),
         )
 
         let resolved = 0
-        await expect(
-          AppRuntime.runPromise(
-            SessionPending.Service.use((svc) =>
-              svc.commitEditResolved({
-                sessionID: session.id,
-                itemID,
-                editorID: "owner-b",
-                resolveDraft: Effect.sync(() => {
-                  resolved += 1
-                  return {
-                    kind: "command" as const,
-                    preview: "ls",
-                    composer: {
-                      prompt: [],
-                      context: [],
-                    },
-                    request: {
-                      command: "ls",
-                      arguments: "",
-                    },
-                  }
-                }),
+        const result = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) =>
+            svc.commitEditResolved({
+              sessionID: session.id,
+              itemID,
+              editorID: "owner-b",
+              resolveDraft: Effect.sync(() => {
+                resolved += 1
+                return {
+                  kind: "command" as const,
+                  preview: "ls",
+                  composer: {
+                    prompt: [],
+                    context: [],
+                  },
+                  request: {
+                    command: "ls",
+                    arguments: "",
+                  },
+                }
               }),
-            ),
+            }),
           ),
-        ).rejects.toBeInstanceOf(SessionPending.ConflictError)
+        )
 
-        expect(resolved).toBe(0)
+        expect(resolved).toBe(1)
+        expect(result.steer[0]?.id).toBe(itemID)
+        expect(result.steer[0]?.draft.preview).toBe("ls")
+
+        await AppRuntime.runPromise(
+          SessionRunState.Service.use((svc) => svc.setPromptRunning(session.id, false)),
+        )
 
         await Session.remove(session.id)
       },

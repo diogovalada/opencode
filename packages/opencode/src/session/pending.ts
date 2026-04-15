@@ -318,10 +318,6 @@ export namespace SessionPending {
       const index = lane.findIndex((item) => item.id === itemID)
       if (index === -1) continue
       const [removed] = lane.splice(index, 1)
-      if (info.editing === itemID) {
-        info.editing = undefined
-        info.editingOwner = undefined
-      }
       return removed
     }
     return
@@ -332,7 +328,7 @@ export namespace SessionPending {
   }
 
   function steerAllowed(entry: Entry, promptRunning: boolean, stopRequested = entry.stopRequested) {
-    return promptRunning && !stopRequested && !entry.info.paused && !entry.blockedSteers && !entry.info.editing
+    return promptRunning && !stopRequested && !entry.info.paused && !entry.blockedSteers
   }
 
   export interface Interface {
@@ -451,7 +447,6 @@ export namespace SessionPending {
           !snapshot.stopRequested &&
           !snapshot.blockedSteers &&
           !snapshot.info.paused &&
-          !snapshot.info.editing &&
           snapshot.info.steer.length === 0 &&
           snapshot.info.queue.length === 0
         ) {
@@ -563,23 +558,13 @@ export namespace SessionPending {
 
       const remove = Effect.fn("SessionPending.remove")(function* (input: z.infer<typeof RemoveInput>) {
         return yield* mutate(input.sessionID, (draft) => {
-          const wasEditing = draft.info.editing === input.itemID
-          if (wasEditing && draft.info.editingOwner && draft.info.editingOwner !== input.editorID) {
-            throw conflict(input.sessionID, "Pending item is being edited by another client")
-          }
           const removed = removeItem(draft.info, input.itemID)
           if (!removed) throw conflict(input.sessionID, "Pending item not found")
-          if (wasEditing) {
-            draft.info.editing = undefined
-            draft.info.editingOwner = undefined
-            draft.info.paused = true
-          }
         })
       })
 
       const moveUp = Effect.fn("SessionPending.moveUp")(function* (input: z.infer<typeof ItemInput>) {
         return yield* mutate(input.sessionID, (draft) => {
-          if (draft.info.editing) throw conflict(input.sessionID, "Cannot reorder pending items while editing")
           const list = [draft.info.steer, draft.info.queue].find((lane) => lane.some((item) => item.id === input.itemID))
           if (!list) throw conflict(input.sessionID, "Pending item not found")
           const index = list.findIndex((item) => item.id === input.itemID)
@@ -592,7 +577,6 @@ export namespace SessionPending {
 
       const moveDown = Effect.fn("SessionPending.moveDown")(function* (input: z.infer<typeof ItemInput>) {
         return yield* mutate(input.sessionID, (draft) => {
-          if (draft.info.editing) throw conflict(input.sessionID, "Cannot reorder pending items while editing")
           const list = [draft.info.steer, draft.info.queue].find((lane) => lane.some((item) => item.id === input.itemID))
           if (!list) throw conflict(input.sessionID, "Pending item not found")
           const index = list.findIndex((item) => item.id === input.itemID)
@@ -605,7 +589,6 @@ export namespace SessionPending {
 
       const moveLane = Effect.fn("SessionPending.moveLane")(function* (input: z.infer<typeof MoveLaneInput>) {
         return yield* mutate(input.sessionID, (draft) => {
-          if (draft.info.editing) throw conflict(input.sessionID, "Cannot move pending items while editing")
           const existing = [...draft.info.steer, ...draft.info.queue].find((entry) => entry.id === input.itemID)
           if (existing?.lane === input.lane) return
           const item = removeItem(draft.info, input.itemID)
@@ -619,32 +602,23 @@ export namespace SessionPending {
       })
 
       const startEdit = Effect.fn("SessionPending.startEdit")(function* (input: z.infer<typeof EditInput>) {
-        return yield* mutate(input.sessionID, (draft) => {
-          if (
-            draft.info.editing &&
-            (draft.info.editing !== input.itemID || draft.info.editingOwner !== input.editorID)
-          )
-            throw conflict(input.sessionID, "Another pending item is already being edited")
-          const item = [...draft.info.steer, ...draft.info.queue].find((entry) => entry.id === input.itemID)
-          if (!item) throw conflict(input.sessionID, "Pending item not found")
-          draft.info.editing = input.itemID
-          draft.info.editingOwner = input.editorID
-          draft.info.paused = true
-        })
+        return yield* withLock(
+          input.sessionID,
+          Effect.gen(function* () {
+            const next = yield* currentEntry(input.sessionID)
+            const item = [...next.info.steer, ...next.info.queue].find((entry) => entry.id === input.itemID)
+            if (!item) throw conflict(input.sessionID, "Pending item not found")
+            return cloneInfo(next.info)
+          }),
+        )
       })
 
       const commitEdit = Effect.fn("SessionPending.commitEdit")(function* (input: z.infer<typeof CommitEditInput>) {
         return yield* mutate(input.sessionID, (draft) => {
-          if (draft.info.editing !== input.itemID || draft.info.editingOwner !== input.editorID) {
-            throw conflict(input.sessionID, "Pending item is being edited by another client")
-          }
           const item = [...draft.info.steer, ...draft.info.queue].find((entry) => entry.id === input.itemID)
           if (!item) throw conflict(input.sessionID, "Pending item not found")
           item.draft = structuredClone(input.draft)
           item.time.updated = Date.now()
-          draft.info.editing = undefined
-          draft.info.editingOwner = undefined
-          draft.info.paused = true
         })
       })
 
@@ -658,33 +632,26 @@ export namespace SessionPending {
           input.sessionID,
           Effect.gen(function* () {
             const next = yield* currentEntry(input.sessionID)
-            if (next.info.editing !== input.itemID || next.info.editingOwner !== input.editorID) {
-              throw conflict(input.sessionID, "Pending item is being edited by another client")
-            }
             const item = [...next.info.steer, ...next.info.queue].find((entry) => entry.id === input.itemID)
             if (!item) throw conflict(input.sessionID, "Pending item not found")
             item.draft = structuredClone(yield* input.resolveDraft)
             item.time.updated = Date.now()
-            next.info.editing = undefined
-            next.info.editingOwner = undefined
-            next.info.paused = true
             return yield* persist(input.sessionID, next)
           }),
         )
       })
 
       const cancelEdit = Effect.fn("SessionPending.cancelEdit")(function* (input: z.infer<typeof EditInput>) {
-        return yield* mutate(input.sessionID, (draft) => {
-          if (draft.info.editing !== input.itemID || draft.info.editingOwner !== input.editorID) {
-            throw conflict(input.sessionID, "Pending item is being edited by another client")
-          }
-          if (![...draft.info.steer, ...draft.info.queue].some((entry) => entry.id === input.itemID)) {
-            throw conflict(input.sessionID, "Pending item not found")
-          }
-          draft.info.editing = undefined
-          draft.info.editingOwner = undefined
-          draft.info.paused = true
-        })
+        return yield* withLock(
+          input.sessionID,
+          Effect.gen(function* () {
+            const next = yield* currentEntry(input.sessionID)
+            if (![...next.info.steer, ...next.info.queue].some((entry) => entry.id === input.itemID)) {
+              throw conflict(input.sessionID, "Pending item not found")
+            }
+            return cloneInfo(next.info)
+          }),
+        )
       })
 
       const pause = Effect.fn("SessionPending.pause")(function* (
@@ -726,7 +693,6 @@ export namespace SessionPending {
             const canSteer = yield* runState.isPromptRunning(sessionID)
             next.info.canSteer = canSteer
             next.info.blockedSteers = next.blockedSteers
-            if (next.info.editing) throw conflict(sessionID, "Cannot resume while editing a pending item")
             if (next.info.steer.length > 0 && !canSteer) {
               next.info.paused = true
               next.blockedSteers = true
@@ -745,7 +711,6 @@ export namespace SessionPending {
 
       const moveAllSteersToQueue = Effect.fn("SessionPending.moveAllSteersToQueue")(function* (sessionID: SessionID) {
         return yield* mutate(sessionID, (draft) => {
-          if (draft.info.editing) throw conflict(sessionID, "Cannot resolve steer items while editing")
           if (!draft.info.blockedSteers) throw conflict(sessionID, "No unresolved steer items to resolve")
           if (draft.info.steer.length === 0) return
           const moved = draft.info.steer.splice(0).map((item) => ({
@@ -760,7 +725,7 @@ export namespace SessionPending {
       const takeSteer = Effect.fn("SessionPending.takeSteer")(function* (sessionID: SessionID) {
         let item: Item | undefined
         yield* mutate(sessionID, (draft) => {
-          if (draft.info.paused || draft.info.editing || draft.info.steer.length === 0) return
+          if (draft.info.paused || draft.info.steer.length === 0) return
           item = draft.info.steer.shift()
         })
         return item ? cloneItem(item) : undefined
@@ -771,7 +736,7 @@ export namespace SessionPending {
         if (currentStatus.type !== "idle") return undefined
         let item: Item | undefined
         yield* mutate(sessionID, (draft) => {
-          if (draft.info.paused || draft.info.editing || draft.info.queue.length === 0) return
+          if (draft.info.paused || draft.info.queue.length === 0) return
           if (draft.info.steer.length > 0) return
           item = draft.info.queue.shift()
         })
@@ -786,7 +751,7 @@ export namespace SessionPending {
       const takeQueueClaimed = Effect.fn("SessionPending.takeQueueClaimed")(function* (sessionID: SessionID) {
         let item: Item | undefined
         yield* mutate(sessionID, (draft) => {
-          if (draft.info.paused || draft.info.editing || draft.info.queue.length === 0) return
+          if (draft.info.paused || draft.info.queue.length === 0) return
           if (draft.info.steer.length > 0) return
           item = draft.info.queue.shift()
         })
@@ -801,7 +766,7 @@ export namespace SessionPending {
             const next = yield* currentEntry(sessionID)
             const queueBlocked = item.lane === "queue" && next.info.steer.length > 0
             const steerBlocked = item.lane === "steer" && next.blockedSteers
-            if (!next.info.paused && !next.info.editing && !queueBlocked && !steerBlocked) return
+            if (!next.info.paused && !queueBlocked && !steerBlocked) return
             allowed = false
             const list = laneList(next.info, item.lane)
             if (!list.some((entry) => entry.id === item.id)) {
@@ -825,7 +790,7 @@ export namespace SessionPending {
             const stopRequested = next.stopRequested || (yield* runState.isStopRequested(sessionID))
             const queueBlocked = item.lane === "queue" && next.info.steer.length > 0
             const steerBlocked = item.lane === "steer" && next.blockedSteers
-            if (stopRequested || next.info.paused || next.info.editing || queueBlocked || steerBlocked) {
+            if (stopRequested || next.info.paused || queueBlocked || steerBlocked) {
               const list = laneList(next.info, item.lane)
               if (!list.some((entry) => entry.id === item.id)) {
                 list.unshift(cloneItem(item))

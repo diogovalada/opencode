@@ -789,7 +789,6 @@ export const SessionRoutes = lazy(() =>
         const shouldPauseScheduler =
           pendingInfo.paused ||
           pendingInfo.blockedSteers ||
-          !!pendingInfo.editing ||
           pendingInfo.steer.length > 0 ||
           pendingInfo.queue.length > 0
         if (!shouldStop && !shouldPauseScheduler) {

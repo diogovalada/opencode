@@ -1358,7 +1358,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
       const ensureDeliveryOpen = Effect.fn("SessionPrompt.ensureDeliveryOpen")(function* (sessionID: SessionID) {
         const pendingInfo = yield* pending.get(sessionID)
-        if (pendingInfo.paused || pendingInfo.blockedSteers || !!pendingInfo.editing) {
+        if (pendingInfo.paused || pendingInfo.blockedSteers) {
           throw new SessionPending.ConflictError({
             sessionID,
             message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
@@ -1373,8 +1373,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         if (
           pendingInfo.blockedSteers ||
           pendingInfo.steer.length > 0 ||
-          pendingInfo.queue.length > 0 ||
-          !!pendingInfo.editing
+          pendingInfo.queue.length > 0
         ) {
           throw new SessionPending.ConflictError({
             sessionID,
@@ -1653,12 +1652,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
 
         const pendingInfo = yield* pending.get(sessionID)
-        if (
-          pendingInfo.blockedSteers ||
-          pendingInfo.steer.length > 0 ||
-          pendingInfo.queue.length > 0 ||
-          !!pendingInfo.editing
-        ) {
+        if (pendingInfo.blockedSteers || pendingInfo.steer.length > 0 || pendingInfo.queue.length > 0) {
           throw new SessionPending.ConflictError({
             sessionID,
             message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
@@ -1761,7 +1755,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           Effect.gen(function* () {
             const pendingInfo = yield* pending.get(input.sessionID)
             const hasPendingItems = pendingInfo.steer.length > 0 || pendingInfo.queue.length > 0
-            if (pendingInfo.blockedSteers || !!pendingInfo.editing || (pendingInfo.paused && hasPendingItems)) {
+            if (pendingInfo.blockedSteers || (pendingInfo.paused && hasPendingItems)) {
               throw new SessionPending.ConflictError({
                 sessionID: input.sessionID,
                 message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
