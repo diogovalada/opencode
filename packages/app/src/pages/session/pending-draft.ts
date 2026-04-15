@@ -1,4 +1,5 @@
 import type { Part, SessionPendingDraft } from "@opencode-ai/sdk/v2/client"
+import type { LineComment } from "@/context/comments"
 import type { FileSelection } from "@/context/file"
 import { decodeFilePath, stripFileProtocol, stripQueryAndHash } from "@/context/file/path"
 import type { ContextItem, FileContextItem, Prompt } from "@/context/prompt"
@@ -144,6 +145,47 @@ const pendingRequestPrompt = (parts: unknown[] | undefined, directory: string, a
     attachmentName,
   }).filter((part, _index, list) => !(part.type === "text" && !part.content && list.some((item) => item.type !== "text")))
 
+const historyCommentsFromContext = (
+  context: ReturnType<typeof promptContextFromPendingParts>,
+  existingComments?: readonly Pick<LineComment, "id" | "file" | "selection" | "time">[],
+) => {
+  const byID = new Map((existingComments ?? []).map((item) => [`${item.file}\n${item.id}`, item] as const))
+  return context.flatMap((item, index) => {
+    const comment = item.comment?.trim()
+    const selection = item.selection
+    if (!comment || !selection) return []
+
+    const existing = item.commentID ? byID.get(`${item.path}\n${item.commentID}`) : undefined
+    return [
+      {
+        id: item.commentID ?? item.key,
+        file: item.path,
+        selection:
+          existing?.selection ?? {
+            start: Math.min(selection.startLine, selection.endLine),
+            end: Math.max(selection.startLine, selection.endLine),
+          },
+        comment,
+        time: existing?.time ?? Date.now() + index,
+      } satisfies LineComment,
+    ]
+  })
+}
+
+export function fromRequestParts(input: {
+  parts: Part[]
+  directory: string
+  attachmentName: string
+  existingComments?: readonly Pick<LineComment, "id" | "file" | "selection" | "time">[]
+}) {
+  const context = promptContextFromPendingParts(input.parts)
+  return {
+    prompt: pendingRequestPrompt(input.parts, input.directory, input.attachmentName) as Prompt,
+    context,
+    comments: historyCommentsFromContext(context, input.existingComments),
+  }
+}
+
 export function toPendingDraft(input: {
   draft: FollowupDraft
   commandNames: readonly string[]
@@ -225,9 +267,14 @@ export function fromPendingDraft(input: {
     draft.kind === "command" ? draft.request.variant ?? draft.request.resolved?.variant : draft.request.variant
 
   if (draft.kind === "prompt" && draft.composer.context.length === 0) {
+    const restored = fromRequestParts({
+      parts: draft.request.parts as Part[],
+      directory,
+      attachmentName,
+    })
     return {
-      prompt: pendingRequestPrompt(draft.request.parts, directory, attachmentName) as Prompt,
-      context: promptContextFromPendingParts(draft.request.parts as Part[]),
+      prompt: restored.prompt,
+      context: restored.context,
       agent: requestAgent,
       model: requestModel,
       variant: requestVariant,

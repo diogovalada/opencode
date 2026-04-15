@@ -8,13 +8,15 @@ import { useLayout } from "@/context/layout"
 import { useLocal } from "@/context/local"
 import { usePermission } from "@/context/permission"
 import { usePrompt } from "@/context/prompt"
+import { useComments } from "@/context/comments"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { useTerminal } from "@/context/terminal"
 import { showToast } from "@opencode-ai/ui/toast"
 import { findLast } from "@opencode-ai/util/array"
 import { createSessionTabs } from "@/pages/session/helpers"
-import { extractPromptFromParts } from "@/utils/prompt"
+import { fromRequestParts } from "@/pages/session/pending-draft"
+import type { Part } from "@opencode-ai/sdk/v2/client"
 import { type Session, UserMessage } from "@opencode-ai/sdk/v2"
 import { useSessionLayout } from "@/pages/session/session-layout"
 
@@ -44,6 +46,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const local = useLocal()
   const permission = usePermission()
   const prompt = usePrompt()
+  const comments = useComments()
   const sdk = useSDK()
   const sync = useSync()
   const terminal = useTerminal()
@@ -89,6 +92,35 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     for (const item of prompt.context.items()) {
       prompt.context.remove(item.key)
     }
+  }
+  const restorePromptContext = (items: ReturnType<typeof prompt.context.items>) => {
+    for (const item of items) {
+      prompt.context.add({
+        type: item.type,
+        path: item.path,
+        selection: item.selection,
+        comment: item.comment,
+        commentID: item.commentID,
+        commentOrigin: item.commentOrigin,
+        preview: item.preview,
+      })
+    }
+  }
+  const restoreComposerFromParts = (parts: unknown[] | undefined) => {
+    if (!parts) return false
+    const restored = fromRequestParts({
+      parts: parts as Part[],
+      directory: sdk.directory,
+      attachmentName: language.t("common.attachment"),
+      existingComments: comments.all(),
+    })
+    batch(() => {
+      clearPromptContext()
+      comments.replace(restored.comments)
+      restorePromptContext(restored.context)
+      prompt.set(restored.prompt)
+    })
+    return true
   }
   const visibleUserMessages = () => {
     const revert = info()?.revert?.messageID
@@ -315,12 +347,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         actions.mergeSession?.(result.data)
       }
       if (params.id !== sessionID) return
-      const parts = sync.data.part[message.id]
-      if (parts) {
-        const restored = extractPromptFromParts(parts, { directory: sdk.directory })
-        clearPromptContext()
-        prompt.set(restored)
-      }
+      restoreComposerFromParts(sync.data.part[message.id])
 
       const prev = findLast(userMessages(), (x) => x.id < message.id)
       setActiveMessage(prev)
@@ -349,8 +376,11 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
           actions.mergeSession?.(result.data)
         }
         if (params.id !== sessionID) return
-        clearPromptContext()
-        prompt.reset()
+        batch(() => {
+          clearPromptContext()
+          comments.clear()
+          prompt.reset()
+        })
         const last = findLast(userMessages(), (x) => x.id >= revertMessageID)
         setActiveMessage(last)
         return
@@ -361,12 +391,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         actions.mergeSession?.(result.data)
       }
       if (params.id !== sessionID) return
-      const parts = sync.data.part[next.id]
-      if (parts) {
-        const restored = extractPromptFromParts(parts, { directory: sdk.directory })
-        clearPromptContext()
-        prompt.set(restored)
-      }
+      restoreComposerFromParts(sync.data.part[next.id])
       const prev = findLast(userMessages(), (x) => x.id < next.id)
       setActiveMessage(prev)
     })

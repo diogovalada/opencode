@@ -1,5 +1,5 @@
 import type { Project, UserMessage, VcsFileDiff } from "@opencode-ai/sdk/v2"
-import type { SessionPending, SessionPendingItem } from "@opencode-ai/sdk/v2/client"
+import type { Part, SessionPending, SessionPendingItem } from "@opencode-ai/sdk/v2/client"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useMutation } from "@tanstack/solid-query"
 import {
@@ -64,7 +64,7 @@ import {
   getSteerSubmitBlockReason,
   getVisibleEditingItemID,
 } from "@/pages/session/pending-controller"
-import { fromPendingDraft, pendingDraftPreview, toPendingDraft } from "@/pages/session/pending-draft"
+import { fromPendingDraft, fromRequestParts, pendingDraftPreview, toPendingDraft } from "@/pages/session/pending-draft"
 import { MessageTimeline } from "@/pages/session/message-timeline"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
 import { useSessionLayout } from "@/pages/session/session-layout"
@@ -1684,6 +1684,23 @@ export default function Page() {
     }
   }
 
+  const restoreComposerFromParts = (parts: unknown[] | undefined) => {
+    if (!parts) return false
+    const restored = fromRequestParts({
+      parts: parts as Part[],
+      directory: sdk.directory,
+      attachmentName: language.t("common.attachment"),
+      existingComments: comments.all(),
+    })
+    batch(() => {
+      clearPromptContext()
+      comments.replace(restored.comments)
+      restorePromptContext(restored.context)
+      prompt.set(restored.prompt)
+    })
+    return true
+  }
+
   const isSteerUnavailableError = (error: unknown) =>
     typeof error === "object" && error !== null && "name" in error && error.name === "SessionSteerUnavailableError"
 
@@ -1810,12 +1827,15 @@ export default function Page() {
     mutationFn: async (input: { sessionID: string; messageID: string }) => {
       const prev = prompt.current().slice()
       const prevContext = prompt.context.items().slice()
+      const prevComments = comments.all().slice()
       const last = info()?.revert
-      const value = draft(input.messageID)
       batch(() => {
         roll(input.sessionID, { messageID: input.messageID })
-        clearPromptContext()
-        prompt.set(value)
+        restoreComposerFromParts(sync.data.part[input.messageID]) || batch(() => {
+          clearPromptContext()
+          comments.clear()
+          prompt.set(draft(input.messageID))
+        })
       })
       await withHistoryMutation(input.sessionID, () =>
         haltForHistoryMutation(input.sessionID).then(() => sdk.client.session.revert(input)),
@@ -1827,6 +1847,7 @@ export default function Page() {
           roll(input.sessionID, last)
           if (params.id === input.sessionID) {
             batch(() => {
+              comments.replace(prevComments)
               restorePromptContext(prevContext)
               prompt.set(prev)
             })
@@ -1846,16 +1867,21 @@ export default function Page() {
       const next = userMessages().find((item) => item.id > id)
       const prev = prompt.current().slice()
       const prevContext = prompt.context.items().slice()
+      const prevComments = comments.all().slice()
       const last = info()?.revert
 
       batch(() => {
         roll(sessionID, next ? { messageID: next.id } : undefined)
         if (next) {
-          clearPromptContext()
-          prompt.set(draft(next.id))
+          restoreComposerFromParts(sync.data.part[next.id]) || batch(() => {
+            clearPromptContext()
+            comments.clear()
+            prompt.set(draft(next.id))
+          })
           return
         }
         clearPromptContext()
+        comments.clear()
         prompt.reset()
       })
 
@@ -1877,6 +1903,7 @@ export default function Page() {
           roll(sessionID, last)
           if (params.id === sessionID) {
             batch(() => {
+              comments.replace(prevComments)
               restorePromptContext(prevContext)
               prompt.set(prev)
             })
