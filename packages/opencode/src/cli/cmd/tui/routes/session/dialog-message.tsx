@@ -16,6 +16,13 @@ export function DialogMessage(props: {
   const sdk = useSDK()
   const message = createMemo(() => sync.data.message[props.sessionID]?.find((x) => x.id === props.messageID))
   const route = useRoute()
+  const busy = createMemo(() => {
+    const status = sync.data.session_status?.[props.sessionID]
+    if (status?.type !== "idle") return true
+    return (sync.data.message[props.sessionID] ?? []).some(
+      (item) => item.role === "assistant" && typeof item.time.completed !== "number",
+    )
+  })
 
   return (
     <DialogSelect
@@ -25,11 +32,15 @@ export function DialogMessage(props: {
           title: "Revert",
           value: "session.revert",
           description: "undo messages and file changes",
-          onSelect: (dialog) => {
+          onSelect: async (dialog) => {
             const msg = message()
             if (!msg) return
 
-            sdk.client.session.revert({
+            if (busy()) {
+              await sdk.client.session.stop({ sessionID: props.sessionID })
+            }
+
+            await sdk.client.session.revert({
               sessionID: props.sessionID,
               messageID: msg.id,
             })
