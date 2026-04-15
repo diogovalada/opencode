@@ -16,8 +16,7 @@ import { useTerminal } from "@/context/terminal"
 import { showToast } from "@opencode-ai/ui/toast"
 import { findLast } from "@opencode-ai/util/array"
 import { createSessionTabs } from "@/pages/session/helpers"
-import { fromRequestParts } from "@/pages/session/pending-draft"
-import type { Part } from "@opencode-ai/sdk/v2/client"
+import { clearPromptContextItems, restoreComposerFromRequestParts } from "@/pages/session/pending-draft"
 import { type Session, UserMessage } from "@opencode-ai/sdk/v2"
 import { useSessionLayout } from "@/pages/session/session-layout"
 
@@ -89,39 +88,27 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     return sync.data.message[id] ?? []
   }
   const userMessages = () => messages().filter((m) => m.role === "user") as UserMessage[]
-  const clearPromptContext = () => {
-    for (const item of prompt.context.items()) {
-      prompt.context.remove(item.key)
-    }
-  }
-  const restorePromptContext = (items: ReturnType<typeof prompt.context.items>) => {
-    for (const item of items) {
-      prompt.context.add({
-        type: item.type,
-        path: item.path,
-        selection: item.selection,
-        comment: item.comment,
-        commentID: item.commentID,
-        commentOrigin: item.commentOrigin,
-        preview: item.preview,
-      })
-    }
-  }
   const restoreComposerFromParts = (parts: unknown[] | undefined) => {
-    if (!parts) return false
-    const restored = fromRequestParts({
-      parts: parts as Part[],
+    return restoreComposerFromRequestParts({
+      parts,
       directory: sdk.directory,
       attachmentName: language.t("common.attachment"),
       existingComments: comments.all(),
+      currentContextItems: () => prompt.context.items(),
+      removeContext: (key) => prompt.context.remove(key),
+      addContext: (item) =>
+        prompt.context.add({
+          type: item.type,
+          path: item.path,
+          selection: item.selection,
+          comment: item.comment,
+          commentID: item.commentID,
+          commentOrigin: item.commentOrigin,
+          preview: item.preview,
+        }),
+      replaceComments: (next) => comments.replace(next),
+      setPrompt: (next) => prompt.set(next),
     })
-    batch(() => {
-      clearPromptContext()
-      comments.replace(restored.comments)
-      restorePromptContext(restored.context)
-      prompt.set(restored.prompt)
-    })
-    return true
   }
   const visibleUserMessages = () => {
     const revert = info()?.revert?.messageID
@@ -378,7 +365,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         }
         if (params.id !== sessionID) return
         batch(() => {
-          clearPromptContext()
+          clearPromptContextItems(prompt.context.items(), (key) => prompt.context.remove(key))
           comments.clear()
           prompt.reset()
         })

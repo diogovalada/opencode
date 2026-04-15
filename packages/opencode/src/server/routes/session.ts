@@ -280,17 +280,10 @@ export const SessionRoutes = lazy(() =>
         },
       }),
       validator("param", SessionPending.ItemInput),
-      validator(
-        "query",
-        z.object({
-          editorID: z.string().optional(),
-        }),
-      ),
       async (c) => {
         const params = c.req.valid("param")
-        const query = c.req.valid("query")
         await Session.get(params.sessionID)
-        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.remove({ ...params, ...query })))
+        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.remove(params)))
         return c.json(pending)
       },
     )
@@ -380,40 +373,10 @@ export const SessionRoutes = lazy(() =>
       },
     )
     .post(
-      "/:sessionID/pending/:itemID/edit_start",
-      describeRoute({
-        summary: "Start editing a pending follow-up",
-        description: "Mark one pending follow-up as being edited and pause pending delivery.",
-        operationId: "session.pending_edit_start",
-        responses: {
-          200: {
-            description: "Updated pending follow-up state",
-            content: {
-              "application/json": {
-                schema: resolver(SessionPending.Info),
-              },
-            },
-          },
-          ...errors(400, 404, 409),
-        },
-      }),
-      validator("param", SessionPending.ItemInput),
-      validator("json", z.object({ editorID: z.string() })),
-      async (c) => {
-        const params = c.req.valid("param")
-        const body = c.req.valid("json")
-        await Session.get(params.sessionID)
-        const pending = await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) => svc.startEdit({ ...params, editorID: body.editorID })),
-        )
-        return c.json(pending)
-      },
-    )
-    .post(
       "/:sessionID/pending/:itemID/edit_commit",
       describeRoute({
         summary: "Save edits to a pending follow-up",
-        description: "Replace a pending follow-up draft and keep the scheduler paused until resume.",
+        description: "Replace a pending follow-up draft.",
         operationId: "session.pending_edit_commit",
         responses: {
           200: {
@@ -428,7 +391,7 @@ export const SessionRoutes = lazy(() =>
         },
       }),
       validator("param", SessionPending.ItemInput),
-      validator("json", z.object({ editorID: z.string(), draft: SessionPending.Draft })),
+      validator("json", z.object({ draft: SessionPending.Draft })),
       async (c) => {
         const params = c.req.valid("param")
         const body = c.req.valid("json")
@@ -437,42 +400,11 @@ export const SessionRoutes = lazy(() =>
           SessionPending.Service.use((pendingSvc) =>
             pendingSvc.commitEditResolved({
               ...params,
-              editorID: body.editorID,
               resolveDraft: SessionPrompt.Service.use((promptSvc) =>
                 promptSvc.snapshotPendingDraft(params.sessionID, body.draft),
               ),
             }),
           ),
-        )
-        return c.json(pending)
-      },
-    )
-    .post(
-      "/:sessionID/pending/:itemID/edit_cancel",
-      describeRoute({
-        summary: "Cancel editing a pending follow-up",
-        description: "End the active pending-edit session while keeping the scheduler paused.",
-        operationId: "session.pending_edit_cancel",
-        responses: {
-          200: {
-            description: "Updated pending follow-up state",
-            content: {
-              "application/json": {
-                schema: resolver(SessionPending.Info),
-              },
-            },
-          },
-          ...errors(400, 404, 409),
-        },
-      }),
-      validator("param", SessionPending.ItemInput),
-      validator("json", z.object({ editorID: z.string() })),
-      async (c) => {
-        const params = c.req.valid("param")
-        const body = c.req.valid("json")
-        await Session.get(params.sessionID)
-        const pending = await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) => svc.cancelEdit({ ...params, editorID: body.editorID })),
         )
         return c.json(pending)
       },

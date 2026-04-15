@@ -703,8 +703,6 @@ export type SessionPending = {
   canSteer: boolean
   paused: boolean
   blockedSteers: boolean
-  editing?: string
-  editingOwner?: string
   steer: Array<SessionPendingItem>
   queue: Array<SessionPendingItem>
 }
@@ -3642,7 +3640,6 @@ export type SessionPendingDeleteData = {
   query?: {
     directory?: string
     workspace?: string
-    editorID?: string
   }
   url: "/session/{sessionID}/pending/{itemID}"
 }
@@ -3776,46 +3773,8 @@ export type SessionPendingMoveLaneResponses = {
 
 export type SessionPendingMoveLaneResponse = SessionPendingMoveLaneResponses[keyof SessionPendingMoveLaneResponses]
 
-export type SessionPendingEditStartData = {
-  body?: {
-    editorID: string
-  }
-  path: {
-    sessionID: string
-    itemID: string
-  }
-  query?: {
-    directory?: string
-    workspace?: string
-  }
-  url: "/session/{sessionID}/pending/{itemID}/edit_start"
-}
-
-export type SessionPendingEditStartErrors = {
-  /**
-   * Bad request
-   */
-  400: BadRequestError
-  /**
-   * Not found
-   */
-  404: NotFoundError
-}
-
-export type SessionPendingEditStartError = SessionPendingEditStartErrors[keyof SessionPendingEditStartErrors]
-
-export type SessionPendingEditStartResponses = {
-  /**
-   * Updated pending follow-up state
-   */
-  200: SessionPending
-}
-
-export type SessionPendingEditStartResponse = SessionPendingEditStartResponses[keyof SessionPendingEditStartResponses]
-
 export type SessionPendingEditCommitData = {
   body?: {
-    editorID: string
     draft: SessionPendingDraft
   }
   path: {
@@ -3851,44 +3810,6 @@ export type SessionPendingEditCommitResponses = {
 
 export type SessionPendingEditCommitResponse =
   SessionPendingEditCommitResponses[keyof SessionPendingEditCommitResponses]
-
-export type SessionPendingEditCancelData = {
-  body?: {
-    editorID: string
-  }
-  path: {
-    sessionID: string
-    itemID: string
-  }
-  query?: {
-    directory?: string
-    workspace?: string
-  }
-  url: "/session/{sessionID}/pending/{itemID}/edit_cancel"
-}
-
-export type SessionPendingEditCancelErrors = {
-  /**
-   * Bad request
-   */
-  400: BadRequestError
-  /**
-   * Not found
-   */
-  404: NotFoundError
-}
-
-export type SessionPendingEditCancelError = SessionPendingEditCancelErrors[keyof SessionPendingEditCancelErrors]
-
-export type SessionPendingEditCancelResponses = {
-  /**
-   * Updated pending follow-up state
-   */
-  200: SessionPending
-}
-
-export type SessionPendingEditCancelResponse =
-  SessionPendingEditCancelResponses[keyof SessionPendingEditCancelResponses]
 
 export type SessionPendingResumeData = {
   body?: never

@@ -71,7 +71,6 @@ interface PromptInputProps {
     variant?: string
     baseDraft?: FollowupDraft["pendingBaseDraft"]
   }
-  onEditLoaded?: () => void
   onEditCancel?: () => Promise<FollowupActionResult> | FollowupActionResult
   onEditSubmit?: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
   submitBlockedReason?: string
@@ -1128,7 +1127,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           setCursorPosition(editorRef, promptLength(edit.prompt))
           queueScroll()
         })
-        props.onEditLoaded?.()
       },
       { defer: true },
     ),

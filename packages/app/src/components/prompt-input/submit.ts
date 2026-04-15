@@ -44,7 +44,6 @@ export type FollowupActionBlockReason =
   | "pending_unknown"
   | "mutation_in_flight"
   | "history_mutation_in_flight"
-  | "editing_other"
   | "editing_in_progress"
   | "editing_requires_empty_composer"
   | "blocked_by_pending"

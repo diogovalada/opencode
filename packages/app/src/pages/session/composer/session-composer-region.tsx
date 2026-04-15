@@ -83,7 +83,6 @@ export function SessionComposerRegion(props: {
     onAbort: () => void | (() => void)
     onEditCancel: () => Promise<FollowupActionResult> | FollowupActionResult
     onEditSubmit: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
-    onEditLoaded: () => void
   }
   revert?: {
     items: { id: string; text: string }[]
@@ -328,7 +327,6 @@ export function SessionComposerRegion(props: {
                       edit={props.followup?.edit}
                       submitBlockedReason={props.followup?.submitBlockedReason}
                       followupEnabled={props.followup?.followupEnabled}
-                      onEditLoaded={props.followup?.onEditLoaded}
                       onEditCancel={props.followup?.onEditCancel}
                       onEditSubmit={props.followup?.onEditSubmit}
                       shouldQueue={props.followup?.queue}

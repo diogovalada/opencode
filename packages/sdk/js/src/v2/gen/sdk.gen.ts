@@ -139,12 +139,8 @@ import type {
   SessionPendingDeleteErrors,
   SessionPendingDeleteResponses,
   SessionPendingDraft,
-  SessionPendingEditCancelErrors,
-  SessionPendingEditCancelResponses,
   SessionPendingEditCommitErrors,
   SessionPendingEditCommitResponses,
-  SessionPendingEditStartErrors,
-  SessionPendingEditStartResponses,
   SessionPendingErrors,
   SessionPendingLane,
   SessionPendingMoveAllSteersToQueueErrors,
@@ -1931,7 +1927,6 @@ export class Session2 extends HeyApiClient {
       itemID: string
       directory?: string
       workspace?: string
-      editorID?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -1944,7 +1939,6 @@ export class Session2 extends HeyApiClient {
             { in: "path", key: "itemID" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
-            { in: "query", key: "editorID" },
           ],
         },
       ],
@@ -2082,54 +2076,9 @@ export class Session2 extends HeyApiClient {
   }
 
   /**
-   * Start editing a pending follow-up
-   *
-   * Mark one pending follow-up as being edited and pause pending delivery.
-   */
-  public pendingEditStart<ThrowOnError extends boolean = false>(
-    parameters: {
-      sessionID: string
-      itemID: string
-      directory?: string
-      workspace?: string
-      editorID?: string
-    },
-    options?: Options<never, ThrowOnError>,
-  ) {
-    const params = buildClientParams(
-      [parameters],
-      [
-        {
-          args: [
-            { in: "path", key: "sessionID" },
-            { in: "path", key: "itemID" },
-            { in: "query", key: "directory" },
-            { in: "query", key: "workspace" },
-            { in: "body", key: "editorID" },
-          ],
-        },
-      ],
-    )
-    return (options?.client ?? this.client).post<
-      SessionPendingEditStartResponses,
-      SessionPendingEditStartErrors,
-      ThrowOnError
-    >({
-      url: "/session/{sessionID}/pending/{itemID}/edit_start",
-      ...options,
-      ...params,
-      headers: {
-        "Content-Type": "application/json",
-        ...options?.headers,
-        ...params.headers,
-      },
-    })
-  }
-
-  /**
    * Save edits to a pending follow-up
    *
-   * Replace a pending follow-up draft and keep the scheduler paused until resume.
+   * Replace a pending follow-up draft.
    */
   public pendingEditCommit<ThrowOnError extends boolean = false>(
     parameters: {
@@ -2137,7 +2086,6 @@ export class Session2 extends HeyApiClient {
       itemID: string
       directory?: string
       workspace?: string
-      editorID?: string
       draft?: SessionPendingDraft
     },
     options?: Options<never, ThrowOnError>,
@@ -2151,7 +2099,6 @@ export class Session2 extends HeyApiClient {
             { in: "path", key: "itemID" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
-            { in: "body", key: "editorID" },
             { in: "body", key: "draft" },
           ],
         },
@@ -2173,50 +2120,6 @@ export class Session2 extends HeyApiClient {
     })
   }
 
-  /**
-   * Cancel editing a pending follow-up
-   *
-   * End the active pending-edit session while keeping the scheduler paused.
-   */
-  public pendingEditCancel<ThrowOnError extends boolean = false>(
-    parameters: {
-      sessionID: string
-      itemID: string
-      directory?: string
-      workspace?: string
-      editorID?: string
-    },
-    options?: Options<never, ThrowOnError>,
-  ) {
-    const params = buildClientParams(
-      [parameters],
-      [
-        {
-          args: [
-            { in: "path", key: "sessionID" },
-            { in: "path", key: "itemID" },
-            { in: "query", key: "directory" },
-            { in: "query", key: "workspace" },
-            { in: "body", key: "editorID" },
-          ],
-        },
-      ],
-    )
-    return (options?.client ?? this.client).post<
-      SessionPendingEditCancelResponses,
-      SessionPendingEditCancelErrors,
-      ThrowOnError
-    >({
-      url: "/session/{sessionID}/pending/{itemID}/edit_cancel",
-      ...options,
-      ...params,
-      headers: {
-        "Content-Type": "application/json",
-        ...options?.headers,
-        ...params.headers,
-      },
-    })
-  }
 
   /**
    * Resume pending follow-ups

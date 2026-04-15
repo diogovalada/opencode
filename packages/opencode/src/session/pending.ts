@@ -211,8 +211,6 @@ export namespace SessionPending {
       canSteer: z.boolean(),
       paused: z.boolean(),
       blockedSteers: z.boolean(),
-      editing: z.string().optional(),
-      editingOwner: z.string().optional(),
       steer: z.array(Item),
       queue: z.array(Item),
     })
@@ -231,15 +229,9 @@ export namespace SessionPending {
     itemID: z.string(),
   })
 
-  export const RemoveInput = ItemInput.extend({
-    editorID: z.string().optional(),
-  })
+  export const RemoveInput = ItemInput
 
-  export const EditInput = ItemInput.extend({
-    editorID: z.string(),
-  })
-
-  export const CommitEditInput = EditInput.extend({
+  export const CommitEditInput = ItemInput.extend({
     draft: Draft,
   })
 
@@ -281,8 +273,6 @@ export namespace SessionPending {
       canSteer: info.canSteer,
       paused: info.paused,
       blockedSteers: info.blockedSteers,
-      editing: info.editing,
-      editingOwner: info.editingOwner,
       steer: info.steer.map(cloneItem),
       queue: info.queue.map(cloneItem),
     }
@@ -303,7 +293,6 @@ export namespace SessionPending {
       canSteer: false,
       paused: false,
       blockedSteers: false,
-      editingOwner: undefined,
       steer: [],
       queue: [],
     }
@@ -346,15 +335,12 @@ export namespace SessionPending {
     readonly moveUp: (input: z.infer<typeof ItemInput>) => Effect.Effect<Info>
     readonly moveDown: (input: z.infer<typeof ItemInput>) => Effect.Effect<Info>
     readonly moveLane: (input: z.infer<typeof MoveLaneInput>) => Effect.Effect<Info>
-    readonly startEdit: (input: z.infer<typeof EditInput>) => Effect.Effect<Info>
     readonly commitEdit: (input: z.infer<typeof CommitEditInput>) => Effect.Effect<Info>
     readonly commitEditResolved: <E, R>(input: {
       sessionID: SessionID
       itemID: string
-      editorID: string
       resolveDraft: Effect.Effect<Draft, E, R>
     }) => Effect.Effect<Info, E | InstanceType<typeof ConflictError>, R>
-    readonly cancelEdit: (input: z.infer<typeof EditInput>) => Effect.Effect<Info>
     readonly pause: (sessionID: SessionID, options?: { blockSteers?: boolean }) => Effect.Effect<Info>
     readonly beginStop: (sessionID: SessionID, options?: { blockSteers?: boolean }) => Effect.Effect<Info>
     readonly finishStop: (sessionID: SessionID) => Effect.Effect<Info>
@@ -601,18 +587,6 @@ export namespace SessionPending {
         }, { requireSteerAvailable: input.lane === "steer" })
       })
 
-      const startEdit = Effect.fn("SessionPending.startEdit")(function* (input: z.infer<typeof EditInput>) {
-        return yield* withLock(
-          input.sessionID,
-          Effect.gen(function* () {
-            const next = yield* currentEntry(input.sessionID)
-            const item = [...next.info.steer, ...next.info.queue].find((entry) => entry.id === input.itemID)
-            if (!item) throw conflict(input.sessionID, "Pending item not found")
-            return cloneInfo(next.info)
-          }),
-        )
-      })
-
       const commitEdit = Effect.fn("SessionPending.commitEdit")(function* (input: z.infer<typeof CommitEditInput>) {
         return yield* mutate(input.sessionID, (draft) => {
           const item = [...draft.info.steer, ...draft.info.queue].find((entry) => entry.id === input.itemID)
@@ -625,7 +599,6 @@ export namespace SessionPending {
       const commitEditResolved = Effect.fn("SessionPending.commitEditResolved")(function* <E, R>(input: {
         sessionID: SessionID
         itemID: string
-        editorID: string
         resolveDraft: Effect.Effect<Draft, E, R>
       }) {
         return yield* withLock(
@@ -637,19 +610,6 @@ export namespace SessionPending {
             item.draft = structuredClone(yield* input.resolveDraft)
             item.time.updated = Date.now()
             return yield* persist(input.sessionID, next)
-          }),
-        )
-      })
-
-      const cancelEdit = Effect.fn("SessionPending.cancelEdit")(function* (input: z.infer<typeof EditInput>) {
-        return yield* withLock(
-          input.sessionID,
-          Effect.gen(function* () {
-            const next = yield* currentEntry(input.sessionID)
-            if (![...next.info.steer, ...next.info.queue].some((entry) => entry.id === input.itemID)) {
-              throw conflict(input.sessionID, "Pending item not found")
-            }
-            return cloneInfo(next.info)
           }),
         )
       })
@@ -830,10 +790,8 @@ export namespace SessionPending {
         moveUp,
         moveDown,
         moveLane,
-        startEdit,
         commitEdit,
         commitEditResolved,
-        cancelEdit,
         pause,
         beginStop,
         finishStop,

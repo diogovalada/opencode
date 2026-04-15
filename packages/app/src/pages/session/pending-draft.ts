@@ -9,6 +9,7 @@ import { Identifier } from "@/utils/id"
 import { checksum } from "@opencode-ai/util/encode"
 import { extractPromptFromParts } from "@/utils/prompt"
 import { readCommentMetadata } from "@/utils/comment-note"
+import { batch } from "solid-js"
 
 const draftText = (prompt: Prompt) => prompt.map((part) => ("content" in part ? part.content : "")).join("")
 const draftImages = (prompt: Prompt) => prompt.filter((part): part is Extract<Prompt[number], { type: "image" }> => part.type === "image")
@@ -211,6 +212,61 @@ export function fromRequestParts(input: {
     context,
     comments: historyCommentsFromContext(context, input.existingComments),
   }
+}
+
+type RestoredComposerState = ReturnType<typeof fromRequestParts>
+
+export function clearPromptContextItems(
+  items: readonly Pick<ContextItem, "key">[],
+  remove: (key: string) => void,
+) {
+  for (const item of items) {
+    remove(item.key)
+  }
+}
+
+export function restorePromptContextItems(
+  items: readonly RestoredComposerState["context"][number][],
+  add: (item: Omit<RestoredComposerState["context"][number], "key">) => void,
+) {
+  for (const item of items) {
+    add({
+      type: item.type,
+      path: item.path,
+      selection: item.selection,
+      comment: item.comment,
+      commentID: item.commentID,
+      commentOrigin: item.commentOrigin,
+      preview: item.preview,
+    })
+  }
+}
+
+export function restoreComposerFromRequestParts(input: {
+  parts: unknown[] | undefined
+  directory: string
+  attachmentName: string
+  existingComments?: readonly Pick<LineComment, "id" | "file" | "selection" | "time">[]
+  currentContextItems: () => readonly Pick<ContextItem, "key">[]
+  removeContext: (key: string) => void
+  addContext: (item: Omit<RestoredComposerState["context"][number], "key">) => void
+  replaceComments: (comments: RestoredComposerState["comments"]) => void
+  setPrompt: (prompt: Prompt) => void
+}) {
+  if (!input.parts) return false
+  const restored = fromRequestParts({
+    parts: input.parts as Part[],
+    directory: input.directory,
+    attachmentName: input.attachmentName,
+    existingComments: input.existingComments,
+  })
+  batch(() => {
+    clearPromptContextItems(input.currentContextItems(), input.removeContext)
+    input.replaceComments(restored.comments)
+    restorePromptContextItems(restored.context, input.addContext)
+    input.setPrompt(restored.prompt)
+  })
+  return true
 }
 
 export function toPendingDraft(input: {

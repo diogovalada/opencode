@@ -200,7 +200,6 @@ describe("session action routes", () => {
             svc.commitEditResolved({
               sessionID: session.id,
               itemID,
-              editorID: "owner-b",
               resolveDraft: Effect.sync(() => {
                 resolved += 1
                 return {

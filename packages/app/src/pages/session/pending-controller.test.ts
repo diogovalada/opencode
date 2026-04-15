@@ -32,7 +32,6 @@ const base = (input: Partial<Parameters<typeof derivePendingControllerState>[0]>
   pendingKnowledge: "known" as const,
   pending: pending(),
   localEditID: undefined,
-  editorID: "editor-self",
   composerHasDraft: false,
   refreshInFlight: false,
   followupMutationInFlight: false,

@@ -21,7 +21,6 @@ export type PendingBlockReason =
   | "pending_unknown"
   | "mutation_in_flight"
   | "history_mutation_in_flight"
-  | "editing_other"
   | "editing_in_progress"
   | "editing_requires_empty_composer"
   | "blocked_by_pending"
@@ -56,7 +55,6 @@ export type PendingControllerInput = {
   pendingKnowledge: PendingKnowledge
   pending?: SessionPending
   localEditID?: string
-  editorID?: string
   composerHasDraft: boolean
   refreshInFlight: boolean
   followupMutationInFlight: boolean

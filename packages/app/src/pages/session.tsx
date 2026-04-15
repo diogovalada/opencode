@@ -1,5 +1,5 @@
 import type { Project, UserMessage, VcsFileDiff } from "@opencode-ai/sdk/v2"
-import type { Part, SessionPending, SessionPendingItem } from "@opencode-ai/sdk/v2/client"
+import type { SessionPending, SessionPendingItem } from "@opencode-ai/sdk/v2/client"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useMutation } from "@tanstack/solid-query"
 import {
@@ -64,7 +64,14 @@ import {
   getSteerSubmitBlockReason,
   getVisibleEditingItemID,
 } from "@/pages/session/pending-controller"
-import { fromPendingDraft, fromRequestParts, pendingDraftPreview, toPendingDraft } from "@/pages/session/pending-draft"
+import {
+  clearPromptContextItems,
+  fromPendingDraft,
+  pendingDraftPreview,
+  restoreComposerFromRequestParts,
+  restorePromptContextItems,
+  toPendingDraft,
+} from "@/pages/session/pending-draft"
 import { MessageTimeline } from "@/pages/session/message-timeline"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
 import { useSessionLayout } from "@/pages/session/session-layout"
@@ -78,11 +85,9 @@ import { diffs as list } from "@/utils/diffs"
 import { extractPromptFromParts } from "@/utils/prompt"
 import { same } from "@/utils/same"
 import { formatServerError } from "@/utils/server-errors"
-import { uuid } from "@/utils/uuid"
 
 const emptyUserMessages: UserMessage[] = []
 const emptyPending: SessionPending = { canSteer: false, paused: false, blockedSteers: false, steer: [], queue: [] }
-const pendingEditorStorageKey = "opencode.pending-editor-id"
 
 type ChangeMode = "git" | "branch" | "turn"
 type VcsMode = "git" | "branch"
@@ -331,21 +336,7 @@ function createSessionHistoryWindow(input: SessionHistoryWindowInput) {
   }
 }
 
-function getPendingEditorID() {
-  try {
-    if (typeof sessionStorage === "undefined") return uuid()
-    const existing = sessionStorage.getItem(pendingEditorStorageKey)
-    if (existing) return existing
-    const next = uuid()
-    sessionStorage.setItem(pendingEditorStorageKey, next)
-    return next
-  } catch {
-    return uuid()
-  }
-}
-
 export default function Page() {
-  const pendingEditorID = getPendingEditorID()
   const globalSync = useGlobalSync()
   const layout = useLayout()
   const local = useLocal()
@@ -573,7 +564,6 @@ export default function Page() {
     mutating: {} as Record<string, boolean | undefined>,
     historyMutating: {} as Record<string, boolean | undefined>,
     localEdit: {} as Record<string, string | undefined>,
-    editLoaded: {} as Record<string, string | undefined>,
     stopProjected: {} as Record<string, boolean | undefined>,
   })
 
@@ -1665,13 +1655,11 @@ export default function Page() {
   }
 
   const clearPromptContext = () => {
-    for (const item of prompt.context.items()) {
-      prompt.context.remove(item.key)
-    }
+    clearPromptContextItems(prompt.context.items(), (key) => prompt.context.remove(key))
   }
 
   const restorePromptContext = (items: ReturnType<typeof prompt.context.items>) => {
-    for (const item of items) {
+    restorePromptContextItems(items, (item) =>
       prompt.context.add({
         type: item.type,
         path: item.path,
@@ -1680,25 +1668,31 @@ export default function Page() {
         commentID: item.commentID,
         commentOrigin: item.commentOrigin,
         preview: item.preview,
-      })
-    }
+      }),
+    )
   }
 
   const restoreComposerFromParts = (parts: unknown[] | undefined) => {
-    if (!parts) return false
-    const restored = fromRequestParts({
-      parts: parts as Part[],
+    return restoreComposerFromRequestParts({
+      parts,
       directory: sdk.directory,
       attachmentName: language.t("common.attachment"),
       existingComments: comments.all(),
+      currentContextItems: () => prompt.context.items(),
+      removeContext: (key) => prompt.context.remove(key),
+      addContext: (item) =>
+        prompt.context.add({
+          type: item.type,
+          path: item.path,
+          selection: item.selection,
+          comment: item.comment,
+          commentID: item.commentID,
+          commentOrigin: item.commentOrigin,
+          preview: item.preview,
+        }),
+      replaceComments: (next) => comments.replace(next),
+      setPrompt: (next) => prompt.set(next),
     })
-    batch(() => {
-      clearPromptContext()
-      comments.replace(restored.comments)
-      restorePromptContext(restored.context)
-      prompt.set(restored.prompt)
-    })
-    return true
   }
 
   const isSteerUnavailableError = (error: unknown) =>
@@ -1926,7 +1920,6 @@ export default function Page() {
       pendingKnowledge: existingSession && !pendingStateKnown(sessionID) ? "unknown" : "known",
       pending: sessionID ? rawPendingState(sessionID) : emptyPending,
       localEditID: sessionID ? pendingUI.localEdit[sessionID] : undefined,
-      editorID: pendingEditorID,
       composerHasDraft: composerHasDraft(),
       refreshInFlight: sessionID ? !!pendingUI.loading[sessionID] : false,
       followupMutationInFlight: sessionID ? !!pendingUI.mutating[sessionID] : false,
@@ -1943,7 +1936,6 @@ export default function Page() {
   const blockedReasonText = (reason?: ReturnType<typeof getQueueSubmitBlockReason>) => {
     if (!reason) return
     switch (reason) {
-      case "editing_other":
       case "editing_in_progress":
       case "editing_requires_empty_composer":
         return language.t("session.followupDock.editingBlocked")
@@ -1995,10 +1987,7 @@ export default function Page() {
     if (!localEdit) return
     if (!pendingStateKnown(id)) return
     if (pendingItemByID(id, localEdit)) return
-    batch(() => {
-      setPendingUI("localEdit", id, undefined)
-      setPendingUI("editLoaded", id, undefined)
-    })
+    setPendingUI("localEdit", id, undefined)
   })
 
   const queueEnabled = createMemo(() => {
@@ -2110,10 +2099,7 @@ export default function Page() {
       () => sdk.client.session.pendingDelete({ sessionID, itemID }),
     )
     if (next.kind === "applied" && pendingUI.localEdit[sessionID] === itemID) {
-      batch(() => {
-        setPendingUI("localEdit", sessionID, undefined)
-        setPendingUI("editLoaded", sessionID, undefined)
-      })
+      setPendingUI("localEdit", sessionID, undefined)
     }
     return next
   }
@@ -2124,24 +2110,11 @@ export default function Page() {
     const blockReason = getStartEditBlockReason(pendingControllerInput(sessionID))
     if (blockReason) return pendingCoordinator.blocked(sessionID, blockReason)
     if (!pendingItemByID(sessionID, itemID)) return pendingCoordinator.blocked(sessionID, "blocked_by_pending")
-    batch(() => {
-      setPendingUI("localEdit", sessionID, itemID)
-      setPendingUI("editLoaded", sessionID, undefined)
-    })
+    setPendingUI("localEdit", sessionID, itemID)
     return {
       kind: "applied" as const,
       state: rawPendingState(sessionID),
     }
-  }
-
-  const clearFollowupEdit = () => {
-    const sessionID = params.id
-    const itemID = effectiveEditingID()
-    if (!sessionID || !itemID) return
-    batch(() => {
-      setPendingUI("localEdit", sessionID, itemID)
-      setPendingUI("editLoaded", sessionID, itemID)
-    })
   }
 
   const commitFollowupEdit = async (draft: FollowupDraft) => {
@@ -2156,7 +2129,6 @@ export default function Page() {
           sdk.client.session.pendingEditCommit({
             sessionID,
             itemID,
-            editorID: pendingEditorID,
             draft: toPendingDraft({
               draft,
               commandNames: sync.data.command.map((item) => item.name),
@@ -2165,17 +2137,11 @@ export default function Page() {
           }),
         { throwOnError: true },
       )
-      batch(() => {
-        setPendingUI("localEdit", sessionID, undefined)
-        setPendingUI("editLoaded", sessionID, undefined)
-      })
+      setPendingUI("localEdit", sessionID, undefined)
       return next
     } catch (err) {
       if (!isPendingConflictError(err)) throw err
-      batch(() => {
-        setPendingUI("localEdit", sessionID, undefined)
-        setPendingUI("editLoaded", sessionID, undefined)
-      })
+      setPendingUI("localEdit", sessionID, undefined)
       void pendingCoordinator.refresh(sessionID, { force: true })
       return pendingCoordinator.blocked(sessionID, "blocked_by_pending")
     }
@@ -2186,10 +2152,7 @@ export default function Page() {
     if (!sessionID || !pendingUI.localEdit[sessionID]) return pendingCoordinator.blocked(params.id ?? "", "blocked_by_pending")
     const blockReason = getEditCancelBlockReason(pendingControllerInput(sessionID))
     if (blockReason) return pendingCoordinator.blocked(sessionID, blockReason)
-    batch(() => {
-      setPendingUI("localEdit", sessionID, undefined)
-      setPendingUI("editLoaded", sessionID, undefined)
-    })
+    setPendingUI("localEdit", sessionID, undefined)
     return {
       kind: "applied" as const,
       state: rawPendingState(sessionID),
@@ -2505,7 +2468,6 @@ export default function Page() {
                     },
                     onEditCancel: cancelFollowupEdit,
                     onEditSubmit: commitFollowupEdit,
-                    onEditLoaded: clearFollowupEdit,
                   }
                 : undefined
             }
