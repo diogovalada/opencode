@@ -2223,12 +2223,16 @@ export default function Layout(props: ParentProps) {
                       </Button>
                     </div>
                     <div class="flex-1 min-h-0">
-                      <LocalWorkspace
-                        ctx={workspaceSidebarCtx}
-                        project={project()!}
-                        sortNow={sortNow}
-                        mobile={panelProps.mobile}
-                      />
+                      <Show when={project()}>
+                        {(item) => (
+                          <LocalWorkspace
+                            ctx={workspaceSidebarCtx}
+                            project={item()}
+                            sortNow={sortNow}
+                            mobile={panelProps.mobile}
+                          />
+                        )}
+                      </Show>
                     </div>
                   </>
                 }
@@ -2263,19 +2267,23 @@ export default function Layout(props: ParentProps) {
                         }}
                         class="size-full flex flex-col py-2 gap-4 overflow-y-auto no-scrollbar [overflow-anchor:none]"
                       >
-                        <SortableProvider ids={workspaces()}>
-                          <For each={workspaces()}>
-                            {(directory) => (
-                              <SortableWorkspace
-                                ctx={workspaceSidebarCtx}
-                                directory={directory}
-                                project={project()!}
-                                sortNow={sortNow}
-                                mobile={panelProps.mobile}
-                              />
-                            )}
-                          </For>
-                        </SortableProvider>
+                        <Show when={project()}>
+                          {(item) => (
+                            <SortableProvider ids={workspaces()}>
+                              <For each={workspaces()}>
+                                {(directory) => (
+                                  <SortableWorkspace
+                                    ctx={workspaceSidebarCtx}
+                                    directory={directory}
+                                    project={item()}
+                                    sortNow={sortNow}
+                                    mobile={panelProps.mobile}
+                                  />
+                                )}
+                              </For>
+                            </SortableProvider>
+                          )}
+                        </Show>
                       </div>
                       <DragOverlay>
                         <WorkspaceDragOverlay
