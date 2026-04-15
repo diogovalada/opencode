@@ -1824,9 +1824,9 @@ export default function Page() {
           if (result.data) merge(result.data)
         })
         .catch((err) => {
+          roll(input.sessionID, last)
           if (params.id === input.sessionID) {
             batch(() => {
-              roll(input.sessionID, last)
               restorePromptContext(prevContext)
               prompt.set(prev)
             })
@@ -1874,9 +1874,9 @@ export default function Page() {
           if (result.data) merge(result.data)
         })
         .catch((err) => {
+          roll(sessionID, last)
           if (params.id === sessionID) {
             batch(() => {
-              roll(sessionID, last)
               restorePromptContext(prevContext)
               prompt.set(prev)
             })
