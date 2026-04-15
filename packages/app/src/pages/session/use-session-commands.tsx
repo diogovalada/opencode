@@ -346,6 +346,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         if (result.data) {
           actions.mergeSession?.(result.data)
         }
+        if (params.id !== sessionID) return
         clearPromptContext()
         prompt.reset()
         const last = findLast(userMessages(), (x) => x.id >= revertMessageID)
@@ -357,6 +358,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       if (result.data) {
         actions.mergeSession?.(result.data)
       }
+      if (params.id !== sessionID) return
       const parts = sync.data.part[next.id]
       if (parts) {
         const restored = extractPromptFromParts(parts, { directory: sdk.directory })
