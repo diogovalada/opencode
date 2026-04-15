@@ -1537,9 +1537,12 @@ export default function Page() {
 
       const loaded = userMessages()
       if (loaded.length === 0) {
-        await waitForHistoryLoad()
-        if (!messagesReady()) continue
-        if (userMessages().length === 0 && !historyMore()) return
+        if (historyLoading()) {
+          await waitForHistoryLoad()
+          continue
+        }
+        if (!historyMore()) return
+        await sync.session.history.loadMore(sessionID)
         continue
       }
       if (loaded.some((item) => item.id === revertID)) return
@@ -1601,8 +1604,12 @@ export default function Page() {
       ([sessionID, revertID, ready, loading]) => {
         if (!sessionID || !revertID || !ready || loading) return
         const oldestLoaded = userMessages()[0]?.id
-        if (!oldestLoaded || oldestLoaded <= revertID) return
-        if (!historyMore()) return
+        if (!oldestLoaded) {
+          if (!historyMore()) return
+          void sync.session.history.loadMore(sessionID)
+          return
+        }
+        if (oldestLoaded <= revertID || !historyMore()) return
         void sync.session.history.loadMore(sessionID)
       },
       { defer: true },

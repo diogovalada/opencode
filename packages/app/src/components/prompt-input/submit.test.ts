@@ -36,12 +36,16 @@ let commentItems: Array<{ file: string; comment: string; selection: { start: num
 let commandHandler:
   | ((input: { sessionID: string; command: string; arguments: string; parts: unknown[] }) => Promise<{ data: undefined }>)
   | undefined
+let promptAsyncHandler:
+  | ((input: { sessionID: string; messageID: string; parts: unknown[] }) => Promise<{ data: undefined }>)
+  | undefined
 
 let promptValue: Prompt = [{ type: "text", content: "ls", start: 0, end: 2 }]
 let promptResetCalls = 0
 const promptSetCalls: Array<{ prompt: Prompt; cursor?: number }> = []
 let commentClearCalls = 0
 let rejectCommand: ((error: unknown) => void) | undefined
+let rejectPromptAsync: ((error: unknown) => void) | undefined
 
 const clientFor = (directory: string) => {
   createdClients.push(directory)
@@ -61,7 +65,10 @@ const clientFor = (directory: string) => {
         return { data: undefined }
       },
       prompt: async () => ({ data: undefined }),
-      promptAsync: async () => ({ data: undefined }),
+      promptAsync: async (input: { sessionID: string; messageID: string; parts: unknown[] }) => {
+        if (promptAsyncHandler) return promptAsyncHandler(input)
+        return { data: undefined }
+      },
       command: async (input: { sessionID: string; command: string; arguments: string; parts: unknown[] }) => {
         sentCommands.push({ directory, command: input.command, arguments: input.arguments })
         if (commandHandler) return commandHandler(input)
@@ -273,7 +280,9 @@ beforeEach(() => {
   contextItems = []
   commentItems = []
   commandHandler = undefined
+  promptAsyncHandler = undefined
   rejectCommand = undefined
+  rejectPromptAsync = undefined
 })
 
 describe("prompt submit worktree selection", () => {
@@ -754,6 +763,50 @@ describe("custom slash command cleanup", () => {
     commentItems = [{ id: "c2", file: "src/next.ts", comment: "new note", time: 2, selection: { start: 2, end: 2 } }]
 
     rejectCommand?.(new Error("boom"))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(promptValue).toEqual([{ type: "text", content: "new draft", start: 0, end: 9 }])
+    expect(contextItems).toEqual([{ key: "ctx:new", type: "file", path: "src/next.ts", comment: "new note" }])
+    expect(commentItems.map((item) => ({ file: item.file, comment: item.comment }))).toEqual([
+      { file: "src/next.ts", comment: "new note" },
+    ])
+  })
+
+  test("does not overwrite a newer draft when a foreground async send fails later", async () => {
+    params = { id: "session-1" }
+    promptValue = [{ type: "text", content: "hello", start: 0, end: 5 }]
+    contextItems = [{ key: "ctx:file", type: "file", path: "src/app.ts", comment: "look here" }]
+    commentItems = [{ id: "c1", file: "src/app.ts", comment: "look here", time: 1, selection: { start: 1, end: 1 } }]
+    promptAsyncHandler = () =>
+      new Promise((_, reject) => {
+        rejectPromptAsync = reject
+      })
+
+    const submit = createPromptSubmit({
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 1,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => false,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: (mode) => setModeCalls.push(mode),
+      setPopover: (popover) => setPopoverCalls.push(popover),
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    promptValue = [{ type: "text", content: "new draft", start: 0, end: 9 }]
+    contextItems = [{ key: "ctx:new", type: "file", path: "src/next.ts", comment: "new note" }]
+    commentItems = [{ id: "c2", file: "src/next.ts", comment: "new note", time: 2, selection: { start: 2, end: 2 } }]
+
+    rejectPromptAsync?.(new Error("boom"))
     await Promise.resolve()
     await Promise.resolve()
 

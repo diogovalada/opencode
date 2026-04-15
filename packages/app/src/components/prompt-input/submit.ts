@@ -483,6 +483,36 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       restoreInput()
     }
 
+    const restoreAsyncSendState = () => {
+      const currentParts = prompt.current()
+      if (draftText(currentParts).trim().length > 0 || draftImages(currentParts).length > 0) return
+
+      const expectedContextKeys = context.filter((item) => !commentItems.some((comment) => comment.key === item.key)).map((item) => item.key)
+      const currentContextKeys = prompt.context.items().map((item) => item.key)
+      if (
+        currentContextKeys.length !== expectedContextKeys.length ||
+        currentContextKeys.some((key, index) => key !== expectedContextKeys[index])
+      ) {
+        return
+      }
+
+      const liveComments = comments.all()
+      if (
+        liveComments.length !== currentComments.length ||
+        liveComments.some(
+          (item, index) =>
+            item.id !== currentComments[index]?.id ||
+            item.file !== currentComments[index]?.file ||
+            item.comment !== currentComments[index]?.comment,
+        )
+      ) {
+        return
+      }
+
+      restoreCommentItems(commentItems)
+      restoreInput()
+    }
+
     if (editingID && mode === "shell") {
       input.setMode("normal")
       restoreInput()
@@ -689,8 +719,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         description: errorMessage(err),
       })
       removeOptimisticMessage()
-      restoreCommentItems(commentItems)
-      restoreInput()
+      restoreAsyncSendState()
     })
   }
 

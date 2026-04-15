@@ -153,6 +153,18 @@ describe("pending controller", () => {
     ).toBeUndefined()
   })
 
+  test("deleting the foreign-edited item remains blocked", () => {
+    expect(
+      getPendingItemActionBlockReason(
+        base({
+          pending: pending({ editing: "item-1", editingOwner: "editor-other" }),
+        }),
+        "delete",
+        "item-1",
+      ),
+    ).toBe("editing_other")
+  })
+
   test("T10 busy can steer enables both queue and steer submits", () => {
     const state = derivePendingControllerState(
       base({

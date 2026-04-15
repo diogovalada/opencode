@@ -1151,6 +1151,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const { addAttachments, removeAttachment, handlePaste } = createPromptAttachments({
     editor: () => editorRef,
     isDialogActive: () => !!dialog.active,
+    blocked: followupPending,
     setDraggingType: (type) => setStore("draggingType", type),
     focusEditor: () => {
       editorRef.focus()
