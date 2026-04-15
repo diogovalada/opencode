@@ -61,6 +61,24 @@ const pendingPathFromUrl = (url: string) => {
   return decoded.replace(/^\/([A-Za-z]:)/, "$1")
 }
 
+const pendingAbsolutePath = (directory: string | undefined, path: string) => {
+  if (!directory) return path
+  if (path.startsWith("/")) return path
+  if (/^[A-Za-z]:[\\/]/.test(path) || /^[A-Za-z]:$/.test(path)) return path
+  if (path.startsWith("\\\\") || path.startsWith("//")) return path
+  return `${directory.replace(/[\\/]+$/, "")}/${path}`
+}
+
+const pendingCommentMention = /(^|[\s([{"'])@(\S+)/g
+
+const pendingCommentMentionPaths = (comment: string) => {
+  return Array.from(comment.matchAll(pendingCommentMention)).flatMap((match) => {
+    const path = (match[2] ?? "").replace(/[.,!?;:)}\]"']+$/, "")
+    if (!path) return []
+    return [path]
+  })
+}
+
 const pendingContextKey = (path: string, selection?: FileSelection, comment?: string, commentID?: string) => {
   const serialized = JSON.stringify({
     path,
@@ -86,8 +104,12 @@ const pendingPromptPartKey = (part: Prompt[number]) =>
     }),
   )
 
-const promptContextFromPendingParts = (parts: Part[], options?: { includeFileParts?: boolean }) => {
+const promptContextFromPendingParts = (
+  parts: Part[],
+  options?: { includeFileParts?: boolean; directory?: string },
+) => {
   const items = new Map<string, FileContextItem & { key: string }>()
+  const commentFilePaths = new Set<string>()
   const samePathSelection = (
     leftPath: string,
     leftSelection?: FileSelection,
@@ -118,6 +140,10 @@ const promptContextFromPendingParts = (parts: Part[], options?: { includeFilePar
     if (part.type === "text") {
       const meta = readCommentMetadata(part.metadata)
       if (!meta) continue
+      commentFilePaths.add(pendingAbsolutePath(options?.directory, meta.path))
+      for (const mentionPath of pendingCommentMentionPaths(meta.comment)) {
+        commentFilePaths.add(pendingAbsolutePath(options?.directory, mentionPath))
+      }
       const item = ensure(meta.path, meta.selection, meta.comment, meta.commentID)
       item.comment = meta.comment
       item.commentID = meta.commentID
@@ -131,6 +157,7 @@ const promptContextFromPendingParts = (parts: Part[], options?: { includeFilePar
     if (part.url.startsWith("data:")) continue
     if (part.source?.text) continue
     const path = pendingPathFromUrl(part.url)
+    if (commentFilePaths.has(path)) continue
     const selection = pendingSelectionFromUrl(part.url)
     if ([...items.values()].some((item) => samePathSelection(item.path, item.selection, path, selection))) continue
     ensure(path, selection)
@@ -178,7 +205,7 @@ export function fromRequestParts(input: {
   attachmentName: string
   existingComments?: readonly Pick<LineComment, "id" | "file" | "selection" | "time">[]
 }) {
-  const context = promptContextFromPendingParts(input.parts)
+  const context = promptContextFromPendingParts(input.parts, { directory: input.directory })
   return {
     prompt: pendingRequestPrompt(input.parts, input.directory, input.attachmentName) as Prompt,
     context,
@@ -294,6 +321,7 @@ export function fromPendingDraft(input: {
     )
     const missingContext = promptContextFromPendingParts(draft.request.parts as Part[], {
       includeFileParts: false,
+      directory,
     }).filter((item) => {
       const key = pendingContextKey(item.path, item.selection, item.comment, item.commentID)
       if (seenContext.has(key)) return false

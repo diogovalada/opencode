@@ -1,4 +1,5 @@
 import { useNavigate } from "@solidjs/router"
+import { batch } from "solid-js"
 import { useCommand, type CommandOption } from "@/context/command"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { previewSelectedLines } from "@opencode-ai/ui/pierre/selection-bridge"

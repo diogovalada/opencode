@@ -1847,6 +1847,7 @@ export default function Page() {
           roll(input.sessionID, last)
           if (params.id === input.sessionID) {
             batch(() => {
+              clearPromptContext()
               comments.replace(prevComments)
               restorePromptContext(prevContext)
               prompt.set(prev)
@@ -1903,6 +1904,7 @@ export default function Page() {
           roll(sessionID, last)
           if (params.id === sessionID) {
             batch(() => {
+              clearPromptContext()
               comments.replace(prevComments)
               restorePromptContext(prevContext)
               prompt.set(prev)

@@ -28,7 +28,7 @@ describe("fromRequestParts", () => {
           startChar: 0,
           endChar: 0,
         },
-        comment: "look here",
+        comment: "look here @src/other.ts",
         commentID: "comment-1",
         commentOrigin: "review" as const,
         preview: "preview lines",
@@ -60,42 +60,40 @@ describe("fromRequestParts", () => {
     })
 
     expect(restored.prompt).toEqual(prompt)
-    expect(restored.context).toEqual(
-      expect.arrayContaining([
-        {
-          key: expect.any(String),
-          type: "file",
-          path: "/repo/src/app.ts",
-          selection: {
-            startLine: 3,
-            endLine: 6,
-            startChar: 0,
-            endChar: 0,
-          },
+    expect(restored.context).toEqual([
+      {
+        key: expect.any(String),
+        type: "file",
+        path: "/repo/src/app.ts",
+        selection: {
+          startLine: 3,
+          endLine: 6,
+          startChar: 0,
+          endChar: 0,
         },
-        {
-          key: expect.any(String),
-          type: "file",
-          path: "src/review.ts",
-          selection: {
-            startLine: 10,
-            endLine: 12,
-            startChar: 0,
-            endChar: 0,
-          },
-          comment: "look here",
-          commentID: "comment-1",
-          commentOrigin: "review",
-          preview: "preview lines",
+      },
+      {
+        key: expect.any(String),
+        type: "file",
+        path: "src/review.ts",
+        selection: {
+          startLine: 10,
+          endLine: 12,
+          startChar: 0,
+          endChar: 0,
         },
-      ]),
-    )
+        comment: "look here @src/other.ts",
+        commentID: "comment-1",
+        commentOrigin: "review",
+        preview: "preview lines",
+      },
+    ])
     expect(restored.comments).toEqual([
       {
         id: "comment-1",
         file: "src/review.ts",
         selection: { start: 10, end: 12 },
-        comment: "look here",
+        comment: "look here @src/other.ts",
         time: 42,
       },
     ])
