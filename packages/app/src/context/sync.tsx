@@ -463,7 +463,8 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
 
             const hasSession = Binary.search(store.session, sessionID, (s) => s.id).found
             const cached = store.message[sessionID] !== undefined && meta.limit[key] !== undefined
-            if (cached && hasSession && !opts?.force) return
+            const hasPending = store.session_pending[sessionID] !== undefined
+            if (cached && hasSession && hasPending && !opts?.force) return
 
             const limit = meta.limit[key] ?? initialMessagePageSize
             const sessionReq =

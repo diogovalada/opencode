@@ -19,14 +19,23 @@ const optimisticSeeded: boolean[] = []
 const storedSessions: Record<string, Array<{ id: string; title?: string }>> = {}
 const promoted: Array<{ directory: string; sessionID: string }> = []
 const sentShell: string[] = []
+const sentCommands: Array<{ directory: string; command: string; arguments: string }> = []
 const syncedDirectories: string[] = []
 const setModeCalls: string[] = []
 const setPopoverCalls: Array<"at" | "slash" | null> = []
 const followupPendingCalls: boolean[] = []
+const replacedCommentSnapshots: Array<Array<{ file: string; comment: string }>> = []
 
 let params: { id?: string } = {}
 let selected = "/repo/worktree-a"
 let variant: string | undefined
+let availableCommands: Array<{ name: string }> = []
+let contextItems: Array<{ key: string; type: string; path?: string; comment?: string }> = []
+let commentItems: Array<{ file: string; comment: string; selection: { start: number; end: number }; id: string; time: number }> =
+  []
+let commandHandler:
+  | ((input: { sessionID: string; command: string; arguments: string; parts: unknown[] }) => Promise<{ data: undefined }>)
+  | undefined
 
 let promptValue: Prompt = [{ type: "text", content: "ls", start: 0, end: 2 }]
 let promptResetCalls = 0
@@ -52,7 +61,11 @@ const clientFor = (directory: string) => {
       },
       prompt: async () => ({ data: undefined }),
       promptAsync: async () => ({ data: undefined }),
-      command: async () => ({ data: undefined }),
+      command: async (input: { sessionID: string; command: string; arguments: string; parts: unknown[] }) => {
+        sentCommands.push({ directory, command: input.command, arguments: input.arguments })
+        if (commandHandler) return commandHandler(input)
+        return { data: undefined }
+      },
       abort: async () => ({ data: undefined }),
     },
     worktree: {
@@ -119,17 +132,29 @@ beforeAll(async () => {
         promptSetCalls.push({ prompt: value, cursor })
       },
       context: {
-        add: () => undefined,
-        remove: () => undefined,
-        items: () => [],
+        add: (item: { key?: string; type: string; path?: string; comment?: string }) => {
+          const key = item.key ?? `${item.type}:${item.path ?? item.comment ?? contextItems.length}`
+          if (contextItems.find((value) => value.key === key)) return
+          contextItems.push({ key, ...item })
+        },
+        remove: (key: string) => {
+          contextItems = contextItems.filter((item) => item.key !== key)
+        },
+        items: () => contextItems,
       },
     }),
   }))
 
   mock.module("@/context/comments", () => ({
     useComments: () => ({
+      all: () => commentItems,
+      replace: (items: typeof commentItems) => {
+        commentItems = items.map((item) => ({ ...item, selection: { ...item.selection } }))
+        replacedCommentSnapshots.push(commentItems.map((item) => ({ file: item.file, comment: item.comment })))
+      },
       clear: () => {
         commentClearCalls += 1
+        commentItems = []
       },
     }),
   }))
@@ -158,7 +183,7 @@ beforeAll(async () => {
 
   mock.module("@/context/sync", () => ({
     useSync: () => ({
-      data: { command: [] },
+      data: { command: availableCommands },
       session: {
         optimistic: {
           add: (value: {
@@ -238,7 +263,13 @@ beforeEach(() => {
   setModeCalls.length = 0
   setPopoverCalls.length = 0
   followupPendingCalls.length = 0
+  sentCommands.length = 0
+  replacedCommentSnapshots.length = 0
   for (const key of Object.keys(storedSessions)) delete storedSessions[key]
+  availableCommands = []
+  contextItems = []
+  commentItems = []
+  commandHandler = undefined
 })
 
 describe("prompt submit worktree selection", () => {
@@ -605,5 +636,81 @@ describe("followup result handling", () => {
     expect(steerCalls).toBe(1)
     expect(promptResetCalls).toBe(1)
     expect(commentClearCalls).toBe(1)
+  })
+})
+
+describe("custom slash command cleanup", () => {
+  test("clears consumed context and comments after a successful custom command submit", async () => {
+    params = { id: "session-1" }
+    availableCommands = [{ name: "fix" }]
+    promptValue = [{ type: "text", content: "/fix arg", start: 0, end: 8 }]
+    contextItems = [{ key: "ctx:file", type: "file", path: "src/app.ts", comment: "look here" }]
+    commentItems = [{ id: "c1", file: "src/app.ts", comment: "look here", time: 1, selection: { start: 1, end: 1 } }]
+
+    const submit = createPromptSubmit({
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 1,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => false,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: (mode) => setModeCalls.push(mode),
+      setPopover: (popover) => setPopoverCalls.push(popover),
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    expect(sentCommands).toEqual([{ directory: "/repo/main", command: "fix", arguments: "arg" }])
+    expect(promptResetCalls).toBe(1)
+    expect(commentClearCalls).toBe(1)
+    expect(contextItems).toEqual([])
+    expect(commentItems).toEqual([])
+  })
+
+  test("restores consumed context and comments if a custom command submit fails", async () => {
+    params = { id: "session-1" }
+    availableCommands = [{ name: "fix" }]
+    promptValue = [{ type: "text", content: "/fix arg", start: 0, end: 8 }]
+    contextItems = [{ key: "ctx:file", type: "file", path: "src/app.ts", comment: "look here" }]
+    commentItems = [{ id: "c1", file: "src/app.ts", comment: "look here", time: 1, selection: { start: 1, end: 1 } }]
+    commandHandler = async () => {
+      throw new Error("boom")
+    }
+
+    const submit = createPromptSubmit({
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 1,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => false,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: (mode) => setModeCalls.push(mode),
+      setPopover: (popover) => setPopoverCalls.push(popover),
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(sentCommands).toEqual([{ directory: "/repo/main", command: "fix", arguments: "arg" }])
+    expect(promptResetCalls).toBe(1)
+    expect(commentClearCalls).toBe(1)
+    expect(replacedCommentSnapshots).toEqual([[{ file: "src/app.ts", comment: "look here" }]])
+    expect(contextItems).toEqual([{ key: "ctx:file", type: "file", path: "src/app.ts", comment: "look here" }])
+    expect(commentItems.map((item) => ({ file: item.file, comment: item.comment }))).toEqual([
+      { file: "src/app.ts", comment: "look here" },
+    ])
   })
 })

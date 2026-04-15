@@ -259,18 +259,18 @@ describe("pending controller", () => {
     expect(state.mode).toBe("hydratingExisting")
   })
 
-  test("self-owned server edit without matching local edit is not foreign edit", () => {
+  test("self-owned server edit without matching local edit is still treated as self edit", () => {
     const state = derivePendingControllerState(
       base({
         pending: pending({ editing: "item-1", editingOwner: "editor-self" }),
         localEditID: undefined,
       }),
     )
-    expect(state.editAxis).toBe("none")
-    expect(state.mode).toBe("idleClear")
+    expect(state.editAxis).toBe("editingSelf")
+    expect(state.mode).toBe("editingSelfIdle")
   })
 
-  test("visible editing item hides self-owned server edit until local edit is adopted", () => {
+  test("visible editing item falls back to the server-owned self edit when local edit is not adopted yet", () => {
     expect(
       getVisibleEditingItemID(
         base({
@@ -278,7 +278,7 @@ describe("pending controller", () => {
           localEditID: undefined,
         }),
       ),
-    ).toBeUndefined()
+    ).toBe("item-1")
   })
 
   test("visible editing item tracks foreign edit ownership", () => {
@@ -323,6 +323,19 @@ describe("pending controller", () => {
         }),
         "move",
         "item-1",
+      ),
+    ).toBe("editing_in_progress")
+  })
+
+  test("moving a different item is also blocked while a self-owned edit is active", () => {
+    expect(
+      getPendingItemActionBlockReason(
+        base({
+          pending: pending({ editing: "item-1", editingOwner: "editor-self" }),
+          localEditID: undefined,
+        }),
+        "move",
+        "item-2",
       ),
     ).toBe("editing_in_progress")
   })

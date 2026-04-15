@@ -1521,6 +1521,22 @@ export default function Page() {
     scroller: () => scroller,
   })
 
+  const ensureRevertBoundaryLoaded = async (sessionID: string) => {
+    while (params.id === sessionID) {
+      const revertID = revertMessageID()
+      if (!revertID) return
+
+      const loaded = userMessages()
+      if (loaded.some((item) => item.id === revertID)) return
+
+      const oldestLoaded = loaded[0]?.id
+      if (!oldestLoaded || oldestLoaded <= revertID) return
+      if (historyLoading() || !historyMore()) return
+
+      await sync.session.history.loadMore(sessionID)
+    }
+  }
+
   fill = () => {
     if (fillFrame !== undefined) return
 
@@ -1555,6 +1571,20 @@ export default function Page() {
         if (!id || !ready || loading || scrolled) return
         if (start <= 0 && !more) return
         fill()
+      },
+      { defer: true },
+    ),
+  )
+
+  createEffect(
+    on(
+      () => [params.id, revertMessageID(), messagesReady(), historyLoading()] as const,
+      ([sessionID, revertID, ready, loading]) => {
+        if (!sessionID || !revertID || !ready || loading) return
+        const oldestLoaded = userMessages()[0]?.id
+        if (!oldestLoaded || oldestLoaded <= revertID) return
+        if (!historyMore()) return
+        void sync.session.history.loadMore(sessionID)
       },
       { defer: true },
     ),
@@ -1780,6 +1810,7 @@ export default function Page() {
     mutationFn: async (id: string) => {
       const sessionID = params.id
       if (!sessionID) return
+      await ensureRevertBoundaryLoaded(sessionID)
 
       const next = userMessages().find((item) => item.id > id)
       const prev = prompt.current().slice()
@@ -1877,6 +1908,7 @@ export default function Page() {
     review: reviewTab,
     historyMutationBlocked,
     runHistoryMutation: withHistoryMutation,
+    ensureRevertBoundaryLoaded,
   })
 
   const editingFollowup = createMemo(() => {

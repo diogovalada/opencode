@@ -113,8 +113,7 @@ const networkAxis = (input: PendingControllerInput): PendingNetworkAxis => {
 
 const editAxis = (input: PendingControllerInput, pending?: SessionPending): PendingEditAxis => {
   if (!pending?.editing) return "none"
-  if (pending.editing === input.localEditID && pending.editingOwner === input.editorID) return "editingSelf"
-  if (pending.editingOwner === input.editorID) return "none"
+  if (pending.editingOwner === input.editorID) return "editingSelf"
   return "editingOther"
 }
 
@@ -122,7 +121,7 @@ export const getVisibleEditingItemID = (input: PendingControllerInput): string |
   const effectivePending = projectedPending(input)
   switch (editAxis(input, effectivePending)) {
     case "editingSelf":
-      return input.localEditID
+      return input.localEditID ?? effectivePending?.editing
     case "editingOther":
       return effectivePending?.editing
     default:
@@ -282,7 +281,7 @@ export const getPendingItemActionBlockReason = (
   if (net === "mutating") return "mutation_in_flight"
   if (input.pendingKnowledge === "unknown") return "pending_unknown"
   if (edit === "editingOther") return "editing_other"
-  if (action === "move" && edit === "editingSelf" && effectivePending?.editing === itemID) return "editing_in_progress"
+  if (action === "move" && edit === "editingSelf") return "editing_in_progress"
   return undefined
 }
 

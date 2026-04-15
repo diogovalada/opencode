@@ -437,6 +437,10 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       variant,
       pendingBaseDraft: input.edit?.()?.baseDraft,
     }
+    const currentComments = comments.all().map((item) => ({
+      ...item,
+      selection: { ...item.selection },
+    }))
 
     const clearInput = () => {
       prompt.reset()
@@ -461,6 +465,15 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         setCursorPosition(editor, input.promptLength(currentPrompt))
         input.queueScroll()
       })
+    }
+
+    const restoreDraftState = () => {
+      clearContext()
+      for (const item of context) {
+        prompt.context.add(item)
+      }
+      comments.replace(currentComments)
+      restoreInput()
     }
 
     if (editingID && mode === "shell") {
@@ -556,7 +569,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           sessionID: session.id,
           sessionDirectory,
         })
-        clearInput()
+        clearDraftState()
         client.session
           .command({
             sessionID: session.id,
@@ -572,7 +585,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               title: language.t("prompt.toast.commandSendFailed.title"),
               description: formatServerError(err, language.t, language.t("common.requestFailed")),
             })
-            restoreInput()
+            restoreDraftState()
           })
         return
       }
