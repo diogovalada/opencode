@@ -1824,11 +1824,13 @@ export default function Page() {
           if (result.data) merge(result.data)
         })
         .catch((err) => {
-          batch(() => {
-            roll(input.sessionID, last)
-            restorePromptContext(prevContext)
-            prompt.set(prev)
-          })
+          if (params.id === input.sessionID) {
+            batch(() => {
+              roll(input.sessionID, last)
+              restorePromptContext(prevContext)
+              prompt.set(prev)
+            })
+          }
           fail(err)
         })
     },
@@ -1872,11 +1874,13 @@ export default function Page() {
           if (result.data) merge(result.data)
         })
         .catch((err) => {
-          batch(() => {
-            roll(sessionID, last)
-            restorePromptContext(prevContext)
-            prompt.set(prev)
-          })
+          if (params.id === sessionID) {
+            batch(() => {
+              roll(sessionID, last)
+              restorePromptContext(prevContext)
+              prompt.set(prev)
+            })
+          }
           fail(err)
         })
     },
