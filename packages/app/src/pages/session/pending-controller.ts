@@ -280,6 +280,7 @@ export const getPendingItemActionBlockReason = (
   if (net === "historyMutating") return "history_mutation_in_flight"
   if (net === "mutating") return "mutation_in_flight"
   if (input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (action === "delete") return undefined
   if (edit === "editingOther") return "editing_other"
   if (action === "move" && edit === "editingSelf") return "editing_in_progress"
   return undefined

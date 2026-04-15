@@ -507,7 +507,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       title: language.t("prompt.action.attachFile"),
       category: language.t("command.category.file"),
       keybind: "mod+u",
-      disabled: store.mode !== "normal",
+      disabled: store.mode !== "normal" || followupPending(),
       onSelect: pick,
     },
     {
@@ -1501,6 +1501,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               accept={ACCEPTED_FILE_TYPES.join(",")}
               class="hidden"
               onChange={(e) => {
+                if (followupPending()) {
+                  e.currentTarget.value = ""
+                  return
+                }
                 const list = e.currentTarget.files
                 if (list) void addAttachments(Array.from(list))
                 e.currentTarget.value = ""

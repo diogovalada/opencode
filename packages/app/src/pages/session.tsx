@@ -1536,6 +1536,12 @@ export default function Page() {
       }
 
       const loaded = userMessages()
+      if (loaded.length === 0) {
+        await waitForHistoryLoad()
+        if (!messagesReady()) continue
+        if (userMessages().length === 0 && !historyMore()) return
+        continue
+      }
       if (loaded.some((item) => item.id === revertID)) return
 
       const oldestLoaded = loaded[0]?.id
@@ -1591,7 +1597,7 @@ export default function Page() {
 
   createEffect(
     on(
-      () => [params.id, revertMessageID(), messagesReady(), historyLoading()] as const,
+      () => [params.id, revertMessageID(), messagesReady(), historyLoading(), historyMore(), userMessages()[0]?.id] as const,
       ([sessionID, revertID, ready, loading]) => {
         if (!sessionID || !revertID || !ready || loading) return
         const oldestLoaded = userMessages()[0]?.id
@@ -1959,6 +1965,21 @@ export default function Page() {
     const localEdit = pendingUI.localEdit[id]
     if (!localEdit) return
     if (!pendingStateKnown(id)) return
+    const pending = pendingController().effectivePending
+    if (!pending?.editing || pending.editingOwner !== pendingEditorID) return
+    if (pending.editing === localEdit) return
+    batch(() => {
+      setPendingUI("localEdit", id, undefined)
+      setPendingUI("editLoaded", id, undefined)
+    })
+  })
+
+  createEffect(() => {
+    const id = params.id
+    if (!id) return
+    const localEdit = pendingUI.localEdit[id]
+    if (!localEdit) return
+    if (!pendingStateKnown(id)) return
     if (pendingController().editAxis === "editingSelf") return
     batch(() => {
       setPendingUI("localEdit", id, undefined)
@@ -2224,6 +2245,11 @@ export default function Page() {
     const input = pendingControllerInput()
     const editingID = visiblePendingEditingID()
     const locked = pendingDockLocked()
+    const controller = pendingController()
+    const deleteLocked =
+      controller.pendingKnowledge === "unknown" ||
+      controller.networkAxis === "mutating" ||
+      controller.networkAxis === "historyMutating"
 
     return items.map((item, index) => {
       const moveReason = getPendingItemActionBlockReason(input, "move", item.id)
@@ -2242,7 +2268,7 @@ export default function Page() {
           editReason === "editing_requires_empty_composer"
             ? language.t("session.followupDock.editDisabledDraft")
             : undefined,
-        disableDelete: locked || !!deleteReason,
+        disableDelete: deleteLocked || !!deleteReason,
       }
     })
   }
