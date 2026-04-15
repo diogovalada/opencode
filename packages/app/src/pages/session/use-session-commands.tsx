@@ -335,6 +335,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         await sdk.client.session.stop({ sessionID })
       }
       await actions.ensureRevertBoundaryLoaded?.(sessionID)
+      if (params.id !== sessionID) return
 
       const revertMessageID = info()?.revert?.messageID
       if (!revertMessageID) return

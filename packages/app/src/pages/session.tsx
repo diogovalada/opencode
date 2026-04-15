@@ -1839,6 +1839,7 @@ export default function Page() {
       const sessionID = params.id
       if (!sessionID) return
       await ensureRevertBoundaryLoaded(sessionID)
+      if (params.id !== sessionID) return
 
       const next = userMessages().find((item) => item.id > id)
       const prev = prompt.current().slice()

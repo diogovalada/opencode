@@ -145,7 +145,12 @@ export function createPromptAttachments(input: PromptAttachmentsInput) {
   }
 
   const handleGlobalDragOver = (event: DragEvent) => {
-    if (input.isDialogActive() || input.blocked?.()) return
+    if (input.isDialogActive()) return
+    if (input.blocked?.()) {
+      event.preventDefault()
+      input.setDraggingType(null)
+      return
+    }
 
     event.preventDefault()
     const hasFiles = event.dataTransfer?.types.includes("Files")
@@ -165,7 +170,12 @@ export function createPromptAttachments(input: PromptAttachmentsInput) {
   }
 
   const handleGlobalDrop = async (event: DragEvent) => {
-    if (input.isDialogActive() || input.blocked?.()) return
+    if (input.isDialogActive()) return
+    if (input.blocked?.()) {
+      event.preventDefault()
+      input.setDraggingType(null)
+      return
+    }
 
     event.preventDefault()
     input.setDraggingType(null)
