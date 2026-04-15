@@ -255,7 +255,6 @@ function createSessionHistoryWindow(input: SessionHistoryWindowInput) {
 
       if (growth > 0) break
       if (raw <= 0) break
-      if (opts?.prefetch) break
       if (!input.historyMore()) break
     }
 
@@ -2247,6 +2246,14 @@ export default function Page() {
   const pendingStopProjected = createMemo(() => pendingController().projectionAxis === "stopProjected")
 
   const pendingDockLocked = createMemo(() => pendingController().dockLocked)
+  const pendingDockLoading = createMemo(() => {
+    const controller = pendingController()
+    return (
+      controller.pendingKnowledge === "unknown" ||
+      controller.networkAxis === "mutating" ||
+      controller.networkAxis === "historyMutating"
+    )
+  })
 
   const pendingRows = (lane: "steer" | "queue", items: SessionPendingItem[]) => {
     const input = pendingControllerInput()
@@ -2465,7 +2472,7 @@ export default function Page() {
                       stopProjected: pendingStopProjected(),
                       editing: !!visiblePendingEditingID(),
                       blockedBySteers: pendingBlockedBySteers(),
-                      loading: pendingDockLocked(),
+                      loading: pendingDockLoading(),
                       steer: pendingRows("steer", pendingController().effectivePending?.steer ?? []),
                       queue: pendingRows("queue", pendingController().effectivePending?.queue ?? []),
                       onResume: () => {

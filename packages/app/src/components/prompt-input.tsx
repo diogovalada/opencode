@@ -498,6 +498,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     requestAnimationFrame(() => editorRef?.focus())
   }
 
+  const [followupPending, setFollowupPending] = createSignal(false)
+
   const shellModeKey = "mod+shift+x"
   const normalModeKey = "mod+shift+e"
 
@@ -1168,8 +1170,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return permission.isAutoAccepting(id, sdk.directory)
   })
 
-  const [followupPending, setFollowupPending] = createSignal(false)
-
   const { abort, handleSubmit } = createPromptSubmit({
     info,
     edit: () =>
@@ -1409,6 +1409,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           }}
           openComment={openComment}
           remove={(item) => {
+            if (followupPending()) return
             if (item.commentID) comments.remove(item.path, item.commentID)
             prompt.context.remove(item.key)
           }}
@@ -1419,7 +1420,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           onOpen={(attachment) =>
             dialog.show(() => <ImagePreview src={attachment.dataUrl} alt={attachment.filename} />)
           }
-          onRemove={removeAttachment}
+          onRemove={(id) => {
+            if (followupPending()) return
+            removeAttachment(id)
+          }}
           removeLabel={language.t("prompt.attachment.remove")}
         />
         <div

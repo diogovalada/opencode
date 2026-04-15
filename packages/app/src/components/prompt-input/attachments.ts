@@ -59,6 +59,7 @@ export function createPromptAttachments(input: PromptAttachmentsInput) {
 
     const url = await dataUrl(file, mime)
     if (!url) return false
+    if (input.blocked?.()) return false
 
     const attachment: ImageAttachmentPart = {
       type: "image",
