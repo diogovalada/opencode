@@ -87,7 +87,6 @@ export type PendingControllerState = {
   submitBlockedReason?: PendingBlockReason
 }
 
-type PendingItemAction = "delete" | "move"
 type PendingLane = "steer" | "queue"
 
 const projectedPending = (input: PendingControllerInput) => {
@@ -254,8 +253,6 @@ export const getResolveBlockedSteersBlockReason = (input: PendingControllerInput
 
 export const getPendingItemActionBlockReason = (
   input: PendingControllerInput,
-  _action: PendingItemAction,
-  _itemID?: string,
 ): PendingBlockReason | undefined => {
   const net = networkAxis(input)
 
@@ -270,7 +267,7 @@ export const getPendingMoveLaneBlockReason = (
   itemID: string,
   lane: PendingLane,
 ): PendingBlockReason | undefined => {
-  const reason = getPendingItemActionBlockReason(input, "move", itemID)
+  const reason = getPendingItemActionBlockReason(input)
   if (reason) return reason
   if (lane !== "steer") return undefined
   const effectivePending = projectedPending(input)

@@ -134,8 +134,6 @@ describe("pending controller", () => {
           pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
           localEditID: "item-1",
         }),
-        "delete",
-        "item-1",
       ),
     ).toBeUndefined()
   })
@@ -147,8 +145,6 @@ describe("pending controller", () => {
           pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
           localEditID: "item-1",
         }),
-        "delete",
-        "item-2",
       ),
     ).toBeUndefined()
   })
@@ -160,8 +156,6 @@ describe("pending controller", () => {
           pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
           localEditID: "item-1",
         }),
-        "delete",
-        "item-1",
       ),
     ).toBeUndefined()
   })
@@ -346,8 +340,6 @@ describe("pending controller", () => {
           pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
           localEditID: "item-1",
         }),
-        "move",
-        "item-1",
       ),
     ).toBeUndefined()
   })
@@ -359,8 +351,6 @@ describe("pending controller", () => {
           pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
           localEditID: "item-1",
         }),
-        "move",
-        "item-2",
       ),
     ).toBeUndefined()
   })

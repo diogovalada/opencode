@@ -184,7 +184,6 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     const initialMessagePageSize = 80
     const historyMessagePageSize = 200
     const inflight = new Map<string, Promise<void>>()
-    const inflightPending = new Map<string, Promise<void>>()
     const inflightDiff = new Map<string, Promise<void>>()
     const inflightTodo = new Map<string, Promise<void>>()
     const optimistic = new Map<string, Map<string, OptimisticItem>>()
@@ -428,7 +427,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             parts: input.parts,
           })
         },
-        async sync(sessionID: string, opts?: { force?: boolean; forcePending?: boolean }) {
+        async sync(sessionID: string, opts?: { force?: boolean }) {
           const directory = sdk.directory
           const client = sdk.client
           const [store, setStore] = globalSync.child(directory)
@@ -463,9 +462,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
 
             const hasSession = Binary.search(store.session, sessionID, (s) => s.id).found
             const cached = store.message[sessionID] !== undefined && meta.limit[key] !== undefined
-            const hasPending = store.session_pending[sessionID] !== undefined
-            if (cached && hasSession && hasPending && !opts?.force) return
-            const forcePending = opts?.forcePending ?? opts?.force ?? false
+            if (cached && hasSession && !opts?.force) return
 
             const limit = meta.limit[key] ?? initialMessagePageSize
             const sessionReq =
@@ -499,34 +496,8 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
                     limit,
                   })
 
-            const pendingReq =
-              store.session_pending[sessionID] !== undefined && !forcePending
-                ? Promise.resolve()
-                : retry(() => client.session.pending({ sessionID })).then((pending) => {
-                    if (!tracked(directory, sessionID)) return
-                    if (!pending.data) return
-                    if (!forcePending && store.session_pending[sessionID] !== undefined) return
-                    setStore("session_pending", sessionID, reconcile(pending.data))
-                  })
-
-            await Promise.all([sessionReq, messagesReq, pendingReq])
+            await Promise.all([sessionReq, messagesReq])
           })
-        },
-        async pending(sessionID: string, opts?: { force?: boolean }) {
-          const directory = sdk.directory
-          const client = sdk.client
-          const [store, setStore] = globalSync.child(directory)
-          touch(directory, setStore, sessionID)
-          if (store.session_pending[sessionID] !== undefined && !opts?.force) return
-
-          const key = keyFor(directory, sessionID)
-          return runInflight(inflightPending, key, () =>
-            retry(() => client.session.pending({ sessionID })).then((pending) => {
-              if (!tracked(directory, sessionID)) return
-              if (!pending.data) return
-              setStore("session_pending", sessionID, reconcile(pending.data))
-            }),
-          )
         },
         async diff(sessionID: string, opts?: { force?: boolean }) {
           const directory = sdk.directory

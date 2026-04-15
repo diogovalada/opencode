@@ -18,6 +18,7 @@ import { useSync } from "@/context/sync"
 import { promptProbe } from "@/testing/prompt"
 import { Identifier } from "@/utils/id"
 import { Worktree as WorktreeState } from "@/utils/worktree"
+import type { PendingActionResult, PendingBlockReason } from "@/pages/session/pending-controller"
 import { buildCommandRequestParts, buildRequestParts } from "./build-request-parts"
 import { setCursorPosition } from "./editor-dom"
 import { formatServerError } from "@/utils/server-errors"
@@ -40,19 +41,9 @@ export type FollowupDraft = {
   pendingBaseDraft?: SessionPendingDraft
 }
 
-export type FollowupActionBlockReason =
-  | "pending_unknown"
-  | "mutation_in_flight"
-  | "history_mutation_in_flight"
-  | "editing_in_progress"
-  | "editing_requires_empty_composer"
-  | "blocked_by_pending"
-  | "cannot_steer_now"
+export type FollowupActionBlockReason = PendingBlockReason
 
-export type FollowupActionResult<TState = SessionPending> =
-  | { kind: "applied"; state: TState }
-  | { kind: "blocked"; reason: FollowupActionBlockReason; state?: TState }
-  | { kind: "failed"; error: unknown; state?: TState }
+export type FollowupActionResult<TState = SessionPending> = PendingActionResult<TState>
 
 type FollowupSendInput = {
   client: ReturnType<typeof useSDK>["client"]

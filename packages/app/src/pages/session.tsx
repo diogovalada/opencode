@@ -845,7 +845,7 @@ export default function Page() {
             refreshTimer = undefined
             if (params.id !== id) return
             untrack(() => {
-              if (stale) void sync.session.sync(id, { force: true, forcePending: false })
+              if (stale) void sync.session.sync(id, { force: true })
             })
           }, 0)
         })
@@ -1782,7 +1782,12 @@ export default function Page() {
       .map((part) => ("content" in part ? part.content : ""))
       .join("")
       .trim()
-    return text.length > 0 || prompt.current().some((part) => part.type === "image") || prompt.context.items().length > 0
+    return (
+      text.length > 0 ||
+      prompt.current().some((part) => part.type === "image") ||
+      prompt.context.items().length > 0 ||
+      comments.all().length > 0
+    )
   })
 
   const effectiveEditingID = createMemo(() => {
@@ -1955,6 +1960,8 @@ export default function Page() {
     historyMutationBlocked,
     runHistoryMutation: withHistoryMutation,
     ensureRevertBoundaryLoaded,
+    busy,
+    restoreComposerFromParts,
   })
 
   const editingFollowup = createMemo(() => {
@@ -2049,7 +2056,7 @@ export default function Page() {
     if (!sessionID) return
     return pendingCoordinator.mutate(
       sessionID,
-      getPendingItemActionBlockReason(pendingControllerInput(sessionID), "move", itemID),
+      getPendingItemActionBlockReason(pendingControllerInput(sessionID)),
       () => sdk.client.session.pendingMoveUp({ sessionID, itemID }),
     )
   }
@@ -2059,7 +2066,7 @@ export default function Page() {
     if (!sessionID) return
     return pendingCoordinator.mutate(
       sessionID,
-      getPendingItemActionBlockReason(pendingControllerInput(sessionID), "move", itemID),
+      getPendingItemActionBlockReason(pendingControllerInput(sessionID)),
       () => sdk.client.session.pendingMoveDown({ sessionID, itemID }),
     )
   }
@@ -2095,7 +2102,7 @@ export default function Page() {
     if (!sessionID) return
     const next = await pendingCoordinator.mutate(
       sessionID,
-      getPendingItemActionBlockReason(pendingControllerInput(sessionID), "delete", itemID),
+      getPendingItemActionBlockReason(pendingControllerInput(sessionID)),
       () => sdk.client.session.pendingDelete({ sessionID, itemID }),
     )
     if (next.kind === "applied" && pendingUI.localEdit[sessionID] === itemID) {
@@ -2223,10 +2230,10 @@ export default function Page() {
       controller.networkAxis === "historyMutating"
 
     return items.map((item, index) => {
-      const moveReason = getPendingItemActionBlockReason(input, "move", item.id)
+      const moveReason = getPendingItemActionBlockReason(input)
       const moveLaneReason = getPendingMoveLaneBlockReason(input, item.id, lane === "steer" ? "queue" : "steer")
       const editReason = getStartEditBlockReason(input)
-      const deleteReason = getPendingItemActionBlockReason(input, "delete", item.id)
+      const deleteReason = getPendingItemActionBlockReason(input)
       return {
         id: item.id,
         text: item.draft.preview,

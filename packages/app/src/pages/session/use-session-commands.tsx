@@ -16,7 +16,7 @@ import { useTerminal } from "@/context/terminal"
 import { showToast } from "@opencode-ai/ui/toast"
 import { findLast } from "@opencode-ai/util/array"
 import { createSessionTabs } from "@/pages/session/helpers"
-import { clearPromptContextItems, restoreComposerFromRequestParts } from "@/pages/session/pending-draft"
+import { clearPromptContextItems } from "@/pages/session/pending-draft"
 import { type Session, UserMessage } from "@opencode-ai/sdk/v2"
 import { useSessionLayout } from "@/pages/session/session-layout"
 
@@ -24,11 +24,13 @@ export type SessionCommandContext = {
   navigateMessageByOffset: (offset: number) => void
   setActiveMessage: (message: UserMessage | undefined) => void
   focusInput: () => void
+  busy: (sessionID: string) => boolean
   mergeSession?: (session: Session) => void
   review?: () => boolean
   historyMutationBlocked?: () => boolean
   runHistoryMutation?: <T>(sessionID: string, task: () => Promise<T>) => Promise<T>
   ensureRevertBoundaryLoaded?: (sessionID: string) => Promise<void>
+  restoreComposerFromParts: (parts: unknown[] | undefined) => boolean
 }
 
 const withCategory = (category: string) => {
@@ -74,42 +76,12 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const activeFileTab = tabState.activeFileTab
   const closableTab = tabState.closableTab
 
-  const idle = { type: "idle" as const }
-  const status = () => sync.data.session_status[params.id ?? ""] ?? idle
-  const busy = (sessionID: string) => {
-    if ((sync.data.session_status[sessionID] ?? idle).type !== "idle") return true
-    return (sync.data.message[sessionID] ?? []).some(
-      (item) => item.role === "assistant" && typeof item.time.completed !== "number",
-    )
-  }
   const messages = () => {
     const id = params.id
     if (!id) return []
     return sync.data.message[id] ?? []
   }
   const userMessages = () => messages().filter((m) => m.role === "user") as UserMessage[]
-  const restoreComposerFromParts = (parts: unknown[] | undefined) => {
-    return restoreComposerFromRequestParts({
-      parts,
-      directory: sdk.directory,
-      attachmentName: language.t("common.attachment"),
-      existingComments: comments.all(),
-      currentContextItems: () => prompt.context.items(),
-      removeContext: (key) => prompt.context.remove(key),
-      addContext: (item) =>
-        prompt.context.add({
-          type: item.type,
-          path: item.path,
-          selection: item.selection,
-          comment: item.comment,
-          commentID: item.commentID,
-          commentOrigin: item.commentOrigin,
-          preview: item.preview,
-        }),
-      replaceComments: (next) => comments.replace(next),
-      setPrompt: (next) => prompt.set(next),
-    })
-  }
   const visibleUserMessages = () => {
     const revert = info()?.revert?.messageID
     if (!revert) return userMessages()
@@ -321,7 +293,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     if (actions.historyMutationBlocked?.()) return
 
     await runHistoryMutation(sessionID, async () => {
-      if (busy(sessionID)) {
+      if (actions.busy(sessionID)) {
         await sdk.client.session.stop({ sessionID })
       }
       if (params.id !== sessionID) return
@@ -335,7 +307,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         actions.mergeSession?.(result.data)
       }
       if (params.id !== sessionID) return
-      restoreComposerFromParts(sync.data.part[message.id])
+      actions.restoreComposerFromParts(sync.data.part[message.id])
 
       const prev = findLast(userMessages(), (x) => x.id < message.id)
       setActiveMessage(prev)
@@ -348,7 +320,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     if (actions.historyMutationBlocked?.()) return
 
     await runHistoryMutation(sessionID, async () => {
-      if (busy(sessionID)) {
+      if (actions.busy(sessionID)) {
         await sdk.client.session.stop({ sessionID })
       }
       await actions.ensureRevertBoundaryLoaded?.(sessionID)
@@ -379,7 +351,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         actions.mergeSession?.(result.data)
       }
       if (params.id !== sessionID) return
-      restoreComposerFromParts(sync.data.part[next.id])
+      actions.restoreComposerFromParts(sync.data.part[next.id])
       const prev = findLast(userMessages(), (x) => x.id < next.id)
       setActiveMessage(prev)
     })
