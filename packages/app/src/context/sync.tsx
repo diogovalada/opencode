@@ -504,6 +504,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
                 : retry(() => client.session.pending({ sessionID })).then((pending) => {
                     if (!tracked(directory, sessionID)) return
                     if (!pending.data) return
+                    if (!opts?.force && store.session_pending[sessionID] !== undefined) return
                     setStore("session_pending", sessionID, reconcile(pending.data))
                   })
 

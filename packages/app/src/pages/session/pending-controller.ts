@@ -121,7 +121,7 @@ export const getVisibleEditingItemID = (input: PendingControllerInput): string |
   const effectivePending = projectedPending(input)
   switch (editAxis(input, effectivePending)) {
     case "editingSelf":
-      return input.localEditID ?? effectivePending?.editing
+      return effectivePending?.editing ?? input.localEditID
     case "editingOther":
       return effectivePending?.editing
     default:

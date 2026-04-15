@@ -41,6 +41,7 @@ let promptValue: Prompt = [{ type: "text", content: "ls", start: 0, end: 2 }]
 let promptResetCalls = 0
 const promptSetCalls: Array<{ prompt: Prompt; cursor?: number }> = []
 let commentClearCalls = 0
+let rejectCommand: ((error: unknown) => void) | undefined
 
 const clientFor = (directory: string) => {
   createdClients.push(directory)
@@ -127,8 +128,10 @@ beforeAll(async () => {
       current: () => promptValue,
       reset: () => {
         promptResetCalls += 1
+        promptValue = []
       },
       set: (value: Prompt, cursor?: number) => {
+        promptValue = value
         promptSetCalls.push({ prompt: value, cursor })
       },
       context: {
@@ -270,6 +273,7 @@ beforeEach(() => {
   contextItems = []
   commentItems = []
   commandHandler = undefined
+  rejectCommand = undefined
 })
 
 describe("prompt submit worktree selection", () => {
@@ -297,6 +301,7 @@ describe("prompt submit worktree selection", () => {
 
     await submit.handleSubmit(event)
     selected = "/repo/worktree-b"
+    promptValue = [{ type: "text", content: "ls", start: 0, end: 2 }]
     await submit.handleSubmit(event)
 
     expect(createdClients).toEqual(["/repo/worktree-a", "/repo/worktree-b"])
@@ -711,6 +716,51 @@ describe("custom slash command cleanup", () => {
     expect(contextItems).toEqual([{ key: "ctx:file", type: "file", path: "src/app.ts", comment: "look here" }])
     expect(commentItems.map((item) => ({ file: item.file, comment: item.comment }))).toEqual([
       { file: "src/app.ts", comment: "look here" },
+    ])
+  })
+
+  test("does not overwrite a newer draft when a custom command submit fails later", async () => {
+    params = { id: "session-1" }
+    availableCommands = [{ name: "fix" }]
+    promptValue = [{ type: "text", content: "/fix arg", start: 0, end: 8 }]
+    contextItems = [{ key: "ctx:file", type: "file", path: "src/app.ts", comment: "look here" }]
+    commentItems = [{ id: "c1", file: "src/app.ts", comment: "look here", time: 1, selection: { start: 1, end: 1 } }]
+    commandHandler = () =>
+      new Promise((_, reject) => {
+        rejectCommand = reject
+      })
+
+    const submit = createPromptSubmit({
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 1,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => false,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: (mode) => setModeCalls.push(mode),
+      setPopover: (popover) => setPopoverCalls.push(popover),
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    promptValue = [{ type: "text", content: "new draft", start: 0, end: 9 }]
+    contextItems = [{ key: "ctx:new", type: "file", path: "src/next.ts", comment: "new note" }]
+    commentItems = [{ id: "c2", file: "src/next.ts", comment: "new note", time: 2, selection: { start: 2, end: 2 } }]
+
+    rejectCommand?.(new Error("boom"))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(promptValue).toEqual([{ type: "text", content: "new draft", start: 0, end: 9 }])
+    expect(contextItems).toEqual([{ key: "ctx:new", type: "file", path: "src/next.ts", comment: "new note" }])
+    expect(commentItems.map((item) => ({ file: item.file, comment: item.comment }))).toEqual([
+      { file: "src/next.ts", comment: "new note" },
     ])
   })
 })

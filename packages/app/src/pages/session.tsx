@@ -1521,6 +1521,11 @@ export default function Page() {
     scroller: () => scroller,
   })
 
+  const waitForHistoryLoad = () =>
+    new Promise<void>((resolve) => {
+      requestAnimationFrame(() => resolve())
+    })
+
   const ensureRevertBoundaryLoaded = async (sessionID: string) => {
     while (params.id === sessionID) {
       const revertID = revertMessageID()
@@ -1531,7 +1536,11 @@ export default function Page() {
 
       const oldestLoaded = loaded[0]?.id
       if (!oldestLoaded || oldestLoaded <= revertID) return
-      if (historyLoading() || !historyMore()) return
+      if (historyLoading()) {
+        await waitForHistoryLoad()
+        continue
+      }
+      if (!historyMore()) return
 
       await sync.session.history.loadMore(sessionID)
     }
@@ -1746,7 +1755,10 @@ export default function Page() {
   const effectiveEditingID = createMemo(() => {
     const localEdit = localEditingID()
     if (!localEdit) return
-    return pendingController().editAxis === "editingSelf" ? localEdit : undefined
+    if (pendingController().editAxis !== "editingSelf") return
+    const serverEdit = pendingController().effectivePending?.editing
+    if (serverEdit && serverEdit !== localEdit) return
+    return localEdit
   })
 
   createEffect(() => {

@@ -454,6 +454,12 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       comments.clear()
     }
 
+    const hasActiveDraftState = () =>
+      draftText(prompt.current()).trim().length > 0 ||
+      prompt.current().some((part) => part.type === "image") ||
+      prompt.context.items().length > 0 ||
+      comments.all().length > 0
+
     const restoreInput = () => {
       prompt.set(currentPrompt, input.promptLength(currentPrompt))
       input.setMode(editingID ? "normal" : mode)
@@ -468,6 +474,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
 
     const restoreDraftState = () => {
+      if (hasActiveDraftState()) return
       clearContext()
       for (const item of context) {
         prompt.context.add(item)
@@ -569,6 +576,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           sessionID: session.id,
           sessionDirectory,
         })
+        input.setFollowupPending?.(true)
         clearDraftState()
         client.session
           .command({
@@ -586,6 +594,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               description: formatServerError(err, language.t, language.t("common.requestFailed")),
             })
             restoreDraftState()
+          })
+          .finally(() => {
+            input.setFollowupPending?.(false)
           })
         return
       }
