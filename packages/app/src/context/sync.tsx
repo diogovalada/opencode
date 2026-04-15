@@ -428,7 +428,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             parts: input.parts,
           })
         },
-        async sync(sessionID: string, opts?: { force?: boolean }) {
+        async sync(sessionID: string, opts?: { force?: boolean; forcePending?: boolean }) {
           const directory = sdk.directory
           const client = sdk.client
           const [store, setStore] = globalSync.child(directory)
@@ -465,6 +465,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             const cached = store.message[sessionID] !== undefined && meta.limit[key] !== undefined
             const hasPending = store.session_pending[sessionID] !== undefined
             if (cached && hasSession && hasPending && !opts?.force) return
+            const forcePending = opts?.forcePending ?? opts?.force ?? false
 
             const limit = meta.limit[key] ?? initialMessagePageSize
             const sessionReq =
@@ -499,12 +500,12 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
                   })
 
             const pendingReq =
-              store.session_pending[sessionID] !== undefined && !opts?.force
+              store.session_pending[sessionID] !== undefined && !forcePending
                 ? Promise.resolve()
                 : retry(() => client.session.pending({ sessionID })).then((pending) => {
                     if (!tracked(directory, sessionID)) return
                     if (!pending.data) return
-                    if (!opts?.force && store.session_pending[sessionID] !== undefined) return
+                    if (!forcePending && store.session_pending[sessionID] !== undefined) return
                     setStore("session_pending", sessionID, reconcile(pending.data))
                   })
 

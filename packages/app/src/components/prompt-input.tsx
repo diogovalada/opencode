@@ -1450,7 +1450,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               role="textbox"
               aria-multiline="true"
               aria-label={placeholder()}
-              contenteditable="true"
+              contenteditable={followupPending() ? "false" : "true"}
               autocapitalize={store.mode === "normal" ? "sentences" : "off"}
               autocorrect={store.mode === "normal" ? "on" : "off"}
               spellcheck={store.mode === "normal"}
@@ -1566,8 +1566,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       class="size-8 p-0"
                       style={buttons()}
                       onClick={pick}
-                      disabled={store.mode !== "normal"}
-                      tabIndex={store.mode === "normal" ? undefined : -1}
+                      disabled={store.mode !== "normal" || followupPending()}
+                      tabIndex={store.mode === "normal" && !followupPending() ? undefined : -1}
                       aria-label={language.t("prompt.action.attachFile")}
                     >
                       <Icon name="plus" class="size-4.5" />

@@ -852,14 +852,14 @@ export default function Page() {
 
       refreshFrame = requestAnimationFrame(() => {
         refreshFrame = undefined
-        refreshTimer = window.setTimeout(() => {
-          refreshTimer = undefined
-          if (params.id !== id) return
-          untrack(() => {
-            if (stale) void sync.session.sync(id, { force: true })
-          })
-        }, 0)
-      })
+          refreshTimer = window.setTimeout(() => {
+            refreshTimer = undefined
+            if (params.id !== id) return
+            untrack(() => {
+              if (stale) void sync.session.sync(id, { force: true, forcePending: false })
+            })
+          }, 0)
+        })
     }),
   )
 
@@ -1530,6 +1530,10 @@ export default function Page() {
     while (params.id === sessionID) {
       const revertID = revertMessageID()
       if (!revertID) return
+      if (!messagesReady()) {
+        await waitForHistoryLoad()
+        continue
+      }
 
       const loaded = userMessages()
       if (loaded.some((item) => item.id === revertID)) return
