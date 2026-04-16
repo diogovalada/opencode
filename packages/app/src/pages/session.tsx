@@ -1866,12 +1866,6 @@ export default function Page() {
     return pendingStateFresh(id)
   })
 
-  const localEditingID = createMemo(() => {
-    const id = params.id
-    if (!id) return
-    return pendingUI.localEdit[id]
-  })
-
   const composerHasDraft = createMemo(() => {
     const text = prompt
       .current()
@@ -2236,7 +2230,7 @@ export default function Page() {
               attachmentName: language.t("common.attachment"),
             }),
           }),
-        { throwOnError: true, directory },
+        { throwOnError: true, suppressError: isPendingConflictError, directory },
       )
       setPendingUI("localEdit", sessionID, undefined)
       return next

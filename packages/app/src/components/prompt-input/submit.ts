@@ -518,6 +518,8 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         } else if (result.kind === "failed") {
           restoreInput()
         }
+      } catch {
+        restoreInput()
       } finally {
         input.setFollowupPending?.(false)
       }

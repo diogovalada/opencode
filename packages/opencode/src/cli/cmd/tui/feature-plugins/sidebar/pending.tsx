@@ -14,7 +14,7 @@ function View(props: { api: TuiPluginApi; session_id: string }) {
   })
 
   return (
-    <Show when={total() > 0 || pending().blockedSteers}>
+    <Show when={total() > 0 || pending().blockedSteers || pending().paused}>
       <box>
         <text fg={theme().text}>
           <b>Pending</b>

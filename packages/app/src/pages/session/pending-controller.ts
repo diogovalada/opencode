@@ -353,12 +353,13 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
   })
 
   const refresh = (sessionID: string, opts?: PendingRefreshOptions) => {
+    const currentTask = refreshTasks.get(sessionID)
+    if (bindings.isLoading(sessionID) && currentTask) return currentTask
     if (!opts?.force) {
-      if (bindings.isMutating(sessionID)) return refreshTasks.get(sessionID)
-      if (bindings.isLoading(sessionID)) return refreshTasks.get(sessionID)
-      if (bindings.isKnown(sessionID, opts?.directory)) return refreshTasks.get(sessionID)
+      if (bindings.isMutating(sessionID)) return currentTask
+      if (bindings.isKnown(sessionID, opts?.directory)) return currentTask
     } else if (bindings.isMutating(sessionID)) {
-      return refreshTasks.get(sessionID)
+      return currentTask
     }
 
     const refreshVersion = nextVersion(refreshVersions, sessionID)

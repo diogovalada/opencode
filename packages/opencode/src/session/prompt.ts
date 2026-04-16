@@ -1750,6 +1750,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
       const promptAsync = Effect.fn("SessionPrompt.promptAsync")(function* (input: PromptInput) {
         yield* ensureSubscriptions()
+        if (input.noReply === true) {
+          return yield* prompt(input)
+        }
         const run = yield* pending.withLock(
           input.sessionID,
           Effect.gen(function* () {

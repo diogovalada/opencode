@@ -1085,6 +1085,34 @@ it.live(
 )
 
 it.live(
+  "prompt_async honors noReply without running the model",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({ title: "No reply" })
+
+        yield* prompt.promptAsync({
+          sessionID: chat.id,
+          messageID: MessageID.ascending(),
+          agent: "build",
+          model: ref,
+          noReply: true,
+          parts: [{ type: "text", text: "store only" }],
+        })
+
+        const messages = yield* sessions.messages({ sessionID: chat.id })
+        expect(messages.filter((msg) => msg.info.role === "user")).toHaveLength(1)
+        expect(messages.filter((msg) => msg.info.role === "assistant")).toHaveLength(0)
+        expect(yield* llm.calls).toBe(0)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  6_000,
+)
+
+it.live(
   "assertNotBusy throws BusyError when loop running",
   () =>
     provideTmpdirServer(
