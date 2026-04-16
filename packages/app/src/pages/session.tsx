@@ -1892,57 +1892,57 @@ export default function Page() {
       const sessionID = params.id
       if (!sessionID) return
       try {
-        await ensureRevertBoundaryLoaded(sessionID)
+        await withHistoryMutation(sessionID, async () => {
+          await ensureRevertBoundaryLoaded(sessionID)
+          if (params.id !== sessionID) return
+
+          const next = userMessages().find((item) => item.id > id)
+          const prev = prompt.current().slice()
+          const prevContext = prompt.context.items().slice()
+          const prevComments = comments.all().slice()
+          const last = info()?.revert
+
+          batch(() => {
+            roll(sessionID, next ? { messageID: next.id } : undefined)
+            restoreHistoryComposer(next?.id)
+          })
+
+          const task = () =>
+            !next
+              ? haltForHistoryMutation(sessionID).then(() => sdk.client.session.unrevert({ sessionID }))
+              : haltForHistoryMutation(sessionID).then(() =>
+                  sdk.client.session.revert({
+                    sessionID,
+                    messageID: next.id,
+                  }),
+                )
+
+          try {
+            const result = await task()
+            if (result.data) merge(result.data)
+            if (params.id === sessionID) {
+              setActiveMessage(
+                !next
+                  ? findLast(userMessages(), (item) => !last?.messageID || item.id >= last.messageID)
+                  : findLast(userMessages(), (item) => item.id < next.id),
+              )
+            }
+          } catch (err) {
+            roll(sessionID, last)
+            if (params.id === sessionID) {
+              batch(() => {
+                clearPromptContext()
+                comments.replace(prevComments)
+                restorePromptContext(prevContext)
+                prompt.set(prev)
+              })
+            }
+            fail(err)
+          }
+        })
       } catch (error) {
         fail(error)
-        return
       }
-      if (params.id !== sessionID) return
-
-      const next = userMessages().find((item) => item.id > id)
-      const prev = prompt.current().slice()
-      const prevContext = prompt.context.items().slice()
-      const prevComments = comments.all().slice()
-      const last = info()?.revert
-
-      batch(() => {
-        roll(sessionID, next ? { messageID: next.id } : undefined)
-        restoreHistoryComposer(next?.id)
-      })
-
-      const task = () =>
-        !next
-          ? haltForHistoryMutation(sessionID).then(() => sdk.client.session.unrevert({ sessionID }))
-          : haltForHistoryMutation(sessionID).then(() =>
-              sdk.client.session.revert({
-                sessionID,
-                messageID: next.id,
-              }),
-            )
-
-      await withHistoryMutation(sessionID, task)
-        .then((result) => {
-          if (result.data) merge(result.data)
-          if (params.id === sessionID) {
-            setActiveMessage(
-              !next
-                ? findLast(userMessages(), (item) => !last?.messageID || item.id >= last.messageID)
-                : findLast(userMessages(), (item) => item.id < next.id),
-            )
-          }
-        })
-        .catch((err) => {
-          roll(sessionID, last)
-          if (params.id === sessionID) {
-            batch(() => {
-              clearPromptContext()
-              comments.replace(prevComments)
-              restorePromptContext(prevContext)
-              prompt.set(prev)
-            })
-          }
-          fail(err)
-        })
     },
   }))
 

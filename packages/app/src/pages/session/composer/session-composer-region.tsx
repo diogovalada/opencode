@@ -291,12 +291,12 @@ export function SessionComposerRegion(props: {
               <Show
                 when={
                   props.followup &&
-                  (!props.followup.pending.ready ||
-                    props.followup.pending.paused ||
+                  (props.followup.pending.ready &&
+                    (props.followup.pending.paused ||
                     props.followup.pending.blockedBySteers ||
                     props.followup.pending.steer.length ||
                     props.followup.pending.queue.length ||
-                    props.followup.pending.loading)
+                    props.followup.pending.loading))
                 }
               >
                 <SessionFollowupDock
