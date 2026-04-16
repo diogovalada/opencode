@@ -22,6 +22,7 @@ export type SessionCommandContext = {
   setActiveMessage: (message: UserMessage | undefined) => void
   focusInput: () => void
   busy: (sessionID: string) => boolean
+  fail?: (error: unknown) => void
   stopSession?: (sessionID: string) => Promise<void>
   mergeSession?: (session: Session) => void
   review?: () => boolean
@@ -289,26 +290,30 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     if (!sessionID) return
     if (actions.historyMutationBlocked?.()) return
 
-    await runHistoryMutation(sessionID, async () => {
-      if (actions.busy(sessionID)) {
-        await (actions.stopSession?.(sessionID) ?? sdk.client.session.stop({ sessionID }))
-      }
-      if (params.id !== sessionID) return
+    try {
+      await runHistoryMutation(sessionID, async () => {
+        if (actions.busy(sessionID)) {
+          await (actions.stopSession?.(sessionID) ?? sdk.client.session.stop({ sessionID }))
+        }
+        if (params.id !== sessionID) return
 
-      const revert = info()?.revert?.messageID
-      const message = findLast(userMessages(), (x) => !revert || x.id < revert)
-      if (!message) return
+        const revert = info()?.revert?.messageID
+        const message = findLast(userMessages(), (x) => !revert || x.id < revert)
+        if (!message) return
 
-      const result = await sdk.client.session.revert({ sessionID, messageID: message.id })
-      if (result.data) {
-        actions.mergeSession?.(result.data)
-      }
-      if (params.id !== sessionID) return
-      actions.restoreHistoryComposer(message.id)
+        const result = await sdk.client.session.revert({ sessionID, messageID: message.id })
+        if (result.data) {
+          actions.mergeSession?.(result.data)
+        }
+        if (params.id !== sessionID) return
+        actions.restoreHistoryComposer(message.id)
 
-      const prev = findLast(userMessages(), (x) => x.id < message.id)
-      setActiveMessage(prev)
-    })
+        const prev = findLast(userMessages(), (x) => x.id < message.id)
+        setActiveMessage(prev)
+      })
+    } catch (error) {
+      actions.fail?.(error)
+    }
   }
 
   const redo = async () => {
@@ -316,38 +321,42 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     if (!sessionID) return
     if (actions.historyMutationBlocked?.()) return
 
-    await runHistoryMutation(sessionID, async () => {
-      if (actions.busy(sessionID)) {
-        await (actions.stopSession?.(sessionID) ?? sdk.client.session.stop({ sessionID }))
-      }
-      await actions.ensureRevertBoundaryLoaded?.(sessionID)
-      if (params.id !== sessionID) return
+    try {
+      await runHistoryMutation(sessionID, async () => {
+        if (actions.busy(sessionID)) {
+          await (actions.stopSession?.(sessionID) ?? sdk.client.session.stop({ sessionID }))
+        }
+        await actions.ensureRevertBoundaryLoaded?.(sessionID)
+        if (params.id !== sessionID) return
 
-      const revertMessageID = info()?.revert?.messageID
-      if (!revertMessageID) return
+        const revertMessageID = info()?.revert?.messageID
+        if (!revertMessageID) return
 
-      const next = userMessages().find((x) => x.id > revertMessageID)
-      if (!next) {
-        const result = await sdk.client.session.unrevert({ sessionID })
+        const next = userMessages().find((x) => x.id > revertMessageID)
+        if (!next) {
+          const result = await sdk.client.session.unrevert({ sessionID })
+          if (result.data) {
+            actions.mergeSession?.(result.data)
+          }
+          if (params.id !== sessionID) return
+          actions.restoreHistoryComposer()
+          const last = findLast(userMessages(), (x) => x.id >= revertMessageID)
+          setActiveMessage(last)
+          return
+        }
+
+        const result = await sdk.client.session.revert({ sessionID, messageID: next.id })
         if (result.data) {
           actions.mergeSession?.(result.data)
         }
         if (params.id !== sessionID) return
-        actions.restoreHistoryComposer()
-        const last = findLast(userMessages(), (x) => x.id >= revertMessageID)
-        setActiveMessage(last)
-        return
-      }
-
-      const result = await sdk.client.session.revert({ sessionID, messageID: next.id })
-      if (result.data) {
-        actions.mergeSession?.(result.data)
-      }
-      if (params.id !== sessionID) return
-      actions.restoreHistoryComposer(next.id)
-      const prev = findLast(userMessages(), (x) => x.id < next.id)
-      setActiveMessage(prev)
-    })
+        actions.restoreHistoryComposer(next.id)
+        const prev = findLast(userMessages(), (x) => x.id < next.id)
+        setActiveMessage(prev)
+      })
+    } catch (error) {
+      actions.fail?.(error)
+    }
   }
 
   const compact = async () => {

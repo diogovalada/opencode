@@ -1728,21 +1728,22 @@ export default function Page() {
     setLoading: (sessionID, next) => setPendingUI("loading", sessionID, next),
     isMutating: (sessionID) => !!pendingUI.mutating[sessionID],
     setMutating: (sessionID, next) => setPendingUI("mutating", sessionID, next),
-    fetch: async (sessionID) => {
-      const result = await sdk.client.session.pending({ sessionID })
+    fetch: async (sessionID, directory) => {
+      const client = directory ? sdk.createClient({ directory, throwOnError: true }) : sdk.client
+      const result = await client.session.pending({ sessionID })
       return result.data
     },
     onError: fail,
   })
 
-  const refreshPending = (sessionID: string, opts?: { force?: boolean }) =>
+  const refreshPending = (sessionID: string, opts?: { force?: boolean; directory?: string }) =>
     pendingCoordinator.refresh(sessionID, {
       ...opts,
-      directory: currentPendingDirectory(),
+      directory: opts?.directory ?? currentPendingDirectory(),
     })
 
-  const blockPending = (sessionID: string, reason?: PendingBlockReason) =>
-    pendingCoordinator.blocked(sessionID, reason, { directory: currentPendingDirectory() })
+  const blockPending = (sessionID: string, reason?: PendingBlockReason, directory = currentPendingDirectory()) =>
+    pendingCoordinator.blocked(sessionID, reason, { directory })
 
   const mutatePending = (
     sessionID: string,
@@ -1752,7 +1753,7 @@ export default function Page() {
   ) =>
     pendingCoordinator.mutate(sessionID, reason, task, {
       ...opts,
-      directory: currentPendingDirectory(),
+      directory: opts?.directory ?? currentPendingDirectory(),
     })
 
   createEffect(() => {
@@ -1890,7 +1891,12 @@ export default function Page() {
     mutationFn: async (id: string) => {
       const sessionID = params.id
       if (!sessionID) return
-      await ensureRevertBoundaryLoaded(sessionID)
+      try {
+        await ensureRevertBoundaryLoaded(sessionID)
+      } catch (error) {
+        fail(error)
+        return
+      }
       if (params.id !== sessionID) return
 
       const next = userMessages().find((item) => item.id > id)
@@ -1990,6 +1996,7 @@ export default function Page() {
     setActiveMessage,
     focusInput,
     stopSession,
+    fail,
     mergeSession: merge,
     review: reviewTab,
     historyMutationBlocked,
