@@ -1772,7 +1772,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           input.sessionID,
           Effect.gen(function* () {
             const pendingInfo = yield* pending.get(input.sessionID)
-            if (pendingInfo.blockedSteers || pendingInfo.paused) {
+            const stopRequested = yield* state.isStopRequested(input.sessionID)
+            if (stopRequested) {
+              throw new SessionPending.ConflictError({
+                sessionID: input.sessionID,
+                message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
+              })
+            }
+            if (pendingInfo.blockedSteers || pendingInfo.steer.length > 0 || pendingInfo.queue.length > 0) {
               throw new SessionPending.ConflictError({
                 sessionID: input.sessionID,
                 message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
@@ -1795,16 +1802,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               })
               return "enqueued" as const
             }
-            if (
-              pendingInfo.steer.length > 0 ||
-              pendingInfo.queue.length > 0
-            ) {
-              throw new SessionPending.ConflictError({
-                sessionID: input.sessionID,
-                message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
-              })
-            }
-
             return yield* startForegroundPrompt(input)
           }),
         )

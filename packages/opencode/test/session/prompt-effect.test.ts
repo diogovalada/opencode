@@ -1052,10 +1052,10 @@ it.live(
 )
 
 it.live(
-  "prompt_async rejects when the pending scheduler is paused even without queued items",
+  "prompt_async allows a new turn once an empty stop has finished",
   () =>
     provideTmpdirServer(
-      Effect.fnUntraced(function* () {
+      Effect.fnUntraced(function* ({ llm }) {
         const prompt = yield* SessionPrompt.Service
         const pending = yield* SessionPending.Service
         const sessions = yield* Session.Service
@@ -1063,6 +1063,7 @@ it.live(
 
         yield* pending.beginStop(chat.id)
         yield* pending.finishStop(chat.id)
+        yield* llm.text("resumed")
 
         const exit = yield* prompt
           .promptAsync({
@@ -1070,14 +1071,11 @@ it.live(
             messageID: MessageID.ascending(),
             agent: "build",
             model: ref,
-            parts: [{ type: "text", text: "blocked while paused" }],
+            parts: [{ type: "text", text: "allowed after empty stop" }],
           })
           .pipe(Effect.exit)
 
-        expect(Exit.isFailure(exit)).toBe(true)
-        if (Exit.isFailure(exit)) {
-          expect(Cause.squash(exit.cause)).toBeInstanceOf(SessionPending.ConflictError)
-        }
+        expect(Exit.isSuccess(exit)).toBe(true)
       }),
       { git: true, config: providerCfg },
     ),
@@ -1085,7 +1083,7 @@ it.live(
 )
 
 it.live(
-  "prompt_async noReply also rejects when the pending scheduler is paused",
+  "prompt_async noReply also allows a new turn once an empty stop has finished",
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* () {
@@ -1104,7 +1102,51 @@ it.live(
             agent: "build",
             model: ref,
             noReply: true,
-            parts: [{ type: "text", text: "blocked while paused" }],
+            parts: [{ type: "text", text: "allowed after empty stop" }],
+          })
+          .pipe(Effect.exit)
+
+        expect(Exit.isSuccess(exit)).toBe(true)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  6_000,
+)
+
+it.live(
+  "prompt_async rejects once stop has been requested even before pending pause materializes",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const gate = defer<void>()
+        const prompt = yield* SessionPrompt.Service
+        const pending = yield* SessionPending.Service
+        const sessions = yield* Session.Service
+        const runState = yield* SessionRunState.Service
+        const chat = yield* sessions.create({ title: "Stop requested" })
+
+        yield* llm.hold("first", gate.promise)
+
+        const running = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: ref,
+            parts: [{ type: "text", text: "first" }],
+          })
+          .pipe(Effect.forkChild)
+
+        yield* llm.wait(1)
+        yield* runState.requestStop(chat.id)
+
+        const queuedID = MessageID.ascending()
+        const exit = yield* prompt
+          .promptAsync({
+            sessionID: chat.id,
+            messageID: queuedID,
+            agent: "build",
+            model: ref,
+            parts: [{ type: "text", text: "second" }],
           })
           .pipe(Effect.exit)
 
@@ -1112,6 +1154,14 @@ it.live(
         if (Exit.isFailure(exit)) {
           expect(Cause.squash(exit.cause)).toBeInstanceOf(SessionPending.ConflictError)
         }
+
+        const info = yield* pending.get(chat.id)
+        expect(
+          info.queue.some((item) => item.draft.kind === "prompt" && item.draft.request.messageID === queuedID),
+        ).toBe(false)
+
+        gate.resolve()
+        yield* Fiber.await(running)
       }),
       { git: true, config: providerCfg },
     ),

@@ -32,6 +32,14 @@ import { batch, createEffect, on } from "solid-js"
 import { Log } from "@/util/log"
 import { ConsoleState, emptyConsoleState, type ConsoleState as ConsoleStateType } from "@/config/console-state"
 
+const emptyPendingState = {
+  canSteer: false,
+  paused: false,
+  blockedSteers: false,
+  steer: [],
+  queue: [],
+} satisfies SessionPending
+
 export const { use: useSync, provider: SyncProvider } = createSimpleContext({
   name: "Sync",
   init: () => {
@@ -493,8 +501,36 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
           if (last.role === "user") return "working"
           return last.time.completed ? "idle" : "working"
         },
+        pendingKnown(sessionID: string) {
+          return store.session_pending[sessionID] !== undefined
+        },
         pending(sessionID: string) {
-          return store.session_pending[sessionID] ?? { canSteer: false, paused: false, blockedSteers: false, steer: [], queue: [] }
+          return store.session_pending[sessionID] ?? emptyPendingState
+        },
+        async refreshPending(sessionID: string) {
+          const workspace = project.workspace.current()
+          const pending = await sdk.client.session.pending({ sessionID, workspace })
+          if (pending.data) {
+            setStore("session_pending", sessionID, pending.data)
+          }
+          return pending.data
+        },
+        async loadMessagesBefore(sessionID: string, before?: string, limit = 100) {
+          const workspace = project.workspace.current()
+          const messages = await sdk.client.session.messages({ sessionID, before, limit, workspace })
+          const loaded = messages.data ?? []
+          if (loaded.length === 0) return 0
+          setStore(
+            produce((draft) => {
+              const byID = new Map((draft.message[sessionID] ?? []).map((message) => [message.id, message]))
+              for (const message of loaded) {
+                byID.set(message.info.id, message.info)
+                draft.part[message.info.id] = message.parts
+              }
+              draft.message[sessionID] = [...byID.values()].toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+            }),
+          )
+          return loaded.length
         },
         async sync(sessionID: string) {
           if (fullSyncedSessions.has(sessionID)) return
@@ -512,8 +548,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
               if (match.found) draft.session[match.index] = session.data!
               if (!match.found) draft.session.splice(match.index, 0, session.data!)
               draft.todo[sessionID] = todo.data ?? []
-              draft.session_pending[sessionID] =
-                pending.data ?? { canSteer: false, paused: false, blockedSteers: false, steer: [], queue: [] }
+              draft.session_pending[sessionID] = pending.data ?? emptyPendingState
               draft.message[sessionID] = messages.data!.map((x) => x.info)
               for (const message of messages.data!) {
                 draft.part[message.info.id] = message.parts

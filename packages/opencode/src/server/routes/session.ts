@@ -28,7 +28,7 @@ import { lazy } from "../../util/lazy"
 const log = Log.create({ service: "server" })
 
 const ensureHistoryMutationAllowed = (pending: SessionPending.Info, sessionID: SessionID) => {
-  if (!pending.paused && !pending.blockedSteers && pending.steer.length === 0 && pending.queue.length === 0) return
+  if (!pending.blockedSteers && pending.steer.length === 0 && pending.queue.length === 0) return
   throw new SessionPending.ConflictError({
     sessionID,
     message: "Resolve or resume pending follow-ups before mutating history",
@@ -38,16 +38,26 @@ const ensureHistoryMutationAllowed = (pending: SessionPending.Info, sessionID: S
 const runHistoryMutationWithPendingLock = async <T>(sessionID: SessionID, task: () => Promise<T>) =>
   AppRuntime.runPromise(
     SessionPending.Service.use((svc) =>
-      svc.withLock(
-        sessionID,
-        svc.get(sessionID).pipe(
-          Effect.flatMap((pending) => {
-            ensureHistoryMutationAllowed(pending, sessionID)
-            return Effect.tryPromise(task)
-          }),
+        svc.withLock(
+          sessionID,
+          svc.get(sessionID).pipe(
+            Effect.flatMap((pending) => {
+              return SessionRunState.Service.use((runState) => runState.isStopRequested(sessionID)).pipe(
+                Effect.flatMap((stopRequested) => {
+                  if (stopRequested) {
+                    throw new SessionPending.ConflictError({
+                      sessionID,
+                      message: "Stop is still in progress",
+                    })
+                  }
+                  ensureHistoryMutationAllowed(pending, sessionID)
+                  return Effect.tryPromise(task)
+                }),
+              )
+            }),
+          ),
         ),
       ),
-    ),
   )
 
 export const SessionRoutes = lazy(() =>
@@ -1311,7 +1321,7 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404),
+          ...errors(400, 404, 409),
         },
       }),
       validator(
@@ -1348,7 +1358,7 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404),
+          ...errors(400, 404, 409),
         },
       }),
       validator(

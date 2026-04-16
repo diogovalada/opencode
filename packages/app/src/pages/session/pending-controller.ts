@@ -233,7 +233,6 @@ export const getHistoryMutationBlockReason = (input: PendingControllerInput): Pe
   if (net === "mutating") return "mutation_in_flight"
   if (edit === "editingSelf") return "editing_in_progress"
   if (input.existingSession && input.pendingKnowledge === "unknown") return "pending_unknown"
-  if (effectivePending?.paused) return "blocked_by_pending"
   if (shape !== "empty") return "blocked_by_pending"
   return undefined
 }

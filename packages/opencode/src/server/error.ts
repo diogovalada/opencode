@@ -29,6 +29,26 @@ export const ERRORS = {
       },
     },
   },
+  409: {
+    description: "Conflict",
+    content: {
+      "application/json": {
+        schema: resolver(
+          z
+            .object({
+              name: z.literal("SessionPendingConflictError"),
+              data: z.object({
+                message: z.string(),
+                sessionID: z.string(),
+              }),
+            })
+            .meta({
+              ref: "ConflictError",
+            }),
+        ),
+      },
+    },
+  },
 } as const
 
 export function errors(...codes: number[]) {

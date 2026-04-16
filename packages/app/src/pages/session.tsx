@@ -1880,12 +1880,10 @@ export default function Page() {
   const prepareHistoryMutation = async (sessionID: string) => {
     if (!busy(sessionID)) return
     await stopSession(sessionID)
-    const pending = await sdk.client.session.pending({ sessionID })
-    if (pending.data) {
-      pendingCoordinator.authoritative(sessionID, pending.data, { directory: currentPendingDirectory() })
-      setPendingUI("fresh", sessionID, true)
-    }
-    if (pending.data?.paused && !pending.data.blockedSteers && pending.data.steer.length === 0 && pending.data.queue.length === 0) {
+    await refreshPending(sessionID, { force: true })
+    if (!pendingStateKnown(sessionID)) return
+    const pending = rawPendingState(sessionID)
+    if (pending.paused && !pending.blockedSteers && pending.steer.length === 0 && pending.queue.length === 0) {
       await mutatePending(
         sessionID,
         undefined,

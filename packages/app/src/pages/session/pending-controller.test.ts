@@ -125,14 +125,14 @@ describe("pending controller", () => {
     ).toBe("blocked_by_pending")
   })
 
-  test("history mutation is blocked while the scheduler is paused", () => {
+  test("history mutation is allowed while the scheduler is paused but empty", () => {
     expect(
       getHistoryMutationBlockReason(
         base({
           pending: pending({ paused: true }),
         }),
       ),
-    ).toBe("blocked_by_pending")
+    ).toBeUndefined()
   })
 
   test("T8 stop remains available while editing self during busy runtime", () => {

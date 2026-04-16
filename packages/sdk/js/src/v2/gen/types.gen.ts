@@ -1864,6 +1864,14 @@ export type NotFoundError = {
   }
 }
 
+export type ConflictError = {
+  name: "SessionPendingConflictError"
+  data: {
+    message: string
+    sessionID: string
+  }
+}
+
 export type Model = {
   id: string
   providerID: string
@@ -4553,6 +4561,10 @@ export type SessionRevertErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: ConflictError
 }
 
 export type SessionRevertError = SessionRevertErrors[keyof SessionRevertErrors]
@@ -4587,6 +4599,10 @@ export type SessionUnrevertErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: ConflictError
 }
 
 export type SessionUnrevertError = SessionUnrevertErrors[keyof SessionUnrevertErrors]

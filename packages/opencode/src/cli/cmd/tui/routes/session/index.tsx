@@ -132,17 +132,20 @@ export function Session() {
       .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   })
   const messages = createMemo(() => sync.data.message[route.sessionID] ?? [])
+  const userMessages = createMemo(() => messages().filter((item): item is UserMessage => item.role === "user"))
   const busy = createMemo(() => {
     const status = sync.data.session_status?.[route.sessionID]
     if (status?.type !== "idle") return true
     return messages().some((item) => item.role === "assistant" && typeof item.time.completed !== "number")
   })
+  const pendingKnown = createMemo(() => sync.session.pendingKnown(route.sessionID))
   const prepareHistoryMutation = async () => {
     if (!busy()) return
     await sdk.client.session.stop({ sessionID: route.sessionID })
-    const pending = await sdk.client.session.pending({ sessionID: route.sessionID })
-    if (pending.data?.paused && !pending.data.blockedSteers && pending.data.steer.length === 0 && pending.data.queue.length === 0) {
+    const pending = await sync.session.refreshPending(route.sessionID)
+    if (pending?.paused && !pending.blockedSteers && pending.steer.length === 0 && pending.queue.length === 0) {
       await sdk.client.session.pendingResume({ sessionID: route.sessionID })
+      await sync.session.refreshPending(route.sessionID)
     }
   }
   const permissions = createMemo(() => {
@@ -151,9 +154,36 @@ export function Session() {
   })
   const pendingState = createMemo(() => sync.session.pending(route.sessionID))
   const historyMutationBlocked = createMemo(() => {
+    if (!pendingKnown()) return true
     const pending = pendingState()
-    return pending.paused || pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
+    return pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
   })
+  const ensureRevertBoundaryLoaded = async () => {
+    const sessionID = route.sessionID
+    while (route.sessionID === sessionID) {
+      const revertID = session()?.revert?.messageID
+      if (!revertID) return
+      const loaded = userMessages()
+      if (loaded.length > 0 && loaded.some((item) => item.id === revertID)) return
+      const oldestLoaded = loaded[0]?.id
+      if (!oldestLoaded || oldestLoaded <= revertID) return
+      const count = await sync.session.loadMessagesBefore(sessionID, oldestLoaded)
+      if (count === 0) return
+    }
+  }
+  const ensureUndoBoundaryLoaded = async () => {
+    const sessionID = route.sessionID
+    while (route.sessionID === sessionID) {
+      const revertID = session()?.revert?.messageID
+      if (!revertID) return
+      const loaded = userMessages()
+      if (loaded.some((item) => item.id < revertID)) return
+      const oldestLoaded = loaded[0]?.id
+      if (!oldestLoaded) return
+      const count = await sync.session.loadMessagesBefore(sessionID, oldestLoaded)
+      if (count === 0) return
+    }
+  }
   const questions = createMemo(() => {
     if (session()?.parentID) return []
     return children().flatMap((x) => sync.data.question[x.id] ?? [])
@@ -545,8 +575,9 @@ export function Session() {
       enabled: !historyMutationBlocked(),
       onSelect: async (dialog) => {
         await prepareHistoryMutation()
+        await ensureUndoBoundaryLoaded()
         const revert = session()?.revert?.messageID
-        const message = messages().findLast((x) => (!revert || x.id < revert) && x.role === "user")
+        const message = userMessages().findLast((x) => !revert || x.id < revert)
         if (!message) return
         const parts = sync.data.part[message.id]
         await sdk.client.session.revert({
@@ -584,7 +615,8 @@ export function Session() {
         const messageID = session()?.revert?.messageID
         if (!messageID) return
         await prepareHistoryMutation()
-        const message = messages().find((x) => x.role === "user" && x.id > messageID)
+        await ensureRevertBoundaryLoaded()
+        const message = userMessages().find((x) => x.id > messageID)
         if (!message) {
           await sdk.client.session.unrevert({
             sessionID: route.sessionID,

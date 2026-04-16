@@ -115,6 +115,29 @@ describe("session action routes", () => {
     })
   })
 
+  test("finishStop clears paused when no pending follow-ups remain", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await Session.create({})
+        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.beginStop(session.id)))
+        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.finishStop(session.id)))
+
+        expect(
+          await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(session.id))),
+        ).toMatchObject({
+          paused: false,
+          blockedSteers: false,
+          steer: [],
+          queue: [],
+        })
+
+        await Session.remove(session.id)
+      },
+    })
+  })
+
   test("pending add resolves command drafts only after steer acceptance", async () => {
     await using tmp = await tmpdir({ git: true })
     await Instance.provide({

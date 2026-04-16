@@ -664,6 +664,9 @@ export namespace SessionPending {
       const finishStop = Effect.fn("SessionPending.finishStop")(function* (sessionID: SessionID) {
         return yield* mutate(sessionID, (draft) => {
           draft.stopRequested = false
+          if (!draft.blockedSteers && draft.info.steer.length === 0 && draft.info.queue.length === 0) {
+            draft.info.paused = false
+          }
         })
       })
 
