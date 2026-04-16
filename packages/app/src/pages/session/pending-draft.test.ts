@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { Prompt } from "@/context/prompt"
 import { buildRequestParts } from "@/components/prompt-input/build-request-parts"
-import { fromRequestParts } from "./pending-draft"
+import { fromRequestParts, toPendingDraft } from "./pending-draft"
 
 describe("fromRequestParts", () => {
   test("restores prompt, context files, and structured comments from request parts", () => {
@@ -182,5 +182,39 @@ describe("fromRequestParts", () => {
         },
       },
     ])
+  })
+
+  test("preserves command drafts while editing even if command names are not hydrated", () => {
+    const draft = toPendingDraft({
+      attachmentName: "attachment",
+      commandNames: [],
+      draft: {
+        sessionID: "session-3",
+        sessionDirectory: "/repo",
+        prompt: [{ type: "text", content: "/review --fast", start: 0, end: 14 }],
+        context: [],
+        agent: "build",
+        model: { providerID: "provider", modelID: "model" },
+        pendingBaseDraft: {
+          kind: "command",
+          preview: "/review --fast",
+          composer: {
+            prompt: [{ type: "text", content: "/review --fast", start: 0, end: 14 }],
+            context: [],
+          },
+          request: {
+            command: "review",
+            arguments: "--fast",
+            parts: [],
+          },
+        },
+      },
+    })
+
+    expect(draft.kind).toBe("command")
+    if (draft.kind === "command") {
+      expect(draft.request.command).toBe("review")
+      expect(draft.request.arguments).toBe("--fast")
+    }
   })
 })

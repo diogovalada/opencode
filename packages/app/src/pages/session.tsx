@@ -1790,6 +1790,11 @@ export default function Page() {
     pendingCoordinator.mutate(sessionID, reason, task, {
       ...opts,
       directory: opts?.directory ?? currentPendingDirectory(),
+    }).then((result) => {
+      if (result.kind === "applied") {
+        setPendingUI("fresh", sessionID, true)
+      }
+      return result
     })
 
   createEffect(
@@ -1813,7 +1818,7 @@ export default function Page() {
     on(
       () => [params.id, sync.data.session_status[params.id ?? ""]?.type] as const,
       ([sessionID]) => {
-        if (!sessionID) return
+        if (!sessionID || pendingUI.mutating[sessionID]) return
         setPendingUI("fresh", sessionID, false)
         setPendingUI("loading", sessionID, true)
         void untrack(() => refreshPending(sessionID, { force: true }))
@@ -1862,12 +1867,17 @@ export default function Page() {
     if (!busy(sessionID)) return
     await stopSession(sessionID)
     const pending = await sdk.client.session.pending({ sessionID })
+    if (pending.data) {
+      pendingCoordinator.authoritative(sessionID, pending.data, { directory: currentPendingDirectory() })
+      setPendingUI("fresh", sessionID, true)
+    }
     if (pending.data?.paused && !pending.data.blockedSteers && pending.data.steer.length === 0 && pending.data.queue.length === 0) {
-      const resumed = await sdk.client.session.pendingResume({ sessionID })
-      if (resumed.data) {
-        pendingSnapshotSet(currentPendingDirectory())("session_pending", sessionID, resumed.data)
-        setPendingUI("fresh", sessionID, true)
-      }
+      await mutatePending(
+        sessionID,
+        undefined,
+        () => sdk.client.session.pendingResume({ sessionID }),
+        { throwOnError: true },
+      )
     }
   }
 
@@ -2050,6 +2060,7 @@ export default function Page() {
     setActiveMessage,
     focusInput,
     stopSession,
+    prepareHistoryMutation,
     fail,
     mergeSession: merge,
     review: reviewTab,

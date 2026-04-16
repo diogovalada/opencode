@@ -23,6 +23,14 @@ export function DialogMessage(props: {
       (item) => item.role === "assistant" && typeof item.time.completed !== "number",
     )
   })
+  const prepareHistoryMutation = async () => {
+    if (!busy()) return
+    await sdk.client.session.stop({ sessionID: props.sessionID })
+    const pending = await sdk.client.session.pending({ sessionID: props.sessionID })
+    if (pending.data?.paused && !pending.data.blockedSteers && pending.data.steer.length === 0 && pending.data.queue.length === 0) {
+      await sdk.client.session.pendingResume({ sessionID: props.sessionID })
+    }
+  }
 
   return (
     <DialogSelect
@@ -36,9 +44,7 @@ export function DialogMessage(props: {
             const msg = message()
             if (!msg) return
 
-            if (busy()) {
-              await sdk.client.session.stop({ sessionID: props.sessionID })
-            }
+            await prepareHistoryMutation()
 
             await sdk.client.session.revert({
               sessionID: props.sessionID,

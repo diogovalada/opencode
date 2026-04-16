@@ -290,7 +290,8 @@ export function toPendingDraft(input: {
   if (text.startsWith("/")) {
     const [cmdName, ...args] = text.split(" ")
     const commandName = cmdName.slice(1)
-    if (commandNames.includes(commandName)) {
+    const preserveCommand = draft.pendingBaseDraft?.kind === "command"
+    if (commandNames.includes(commandName) || preserveCommand) {
       const { requestParts } = buildCommandRequestParts({
         prompt: draft.prompt.filter((part) => part.type !== "text"),
         context: draft.context,

@@ -137,6 +137,14 @@ export function Session() {
     if (status?.type !== "idle") return true
     return messages().some((item) => item.role === "assistant" && typeof item.time.completed !== "number")
   })
+  const prepareHistoryMutation = async () => {
+    if (!busy()) return
+    await sdk.client.session.stop({ sessionID: route.sessionID })
+    const pending = await sdk.client.session.pending({ sessionID: route.sessionID })
+    if (pending.data?.paused && !pending.data.blockedSteers && pending.data.steer.length === 0 && pending.data.queue.length === 0) {
+      await sdk.client.session.pendingResume({ sessionID: route.sessionID })
+    }
+  }
   const permissions = createMemo(() => {
     if (session()?.parentID) return []
     return children().flatMap((x) => sync.data.permission[x.id] ?? [])
@@ -530,10 +538,7 @@ export function Session() {
         name: "undo",
       },
       onSelect: async (dialog) => {
-        if (busy()) {
-          await sdk.client.session.stop({ sessionID: route.sessionID })
-          await sdk.client.session.pendingResume({ sessionID: route.sessionID })
-        }
+        await prepareHistoryMutation()
         const revert = session()?.revert?.messageID
         const message = messages().findLast((x) => (!revert || x.id < revert) && x.role === "user")
         if (!message) return
@@ -572,10 +577,7 @@ export function Session() {
       onSelect: async (dialog) => {
         const messageID = session()?.revert?.messageID
         if (!messageID) return
-        if (busy()) {
-          await sdk.client.session.stop({ sessionID: route.sessionID })
-          await sdk.client.session.pendingResume({ sessionID: route.sessionID })
-        }
+        await prepareHistoryMutation()
         const message = messages().find((x) => x.role === "user" && x.id > messageID)
         if (!message) {
           await sdk.client.session.unrevert({

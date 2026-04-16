@@ -357,6 +357,12 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
     state: bindings.isKnown(sessionID, scope?.directory) ? bindings.read(sessionID, scope?.directory) : bindings.emptyState,
   })
 
+  const authoritative = (sessionID: string, state: SessionPending, scope?: PendingCoordinatorScope) => {
+    nextVersion(mutationVersions, sessionID)
+    bindings.write(sessionID, state, scope?.directory)
+    bindings.setLoading(sessionID, undefined)
+  }
+
   const refresh = (sessionID: string, opts?: PendingRefreshOptions): Promise<PendingRefreshResult> => {
     const currentTask = refreshTasks.get(sessionID)
     if (bindings.isLoading(sessionID) && currentTask) return currentTask
@@ -431,6 +437,7 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
   }
 
   return {
+    authoritative,
     blocked,
     refresh,
     mutate,

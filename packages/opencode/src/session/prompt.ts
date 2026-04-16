@@ -1369,6 +1369,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const ensureForegroundStartupOpen = Effect.fn("SessionPrompt.ensureForegroundStartupOpen")(function* (
         sessionID: SessionID,
       ) {
+        if (yield* state.isStopRequested(sessionID)) {
+          throw new SessionPending.ConflictError({
+            sessionID,
+            message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
+          })
+        }
         const pendingInfo = yield* pending.get(sessionID)
         if (
           pendingInfo.paused ||
@@ -1643,6 +1649,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           throw new SessionPending.ConflictError({
             sessionID,
             message: "Session is starting a prompt; use prompt_async or pending follow-ups instead",
+          })
+        }
+        if (yield* state.isStopRequested(sessionID)) {
+          throw new SessionPending.ConflictError({
+            sessionID,
+            message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
           })
         }
         if ((yield* state.busyKind(sessionID)) !== "idle") {

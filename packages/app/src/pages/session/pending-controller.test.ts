@@ -466,4 +466,40 @@ describe("pending snapshot coordinator", () => {
 
     expect(state.current.queue.map((item) => item.id)).toEqual(["after"])
   })
+
+  test("refresh started before an authoritative write cannot overwrite the newer snapshot", async () => {
+    const refreshResult = deferred<SessionPending | undefined>()
+    const state = {
+      current: pending({ queue: [{ id: "before" } as SessionPending["queue"][number]] }),
+      loading: false,
+      mutating: false,
+      known: true,
+    }
+    const coordinator = createPendingSnapshotCoordinator({
+      emptyState: pending(),
+      isKnown: () => state.known,
+      read: () => state.current,
+      write: (_sessionID, next) => {
+        state.current = next
+      },
+      isLoading: () => state.loading,
+      setLoading: (_sessionID, next) => {
+        state.loading = !!next
+      },
+      isMutating: () => state.mutating,
+      setMutating: (_sessionID, next) => {
+        state.mutating = !!next
+      },
+      fetch: async () => refreshResult.promise,
+      onError: () => undefined,
+    })
+
+    const inflightRefresh = coordinator.refresh("s1", { force: true })
+    coordinator.authoritative("s1", pending({ queue: [{ id: "after" } as SessionPending["queue"][number]] }))
+
+    refreshResult.resolve(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] }))
+    await inflightRefresh
+
+    expect(state.current.queue.map((item) => item.id)).toEqual(["after"])
+  })
 })

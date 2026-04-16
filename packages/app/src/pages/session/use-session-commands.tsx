@@ -24,6 +24,7 @@ export type SessionCommandContext = {
   busy: (sessionID: string) => boolean
   fail?: (error: unknown) => void
   stopSession?: (sessionID: string) => Promise<void>
+  prepareHistoryMutation?: (sessionID: string) => Promise<void>
   mergeSession?: (session: Session) => void
   review?: () => boolean
   historyMutationBlocked?: () => boolean
@@ -293,7 +294,9 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
 
     try {
       await runHistoryMutation(sessionID, async () => {
-        if (actions.busy(sessionID)) {
+        if (actions.prepareHistoryMutation) {
+          await actions.prepareHistoryMutation(sessionID)
+        } else if (actions.busy(sessionID)) {
           await (actions.stopSession?.(sessionID) ?? sdk.client.session.stop({ sessionID }))
         }
         await actions.ensureUndoBoundaryLoaded?.(sessionID)
@@ -325,7 +328,9 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
 
     try {
       await runHistoryMutation(sessionID, async () => {
-        if (actions.busy(sessionID)) {
+        if (actions.prepareHistoryMutation) {
+          await actions.prepareHistoryMutation(sessionID)
+        } else if (actions.busy(sessionID)) {
           await (actions.stopSession?.(sessionID) ?? sdk.client.session.stop({ sessionID }))
         }
         await actions.ensureRevertBoundaryLoaded?.(sessionID)
