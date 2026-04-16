@@ -1779,6 +1779,15 @@ export default function Page() {
     return result
   }
 
+  const invalidatePending = (sessionID: string, opts?: { directory?: string }) => {
+    setPendingUI("fresh", sessionID, false)
+    setPendingUI("loading", sessionID, true)
+    return refreshPending(sessionID, {
+      force: true,
+      directory: opts?.directory ?? currentPendingDirectory(),
+    })
+  }
+
   const blockPending = (sessionID: string, reason?: PendingBlockReason, directory = currentPendingDirectory()) =>
     pendingCoordinator.blocked(sessionID, reason, { directory })
 
@@ -1796,6 +1805,9 @@ export default function Page() {
         setPendingUI("fresh", sessionID, true)
       }
       return result
+    }).catch((error) => {
+      void invalidatePending(sessionID, { directory: opts?.directory })
+      throw error
     })
 
   createEffect(
@@ -1941,11 +1953,20 @@ export default function Page() {
         })
         try {
           const result = await sdk.client.session.revert(input)
+          if (result.error) {
+            if (isPendingConflictError(result.error)) {
+              await invalidatePending(input.sessionID)
+            }
+            throw result.error
+          }
           if (result.data) merge(result.data)
           if (params.id === input.sessionID) {
             setActiveMessage(findLast(userMessages(), (item) => item.id < input.messageID))
           }
         } catch (err) {
+          if (isPendingConflictError(err)) {
+            await invalidatePending(input.sessionID)
+          }
           roll(input.sessionID, last)
           if (params.id === input.sessionID) {
             batch(() => {
@@ -1988,6 +2009,12 @@ export default function Page() {
                   sessionID,
                   messageID: next.id,
                 })
+            if (result.error) {
+              if (isPendingConflictError(result.error)) {
+                await invalidatePending(sessionID)
+              }
+              throw result.error
+            }
             if (result.data) merge(result.data)
             if (params.id === sessionID) {
               setActiveMessage(
@@ -1997,6 +2024,9 @@ export default function Page() {
               )
             }
           } catch (err) {
+            if (isPendingConflictError(err)) {
+              await invalidatePending(sessionID)
+            }
             roll(sessionID, last)
             if (params.id === sessionID) {
               batch(() => {
@@ -2075,6 +2105,7 @@ export default function Page() {
     runHistoryMutation: withHistoryMutation,
     ensureRevertBoundaryLoaded,
     ensureUndoBoundaryLoaded,
+    invalidatePending,
     busy,
     restoreHistoryComposer,
   })
@@ -2162,7 +2193,7 @@ export default function Page() {
       )
     } catch (err) {
       if (!isSteerUnavailableError(err)) throw err
-      await refreshPending(draft.sessionID, { force: true, directory })?.catch(() => {})
+      await invalidatePending(draft.sessionID, { directory })?.catch(() => {})
       return pendingCoordinator.blocked(draft.sessionID, "cannot_steer_now", { directory })
     }
   }
@@ -2208,7 +2239,7 @@ export default function Page() {
       )
       .catch((err) => {
         if (lane === "steer" && isSteerUnavailableError(err)) {
-          void refreshPending(sessionID, { force: true, directory })
+          void invalidatePending(sessionID, { directory })
           return pendingCoordinator.blocked(sessionID, "cannot_steer_now", { directory })
         }
         throw err
@@ -2270,7 +2301,7 @@ export default function Page() {
     } catch (err) {
       if (!isPendingConflictError(err)) throw err
       setPendingUI("localEdit", sessionID, undefined)
-      void refreshPending(sessionID, { force: true, directory })
+      void invalidatePending(sessionID, { directory })
       return pendingCoordinator.blocked(sessionID, "blocked_by_pending", { directory })
     }
   }

@@ -702,6 +702,7 @@ export type SessionPendingItem = {
 export type SessionPending = {
   canSteer: boolean
   paused: boolean
+  stopRequested?: boolean
   blockedSteers: boolean
   steer: Array<SessionPendingItem>
   queue: Array<SessionPendingItem>
@@ -1866,6 +1867,14 @@ export type NotFoundError = {
 
 export type ConflictError = {
   name: "SessionPendingConflictError"
+  data: {
+    message: string
+    sessionID: string
+  }
+}
+
+export type SteerUnavailableError = {
+  name: "SessionSteerUnavailableError"
   data: {
     message: string
     sessionID: string
@@ -3621,7 +3630,7 @@ export type SessionPendingAddErrors = {
   /**
    * Bad request
    */
-  400: BadRequestError
+  400: BadRequestError | SteerUnavailableError
   /**
    * Not found
    */
@@ -3779,7 +3788,7 @@ export type SessionPendingMoveLaneErrors = {
   /**
    * Bad request
    */
-  400: BadRequestError
+  400: BadRequestError | SteerUnavailableError
   /**
    * Not found
    */

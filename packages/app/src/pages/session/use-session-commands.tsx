@@ -31,6 +31,7 @@ export type SessionCommandContext = {
   runHistoryMutation?: <T>(sessionID: string, task: () => Promise<T>) => Promise<T>
   ensureRevertBoundaryLoaded?: (sessionID: string) => Promise<void>
   ensureUndoBoundaryLoaded?: (sessionID: string) => Promise<void>
+  invalidatePending?: (sessionID: string) => Promise<unknown> | unknown
   restoreHistoryComposer: (messageID?: string) => void
 }
 
@@ -307,6 +308,12 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         if (!message) return
 
         const result = await sdk.client.session.revert({ sessionID, messageID: message.id })
+        if (result.error) {
+          if (result.error.name === "SessionPendingConflictError") {
+            await actions.invalidatePending?.(sessionID)
+          }
+          throw result.error
+        }
         if (result.data) {
           actions.mergeSession?.(result.data)
         }
@@ -342,6 +349,12 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         const next = userMessages().find((x) => x.id > revertMessageID)
         if (!next) {
           const result = await sdk.client.session.unrevert({ sessionID })
+          if (result.error) {
+            if (result.error.name === "SessionPendingConflictError") {
+              await actions.invalidatePending?.(sessionID)
+            }
+            throw result.error
+          }
           if (result.data) {
             actions.mergeSession?.(result.data)
           }
@@ -353,6 +366,12 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         }
 
         const result = await sdk.client.session.revert({ sessionID, messageID: next.id })
+        if (result.error) {
+          if (result.error.name === "SessionPendingConflictError") {
+            await actions.invalidatePending?.(sessionID)
+          }
+          throw result.error
+        }
         if (result.data) {
           actions.mergeSession?.(result.data)
         }

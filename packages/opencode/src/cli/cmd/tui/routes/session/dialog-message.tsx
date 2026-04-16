@@ -4,8 +4,11 @@ import { DialogSelect } from "@tui/ui/dialog-select"
 import { useSDK } from "@tui/context/sdk"
 import { useRoute } from "@tui/context/route"
 import { Clipboard } from "@tui/util/clipboard"
-import type { PromptInfo } from "@tui/component/prompt/history"
-import { strip } from "@tui/component/prompt/part"
+import { promptInfoFromMessageParts, type PromptInfo } from "@tui/component/prompt/history"
+import { useToast } from "@tui/ui/toast"
+
+const isPendingConflictError = (error: unknown): error is { name: "SessionPendingConflictError"; message?: string } =>
+  typeof error === "object" && error !== null && "name" in error && error.name === "SessionPendingConflictError"
 
 export function DialogMessage(props: {
   messageID: string
@@ -16,6 +19,7 @@ export function DialogMessage(props: {
 }) {
   const sync = useSync()
   const sdk = useSDK()
+  const toast = useToast()
   const message = createMemo(() => sync.data.message[props.sessionID]?.find((x) => x.id === props.messageID))
   const route = useRoute()
   const busy = createMemo(() => {
@@ -29,7 +33,7 @@ export function DialogMessage(props: {
     if (props.historyMutationBlocked) return props.historyMutationBlocked()
     if (!sync.session.pendingKnown(props.sessionID)) return true
     const pending = sync.session.pending(props.sessionID)
-    return pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
+    return !!pending.stopRequested || pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
   })
   const prepareHistoryMutation = async () => {
     if (!busy()) return
@@ -54,35 +58,37 @@ export function DialogMessage(props: {
             const msg = message()
             if (!msg) return
 
-            const run = async () => {
-              await prepareHistoryMutation()
-              await sdk.client.session.revert({
-                sessionID: props.sessionID,
-                messageID: msg.id,
+            try {
+              const run = async () => {
+                await prepareHistoryMutation()
+                const result = await sdk.client.session.revert({
+                  sessionID: props.sessionID,
+                  messageID: msg.id,
+                })
+                if (result.error) {
+                  if (isPendingConflictError(result.error)) {
+                    await sync.session.refreshPending(props.sessionID)
+                  }
+                  throw result.error
+                }
+              }
+              if (props.withHistoryMutation) {
+                await props.withHistoryMutation(run)
+              } else {
+                await run()
+              }
+
+              if (props.setPrompt) {
+                props.setPrompt(promptInfoFromMessageParts(sync.data.part[msg.id]))
+              }
+
+              dialog.clear()
+            } catch (error) {
+              toast.show({
+                message: error instanceof Error ? error.message : "Failed to revert message",
+                variant: "error",
               })
             }
-            if (props.withHistoryMutation) {
-              await props.withHistoryMutation(run)
-            } else {
-              await run()
-            }
-
-            if (props.setPrompt) {
-              const parts = sync.data.part[msg.id]
-              const promptInfo = parts.reduce(
-                (agg, part) => {
-                  if (part.type === "text") {
-                    if (!part.synthetic) agg.input += part.text
-                  }
-                  if (part.type === "file") agg.parts.push(strip(part))
-                  return agg
-                },
-                { input: "", parts: [] as PromptInfo["parts"] },
-              )
-              props.setPrompt(promptInfo)
-            }
-
-            dialog.clear()
           },
         },
         {
@@ -117,17 +123,7 @@ export function DialogMessage(props: {
             const initialPrompt = (() => {
               const msg = message()
               if (!msg) return undefined
-              const parts = sync.data.part[msg.id]
-              return parts.reduce(
-                (agg, part) => {
-                  if (part.type === "text") {
-                    if (!part.synthetic) agg.input += part.text
-                  }
-                  if (part.type === "file") agg.parts.push(part)
-                  return agg
-                },
-                { input: "", parts: [] as PromptInfo["parts"] },
-              )
+              return promptInfoFromMessageParts(sync.data.part[msg.id])
             })()
             route.navigate({
               sessionID: result.data!.id,

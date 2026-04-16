@@ -347,6 +347,15 @@ describe("pending controller", () => {
     expect(state.showBlockedSteersRecovery).toBe(false)
   })
 
+  test("server-confirmed stop request blocks follow-up and row actions", () => {
+    const input = base({
+      runtime: "busy",
+      pending: pending({ stopRequested: true }),
+    })
+    expect(getQueueSubmitBlockReason(input)).toBe("blocked_by_pending")
+    expect(getPendingItemActionBlockReason(input)).toBe("blocked_by_pending")
+  })
+
   test("starting edit requires an empty composer", () => {
     expect(getStartEditBlockReason(base({ composerHasDraft: true, pending: pending({ queue: [{ id: "q1" } as SessionPending["queue"][number]] }) }))).toBe(
       "editing_requires_empty_composer",

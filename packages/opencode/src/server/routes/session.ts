@@ -22,7 +22,7 @@ import { Log } from "../../util/log"
 import { Permission } from "@/permission"
 import { PermissionID } from "@/permission/schema"
 import { ModelID, ProviderID } from "@/provider/schema"
-import { errors } from "../error"
+import { errors, STEER_UNAVAILABLE_ERROR } from "../error"
 import { lazy } from "../../util/lazy"
 
 const log = Log.create({ service: "server" })
@@ -268,7 +268,8 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404, 409),
+          400: STEER_UNAVAILABLE_ERROR,
+          ...errors(404, 409),
         },
       }),
       validator(
@@ -310,7 +311,8 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404, 409),
+          400: STEER_UNAVAILABLE_ERROR,
+          ...errors(404, 409),
         },
       }),
       validator("param", SessionPending.ItemInput),
@@ -397,10 +399,17 @@ export const SessionRoutes = lazy(() =>
         const params = c.req.valid("param")
         const body = c.req.valid("json")
         await Session.get(params.sessionID)
-        const pending = await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) => svc.moveLane({ ...params, lane: body.lane })),
+        const [pending, movedFromLane] = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) =>
+            Effect.gen(function* () {
+              const before = yield* svc.get(params.sessionID)
+              const previousLane = [...before.steer, ...before.queue].find((item) => item.id === params.itemID)?.lane
+              const next = yield* svc.moveLane({ ...params, lane: body.lane })
+              return [next, previousLane] as const
+            }),
+          ),
         )
-        if (body.lane === "queue") {
+        if (body.lane === "queue" && movedFromLane !== "queue") {
           await SessionPrompt.activatePending(params.sessionID)
         }
         return c.json(pending)

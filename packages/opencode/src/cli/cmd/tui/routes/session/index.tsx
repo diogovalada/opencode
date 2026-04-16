@@ -57,7 +57,7 @@ import { parsePatch } from "diff"
 import { useDialog } from "../../ui/dialog"
 import { TodoItem } from "../../component/todo-item"
 import { DialogMessage } from "./dialog-message"
-import type { PromptInfo } from "../../component/prompt/history"
+import { promptInfoFromMessageParts, type PromptInfo } from "../../component/prompt/history"
 import { DialogConfirm } from "@tui/ui/dialog-confirm"
 import { DialogTimeline } from "./dialog-timeline"
 import { DialogForkFromTimeline } from "./dialog-fork-from-timeline"
@@ -93,6 +93,9 @@ addDefaultParsers(parsers.parsers)
 const GO_UPSELL_LAST_SEEN_AT = "go_upsell_last_seen_at"
 const GO_UPSELL_DONT_SHOW = "go_upsell_dont_show"
 const GO_UPSELL_WINDOW = 86_400_000 // 24 hrs
+
+const isPendingConflictError = (error: unknown): error is { name: "SessionPendingConflictError"; message?: string } =>
+  typeof error === "object" && error !== null && "name" in error && error.name === "SessionPendingConflictError"
 
 const context = createContext<{
   width: number
@@ -158,7 +161,7 @@ export function Session() {
     if (historyMutating()) return true
     if (!pendingKnown()) return true
     const pending = pendingState()
-    return pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
+    return !!pending.stopRequested || pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
   })
   const withHistoryMutation = async <T,>(task: () => Promise<T>) => {
     if (historyMutating()) throw new Error("history mutation already in progress")
@@ -177,7 +180,7 @@ export function Session() {
       const loaded = userMessages()
       if (loaded.length > 0 && loaded.some((item) => item.id === revertID)) return
       const oldestLoaded = loaded[0]?.id
-      if (!oldestLoaded || oldestLoaded <= revertID) return
+      if (oldestLoaded && oldestLoaded <= revertID) return
       const count = await sync.session.loadMessagesBefore(sessionID, oldestLoaded)
       if (count === 0) return
     }
@@ -190,7 +193,6 @@ export function Session() {
       const loaded = userMessages()
       if (loaded.some((item) => item.id < revertID)) return
       const oldestLoaded = loaded[0]?.id
-      if (!oldestLoaded) return
       const count = await sync.session.loadMessagesBefore(sessionID, oldestLoaded)
       if (count === 0) return
     }
@@ -588,34 +590,36 @@ export function Session() {
       },
       enabled: !historyMutationBlocked(),
       onSelect: async (dialog) => {
-        await withHistoryMutation(async () => {
-          await prepareHistoryMutation()
-          await ensureUndoBoundaryLoaded()
-          const revert = session()?.revert?.messageID
-          const message = userMessages().findLast((x) => !revert || x.id < revert)
-          if (!message) return
-          const parts = sync.data.part[message.id]
-          await sdk.client.session.revert({
-            sessionID: route.sessionID,
-            messageID: message.id,
+        try {
+          await withHistoryMutation(async () => {
+            await prepareHistoryMutation()
+            await ensureUndoBoundaryLoaded()
+            const revert = session()?.revert?.messageID
+            const message = userMessages().findLast((x) => !revert || x.id < revert)
+            if (!message) return
+            const parts = sync.data.part[message.id]
+            const result = await sdk.client.session.revert({
+              sessionID: route.sessionID,
+              messageID: message.id,
+            })
+            if (result.error) {
+              if (isPendingConflictError(result.error)) {
+                await sync.session.refreshPending(route.sessionID)
+              }
+              throw result.error
+            }
+            if (parts) {
+              prompt?.set(promptInfoFromMessageParts(parts))
+            }
+            toBottom()
+            dialog.clear()
           })
-          if (parts) {
-            prompt?.set(
-              parts.reduce(
-                (agg, part) => {
-                  if (part.type === "text") {
-                    if (!part.synthetic) agg.input += part.text
-                  }
-                  if (part.type === "file") agg.parts.push(part)
-                  return agg
-                },
-                { input: "", parts: [] as PromptInfo["parts"] },
-              ),
-            )
-          }
-          toBottom()
-          dialog.clear()
-        })
+        } catch (error) {
+          toast.show({
+            message: error instanceof Error ? error.message : "Failed to undo message",
+            variant: "error",
+          })
+        }
       },
     },
     {
@@ -630,39 +634,47 @@ export function Session() {
       onSelect: async (dialog) => {
         const messageID = session()?.revert?.messageID
         if (!messageID) return
-        await withHistoryMutation(async () => {
-          await prepareHistoryMutation()
-          await ensureRevertBoundaryLoaded()
-          const message = userMessages().find((x) => x.id > messageID)
-          if (!message) {
-            await sdk.client.session.unrevert({
+        try {
+          await withHistoryMutation(async () => {
+            await prepareHistoryMutation()
+            await ensureRevertBoundaryLoaded()
+            const message = userMessages().find((x) => x.id > messageID)
+            if (!message) {
+              const result = await sdk.client.session.unrevert({
+                sessionID: route.sessionID,
+              })
+              if (result.error) {
+                if (isPendingConflictError(result.error)) {
+                  await sync.session.refreshPending(route.sessionID)
+                }
+                throw result.error
+              }
+              prompt?.set({ input: "", parts: [] })
+              dialog.clear()
+              return
+            }
+            const result = await sdk.client.session.revert({
               sessionID: route.sessionID,
+              messageID: message.id,
             })
-            prompt?.set({ input: "", parts: [] })
+            if (result.error) {
+              if (isPendingConflictError(result.error)) {
+                await sync.session.refreshPending(route.sessionID)
+              }
+              throw result.error
+            }
+            const parts = sync.data.part[message.id]
+            if (parts) {
+              prompt?.set(promptInfoFromMessageParts(parts))
+            }
             dialog.clear()
-            return
-          }
-          await sdk.client.session.revert({
-            sessionID: route.sessionID,
-            messageID: message.id,
           })
-          const parts = sync.data.part[message.id]
-          if (parts) {
-            prompt?.set(
-              parts.reduce(
-                (agg, part) => {
-                  if (part.type === "text") {
-                    if (!part.synthetic) agg.input += part.text
-                  }
-                  if (part.type === "file") agg.parts.push(part)
-                  return agg
-                },
-                { input: "", parts: [] as PromptInfo["parts"] },
-              ),
-            )
-          }
-          dialog.clear()
-        })
+        } catch (error) {
+          toast.show({
+            message: error instanceof Error ? error.message : "Failed to redo message",
+            variant: "error",
+          })
+        }
       },
     },
     {

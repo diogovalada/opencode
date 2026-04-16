@@ -210,6 +210,7 @@ export namespace SessionPending {
     .object({
       canSteer: z.boolean(),
       paused: z.boolean(),
+      stopRequested: z.boolean().optional(),
       blockedSteers: z.boolean(),
       steer: z.array(Item),
       queue: z.array(Item),
@@ -272,6 +273,7 @@ export namespace SessionPending {
     return {
       canSteer: info.canSteer,
       paused: info.paused,
+      stopRequested: info.stopRequested,
       blockedSteers: info.blockedSteers,
       steer: info.steer.map(cloneItem),
       queue: info.queue.map(cloneItem),
@@ -412,6 +414,7 @@ export namespace SessionPending {
         const entry = yield* currentEntry(sessionID)
         const info = cloneInfo(entry.info)
         const stopRequested = entry.stopRequested || (yield* runState.isStopRequested(sessionID))
+        info.stopRequested = stopRequested
         info.canSteer = steerAllowed(entry, yield* runState.isPromptRunning(sessionID), stopRequested)
         info.blockedSteers = entry.blockedSteers
         return info
@@ -431,6 +434,7 @@ export namespace SessionPending {
             message: "Cannot move to steer unless the current run can still accept steer messages",
           })
         }
+        next.info.stopRequested = stopRequested
         next.info.canSteer = steerAllowed(next, promptRunning, stopRequested)
         next.info.blockedSteers = next.blockedSteers
         const snapshot = cloneEntry(next)

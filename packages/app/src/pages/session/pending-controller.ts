@@ -99,9 +99,12 @@ export type PendingControllerState = {
 
 type PendingLane = "steer" | "queue"
 
+const stopProjectionActive = (input: PendingControllerInput) =>
+  input.stopProjectionActive || (input.pendingKnowledge === "known" && !!input.pending?.stopRequested)
+
 const projectedPending = (input: PendingControllerInput) => {
   if (input.pendingKnowledge !== "known" || !input.pending) return undefined
-  if (!input.stopProjectionActive) return input.pending
+  if (!stopProjectionActive(input)) return input.pending
   return {
     ...input.pending,
     paused: true,
@@ -182,6 +185,7 @@ export const getQueueSubmitBlockReason = (input: PendingControllerInput): Pendin
   if (net === "mutating") return "mutation_in_flight"
   if (input.pendingKnowledge === "unknown") return "pending_unknown"
   if (edit === "editingSelf") return "editing_in_progress"
+  if (stopProjectionActive(input)) return "blocked_by_pending"
   if (input.runtime !== "busy") return "blocked_by_pending"
   return undefined
 }
@@ -271,6 +275,7 @@ export const getPendingItemActionBlockReason = (
   if (net === "historyMutating") return "history_mutation_in_flight"
   if (net === "mutating") return "mutation_in_flight"
   if (input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (stopProjectionActive(input)) return "blocked_by_pending"
   return undefined
 }
 
@@ -293,7 +298,7 @@ export const derivePendingControllerState = (input: PendingControllerInput): Pen
     runtime: input.runtime,
     pendingKnowledge: input.pendingKnowledge,
     networkAxis: networkAxis(input),
-    projectionAxis: input.stopProjectionActive ? "stopProjected" : "none",
+    projectionAxis: stopProjectionActive(input) ? "stopProjected" : "none",
     editAxis: editAxis(input, effectivePending),
     pendingShape: pendingShape(effectivePending),
     mode: controllerMode(input, effectivePending),
@@ -326,7 +331,7 @@ export const derivePendingControllerState = (input: PendingControllerInput): Pen
   state.canResolveBlockedSteers = !getResolveBlockedSteersBlockReason(input)
   state.primaryFollowupLane =
     input.runtime === "busy" ? (state.canSteerSubmit ? "steer" : state.canQueueSubmit ? "queue" : undefined) : undefined
-  state.showBlockedSteersRecovery = !input.stopProjectionActive && !!input.pending?.blockedSteers
+  state.showBlockedSteersRecovery = !stopProjectionActive(input) && !!input.pending?.blockedSteers
   state.dockLocked =
     (input.existingSession && input.pendingKnowledge === "unknown") ||
     state.networkAxis === "mutating" ||
