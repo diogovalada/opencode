@@ -325,6 +325,11 @@ export namespace SessionPending {
     readonly get: (sessionID: SessionID) => Effect.Effect<Info>
     readonly refresh: (sessionID: SessionID) => Effect.Effect<Info>
     readonly add: (input: z.infer<typeof AddInput>) => Effect.Effect<Info>
+    readonly addPrepared: (input: { sessionID: SessionID; lane: Lane; draft: Draft }) => Effect.Effect<Info>
+    readonly addPreparedWithinLock: (input: { sessionID: SessionID; lane: Lane; draft: Draft }) => Effect.Effect<
+      Info,
+      InstanceType<typeof SteerUnavailableError>
+    >
     readonly addResolved: <E, R>(input: {
       sessionID: SessionID
       lane: Lane
@@ -491,6 +496,41 @@ export namespace SessionPending {
         return (yield* addItem(input)).info
       })
 
+      const addPreparedWithinLock = Effect.fn("SessionPending.addPreparedWithinLock")(function* (input: {
+        sessionID: SessionID
+        lane: Lane
+        draft: Draft
+      }) {
+        const next = yield* currentEntry(input.sessionID)
+        const promptRunningAfter = yield* runState.isPromptRunning(input.sessionID)
+        const stopRequestedAfter = next.stopRequested || (yield* runState.isStopRequested(input.sessionID))
+        if (stopRequestedAfter) {
+          next.info.paused = true
+        }
+        if (input.lane === "steer" && !steerAllowed(next, promptRunningAfter, stopRequestedAfter)) {
+          next.info.paused = true
+          next.blockedSteers = true
+        }
+        laneList(next.info, input.lane).push({
+          id: ulid(),
+          lane: input.lane,
+          draft: structuredClone(input.draft),
+          time: {
+            created: Date.now(),
+            updated: Date.now(),
+          },
+        })
+        return yield* persist(input.sessionID, next)
+      })
+
+      const addPrepared = Effect.fn("SessionPending.addPrepared")(function* (input: {
+        sessionID: SessionID
+        lane: Lane
+        draft: Draft
+      }) {
+        return yield* withLock(input.sessionID, addPreparedWithinLock(input))
+      })
+
       const addResolved = Effect.fn("SessionPending.addResolved")(function* <E, R>(input: {
         sessionID: SessionID
         lane: Lane
@@ -509,25 +549,11 @@ export namespace SessionPending {
               })
             }
             const resolvedDraft = yield* input.resolveDraft
-            const promptRunningAfter = yield* runState.isPromptRunning(input.sessionID)
-            const stopRequestedAfter = next.stopRequested || (yield* runState.isStopRequested(input.sessionID))
-            if (stopRequestedAfter) {
-              next.info.paused = true
-            }
-            if (input.lane === "steer" && !steerAllowed(next, promptRunningAfter, stopRequestedAfter)) {
-              next.info.paused = true
-              next.blockedSteers = true
-            }
-            laneList(next.info, input.lane).push({
-              id: ulid(),
+            return yield* addPreparedWithinLock({
+              sessionID: input.sessionID,
               lane: input.lane,
-              draft: structuredClone(resolvedDraft),
-              time: {
-                created: Date.now(),
-                updated: Date.now(),
-              },
+              draft: resolvedDraft,
             })
-            return yield* persist(input.sessionID, next)
           }),
         )
       })
@@ -784,6 +810,8 @@ export namespace SessionPending {
         get: current,
         refresh,
         add,
+        addPrepared,
+        addPreparedWithinLock,
         addResolved,
         addItem,
         remove,

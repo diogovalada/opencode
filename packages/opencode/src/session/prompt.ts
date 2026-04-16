@@ -1639,7 +1639,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const draft = buildPendingPromptDraft(input, resolved)
         // The async prompt API always creates the next normal turn. Explicit
         // steer behavior stays on the dedicated pending-add / steer path.
-        yield* pending.add({ sessionID: input.sessionID, lane: "queue", draft })
+        yield* pending.addPrepared({ sessionID: input.sessionID, lane: "queue", draft })
       })
 
       const ensureForegroundPromptAvailable = Effect.fn("SessionPrompt.ensureForegroundPromptAvailable")(function* (
@@ -1766,6 +1766,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         if (input.noReply === true) {
           return yield* prompt(input)
         }
+        const resolved = yield* resolvePromptIdentity(input)
+        const nextTurnDraft = buildPendingPromptDraft(input, resolved)
         const run = yield* pending.withLock(
           input.sessionID,
           Effect.gen(function* () {
@@ -1776,9 +1778,23 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
               })
             }
-            if (foregroundStarting.has(input.sessionID)) return "enqueue" as const
+            if (foregroundStarting.has(input.sessionID)) {
+              yield* pending.addPreparedWithinLock({
+                sessionID: input.sessionID,
+                lane: "queue",
+                draft: nextTurnDraft,
+              })
+              return "enqueued" as const
+            }
             const busyKind = yield* state.busyKind(input.sessionID)
-            if (busyKind !== "idle") return "enqueue" as const
+            if (busyKind !== "idle") {
+              yield* pending.addPreparedWithinLock({
+                sessionID: input.sessionID,
+                lane: "queue",
+                draft: nextTurnDraft,
+              })
+              return "enqueued" as const
+            }
             if (
               pendingInfo.steer.length > 0 ||
               pendingInfo.queue.length > 0
@@ -1793,8 +1809,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           }),
         )
 
-        if (run === "enqueue") {
-          yield* enqueuePrompt(input)
+        if (run === "enqueued") {
           return
         }
 

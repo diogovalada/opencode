@@ -1,5 +1,6 @@
 import { Hono } from "hono"
 import { describeRoute, validator, resolver } from "hono-openapi"
+import { Effect } from "effect"
 import { SessionID, MessageID, PartID } from "@/session/schema"
 import z from "zod"
 import { Session } from "../../session"
@@ -26,14 +27,28 @@ import { lazy } from "../../util/lazy"
 
 const log = Log.create({ service: "server" })
 
-const ensureHistoryMutationAllowed = async (sessionID: SessionID) => {
-  const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(sessionID)))
+const ensureHistoryMutationAllowed = (pending: SessionPending.Info, sessionID: SessionID) => {
   if (!pending.paused && !pending.blockedSteers && pending.steer.length === 0 && pending.queue.length === 0) return
   throw new SessionPending.ConflictError({
     sessionID,
     message: "Resolve or resume pending follow-ups before mutating history",
   })
 }
+
+const runHistoryMutationWithPendingLock = async <T>(sessionID: SessionID, task: () => Promise<T>) =>
+  AppRuntime.runPromise(
+    SessionPending.Service.use((svc) =>
+      svc.withLock(
+        sessionID,
+        svc.get(sessionID).pipe(
+          Effect.flatMap((pending) => {
+            ensureHistoryMutationAllowed(pending, sessionID)
+            return Effect.tryPromise(task)
+          }),
+        ),
+      ),
+    ),
+  )
 
 export const SessionRoutes = lazy(() =>
   new Hono()
@@ -1309,11 +1324,12 @@ export const SessionRoutes = lazy(() =>
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
         log.info("revert", c.req.valid("json"))
-        await ensureHistoryMutationAllowed(sessionID)
-        const session = await SessionRevert.revert({
-          sessionID,
-          ...c.req.valid("json"),
-        })
+        const session = await runHistoryMutationWithPendingLock(sessionID, () =>
+          SessionRevert.revert({
+            sessionID,
+            ...c.req.valid("json"),
+          }),
+        )
         return c.json(session)
       },
     )
@@ -1343,8 +1359,7 @@ export const SessionRoutes = lazy(() =>
       ),
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
-        await ensureHistoryMutationAllowed(sessionID)
-        const session = await SessionRevert.unrevert({ sessionID })
+        const session = await runHistoryMutationWithPendingLock(sessionID, () => SessionRevert.unrevert({ sessionID }))
         return c.json(session)
       },
     )

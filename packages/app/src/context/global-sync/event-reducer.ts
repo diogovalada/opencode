@@ -7,7 +7,6 @@ import type {
   Project,
   QuestionRequest,
   Session,
-  SessionPending,
   SessionStatus,
   SnapshotFileDiff,
   Todo,
@@ -177,11 +176,6 @@ export function applyDirectoryEvent(input: {
     case "session.status": {
       const props = event.properties as { sessionID: string; status: SessionStatus }
       input.setStore("session_status", props.sessionID, reconcile(props.status))
-      break
-    }
-    case "session.pending.updated": {
-      const props = event.properties as { sessionID: string; pending: SessionPending }
-      input.setStore("session_pending", props.sessionID, reconcile(props.pending))
       break
     }
     case "message.updated": {

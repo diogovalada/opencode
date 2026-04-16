@@ -29,6 +29,7 @@ import { previewSelectedLines } from "@opencode-ai/ui/pierre/selection-bridge"
 import { Button } from "@opencode-ai/ui/button"
 import { showToast } from "@opencode-ai/ui/toast"
 import { checksum } from "@opencode-ai/util/encode"
+import { retry } from "@opencode-ai/util/retry"
 import { useSearchParams } from "@solidjs/router"
 import { NewSessionView, SessionHeader } from "@/components/session"
 import { useComments } from "@/context/comments"
@@ -1761,7 +1762,7 @@ export default function Page() {
     setMutating: (sessionID, next) => setPendingUI("mutating", sessionID, next),
     fetch: async (sessionID, directory) => {
       const client = directory ? sdk.createClient({ directory, throwOnError: true }) : sdk.client
-      const result = await client.session.pending({ sessionID })
+      const result = await retry(() => client.session.pending({ sessionID }))
       return result.data
     },
     onError: fail,
