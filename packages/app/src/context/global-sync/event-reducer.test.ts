@@ -438,6 +438,31 @@ describe("applyDirectoryEvent", () => {
     expect(store.part[messageID]).toBeUndefined()
   })
 
+  test("stores pending snapshots from session.pending.updated events", () => {
+    const [store, setStore] = createStore(baseState())
+    const nextPending: SessionPending = {
+      canSteer: true,
+      paused: true,
+      blockedSteers: false,
+      steer: [],
+      queue: [],
+    }
+
+    applyDirectoryEvent({
+      event: {
+        type: "session.pending.updated",
+        properties: { sessionID: "ses_1", pending: nextPending },
+      },
+      store,
+      setStore,
+      push() {},
+      directory: "/tmp",
+      loadLsp() {},
+    })
+
+    expect(store.session_pending.ses_1).toEqual(nextPending)
+  })
+
   test("tracks permission and question request lifecycles", () => {
     const sessionID = "ses_1"
     const [store, setStore] = createStore(

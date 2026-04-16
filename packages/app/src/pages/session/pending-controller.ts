@@ -33,18 +33,26 @@ export type PendingActionResult<TState> =
 
 export type PendingSnapshotCoordinatorBindings = {
   emptyState: SessionPending
-  isKnown: (sessionID: string) => boolean
-  read: (sessionID: string) => SessionPending
-  write: (sessionID: string, pending: SessionPending) => void
+  isKnown: (sessionID: string, directory?: string) => boolean
+  read: (sessionID: string, directory?: string) => SessionPending
+  write: (sessionID: string, pending: SessionPending, directory?: string) => void
   isLoading: (sessionID: string) => boolean
   setLoading: (sessionID: string, next: boolean | undefined) => void
   isMutating: (sessionID: string) => boolean
   setMutating: (sessionID: string, next: boolean | undefined) => void
-  fetch: (sessionID: string) => Promise<SessionPending | undefined>
+  fetch: (sessionID: string, directory?: string) => Promise<SessionPending | undefined>
   onError: (error: unknown) => void
 }
 
-export type PendingMutationOptions = {
+export type PendingCoordinatorScope = {
+  directory?: string
+}
+
+export type PendingRefreshOptions = PendingCoordinatorScope & {
+  force?: boolean
+}
+
+export type PendingMutationOptions = PendingCoordinatorScope & {
   throwOnError?: boolean
   suppressError?: (error: unknown) => boolean
 }
@@ -334,17 +342,21 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
   const mutationVersions = new Map<string, number>()
   const refreshTasks = new Map<string, Promise<void>>()
 
-  const blocked = (sessionID: string, reason?: PendingBlockReason): PendingActionResult<SessionPending> => ({
+  const blocked = (
+    sessionID: string,
+    reason?: PendingBlockReason,
+    scope?: PendingCoordinatorScope,
+  ): PendingActionResult<SessionPending> => ({
     kind: "blocked",
     reason: reason ?? "blocked_by_pending",
-    state: bindings.isKnown(sessionID) ? bindings.read(sessionID) : bindings.emptyState,
+    state: bindings.isKnown(sessionID, scope?.directory) ? bindings.read(sessionID, scope?.directory) : bindings.emptyState,
   })
 
-  const refresh = (sessionID: string, opts?: { force?: boolean }) => {
+  const refresh = (sessionID: string, opts?: PendingRefreshOptions) => {
     if (!opts?.force) {
       if (bindings.isMutating(sessionID)) return refreshTasks.get(sessionID)
       if (bindings.isLoading(sessionID)) return refreshTasks.get(sessionID)
-      if (bindings.isKnown(sessionID)) return refreshTasks.get(sessionID)
+      if (bindings.isKnown(sessionID, opts?.directory)) return refreshTasks.get(sessionID)
     } else if (bindings.isMutating(sessionID)) {
       return refreshTasks.get(sessionID)
     }
@@ -355,12 +367,12 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
 
     let task: Promise<void>
     task = bindings
-      .fetch(sessionID)
+      .fetch(sessionID, opts?.directory)
       .then((pending) => {
         if (!pending) return
         if ((refreshVersions.get(sessionID) ?? 0) !== refreshVersion) return
         if ((mutationVersions.get(sessionID) ?? 0) !== seenMutationVersion) return
-        bindings.write(sessionID, pending)
+        bindings.write(sessionID, pending, opts?.directory)
       })
       .catch((error) => {
         bindings.onError(error)
@@ -382,9 +394,9 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
     task: () => Promise<{ data?: SessionPending }>,
     opts?: PendingMutationOptions,
   ): Promise<PendingActionResult<SessionPending>> => {
-    if (reason) return blocked(sessionID, reason)
-    if (!bindings.isKnown(sessionID)) return blocked(sessionID, "pending_unknown")
-    if (bindings.isMutating(sessionID)) return blocked(sessionID, "mutation_in_flight")
+    if (reason) return blocked(sessionID, reason, opts)
+    if (!bindings.isKnown(sessionID, opts?.directory)) return blocked(sessionID, "pending_unknown", opts)
+    if (bindings.isMutating(sessionID)) return blocked(sessionID, "mutation_in_flight", opts)
 
     nextVersion(mutationVersions, sessionID)
     bindings.setMutating(sessionID, true)
@@ -392,7 +404,7 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
     try {
       const result = await task()
       const next = result.data ?? bindings.emptyState
-      bindings.write(sessionID, next)
+      bindings.write(sessionID, next, opts?.directory)
       return {
         kind: "applied",
         state: next,
@@ -403,7 +415,7 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
       return {
         kind: "failed",
         error,
-        state: bindings.isKnown(sessionID) ? bindings.read(sessionID) : bindings.emptyState,
+        state: bindings.isKnown(sessionID, opts?.directory) ? bindings.read(sessionID, opts?.directory) : bindings.emptyState,
       }
     } finally {
       bindings.setMutating(sessionID, undefined)

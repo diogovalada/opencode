@@ -35,6 +35,8 @@ export function SessionComposerRegion(props: {
       stopProjected?: boolean
       editing: boolean
       blockedBySteers: boolean
+      canResume: boolean
+      canResolveBlockedSteers: boolean
       loading: boolean
       steer: {
         id: string
@@ -303,6 +305,8 @@ export function SessionComposerRegion(props: {
                   stopProjected={props.followup!.pending.stopProjected}
                   editing={props.followup!.pending.editing}
                   blockedBySteers={props.followup!.pending.blockedBySteers}
+                  canResume={props.followup!.pending.canResume}
+                  canResolveBlockedSteers={props.followup!.pending.canResolveBlockedSteers}
                   loading={props.followup!.pending.loading}
                   steer={props.followup!.pending.steer}
                   queue={props.followup!.pending.queue}

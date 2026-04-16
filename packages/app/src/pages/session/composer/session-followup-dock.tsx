@@ -24,6 +24,8 @@ export function SessionFollowupDock(props: {
   stopProjected?: boolean
   editing: boolean
   blockedBySteers: boolean
+  canResume: boolean
+  canResolveBlockedSteers: boolean
   loading: boolean
   steer: PendingRow[]
   queue: PendingRow[]
@@ -72,12 +74,12 @@ export function SessionFollowupDock(props: {
             <div class="text-12-regular text-text-weak">{language.t("session.followupDock.editingBlocked")}</div>
           </Show>
         </div>
-        <Show when={props.blockedBySteers && !props.editing && !props.stopProjected}>
+        <Show when={props.canResolveBlockedSteers && !props.editing && !props.stopProjected}>
           <Button size="small" variant="secondary" disabled={props.loading} onClick={props.onMoveAllSteersToQueue}>
             {language.t("session.followupDock.moveAllSteersToQueue")}
           </Button>
         </Show>
-        <Show when={props.paused && !props.blockedBySteers && !props.editing && !props.stopProjected}>
+        <Show when={props.canResume && !props.editing && !props.stopProjected}>
           <Button size="small" variant="secondary" disabled={props.loading} onClick={props.onResume}>
             {language.t("common.resume")}
           </Button>
