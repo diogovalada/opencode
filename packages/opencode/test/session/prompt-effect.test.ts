@@ -1052,6 +1052,39 @@ it.live(
 )
 
 it.live(
+  "prompt_async rejects when the pending scheduler is paused even without queued items",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const pending = yield* SessionPending.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({ title: "Paused" })
+
+        yield* pending.beginStop(chat.id)
+        yield* pending.finishStop(chat.id)
+
+        const exit = yield* prompt
+          .promptAsync({
+            sessionID: chat.id,
+            messageID: MessageID.ascending(),
+            agent: "build",
+            model: ref,
+            parts: [{ type: "text", text: "blocked while paused" }],
+          })
+          .pipe(Effect.exit)
+
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) {
+          expect(Cause.squash(exit.cause)).toBeInstanceOf(SessionPending.ConflictError)
+        }
+      }),
+      { git: true, config: providerCfg },
+    ),
+  6_000,
+)
+
+it.live(
   "assertNotBusy throws BusyError when loop running",
   () =>
     provideTmpdirServer(

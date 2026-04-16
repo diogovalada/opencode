@@ -1754,8 +1754,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           input.sessionID,
           Effect.gen(function* () {
             const pendingInfo = yield* pending.get(input.sessionID)
-            const hasPendingItems = pendingInfo.steer.length > 0 || pendingInfo.queue.length > 0
-            if (pendingInfo.blockedSteers || (pendingInfo.paused && hasPendingItems)) {
+            if (pendingInfo.blockedSteers || pendingInfo.paused) {
               throw new SessionPending.ConflictError({
                 sessionID: input.sessionID,
                 message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",

@@ -596,4 +596,49 @@ describe("session action routes", () => {
       },
     })
   })
+
+  test("revert route returns 409 when pending followups require resolution first", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await Session.create({})
+        const msg = await user(session.id, "hello")
+        await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) =>
+            svc.add({
+              sessionID: session.id,
+              lane: "queue",
+              draft: {
+                kind: "prompt",
+                preview: "queued",
+                composer: {
+                  prompt: [{ type: "text", content: "queued", start: 0, end: 6 }],
+                  context: [],
+                },
+                request: {
+                  messageID: MessageID.ascending(),
+                  parts: [{ type: "text", text: "queued" }],
+                  agent: "build",
+                  model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
+                },
+              },
+            }),
+          ),
+        )
+
+        const app = Server.Default().app
+        const qs = `?directory=${encodeURIComponent(tmp.path)}`
+        const res = await app.request(`/session/${session.id}/revert${qs}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ messageID: msg.id }),
+        })
+
+        expect(res.status).toBe(409)
+
+        await Session.remove(session.id)
+      },
+    })
+  })
 })

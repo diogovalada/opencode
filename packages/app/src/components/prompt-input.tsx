@@ -1063,6 +1063,20 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     setCurrentHistory("entries", next)
   }
 
+  const hasComposerDraft = () => {
+    const text = prompt
+      .current()
+      .map((part) => ("content" in part ? part.content : ""))
+      .join("")
+      .trim()
+    return (
+      text.length > 0 ||
+      prompt.current().some((part) => part.type === "image") ||
+      prompt.context.items().length > 0 ||
+      comments.all().length > 0
+    )
+  }
+
   createEffect(
     on(
       () => props.edit?.id,
@@ -1071,7 +1085,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         if (!id) {
           if (prev) {
             const restoreSelection = editSelection()
-            if (restoreSelection) {
+            if (restoreSelection && !hasComposerDraft()) {
               local.agent.set(restoreSelection.agent)
               local.model.set(restoreSelection.model)
               local.model.variant.set(restoreSelection.variant)

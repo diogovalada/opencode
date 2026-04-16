@@ -110,7 +110,8 @@ const promptContextFromPendingParts = (
   options?: { includeFileParts?: boolean; directory?: string },
 ) => {
   const items = new Map<string, FileContextItem & { key: string }>()
-  const commentFilePaths = new Set<string>()
+  const commentFileSelections = new Set<string>()
+  const commentMentionPaths = new Set<string>()
   const samePathSelection = (
     leftPath: string,
     leftSelection?: FileSelection,
@@ -141,9 +142,11 @@ const promptContextFromPendingParts = (
     if (part.type === "text") {
       const meta = readCommentMetadata(part.metadata)
       if (!meta) continue
-      commentFilePaths.add(pendingAbsolutePath(options?.directory, meta.path))
+      commentFileSelections.add(
+        pendingContextKey(pendingAbsolutePath(options?.directory, meta.path), meta.selection),
+      )
       for (const mentionPath of pendingCommentMentionPaths(meta.comment)) {
-        commentFilePaths.add(pendingAbsolutePath(options?.directory, mentionPath))
+        commentMentionPaths.add(pendingAbsolutePath(options?.directory, mentionPath))
       }
       const item = ensure(meta.path, meta.selection, meta.comment, meta.commentID)
       item.comment = meta.comment
@@ -158,8 +161,9 @@ const promptContextFromPendingParts = (
     if (part.url.startsWith("data:")) continue
     if (part.source?.text) continue
     const path = pendingPathFromUrl(part.url)
-    if (commentFilePaths.has(path)) continue
     const selection = pendingSelectionFromUrl(part.url)
+    if (commentFileSelections.has(pendingContextKey(path, selection))) continue
+    if (!selection && commentMentionPaths.has(path)) continue
     if ([...items.values()].some((item) => samePathSelection(item.path, item.selection, path, selection))) continue
     ensure(path, selection)
   }

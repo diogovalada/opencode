@@ -26,6 +26,15 @@ import { lazy } from "../../util/lazy"
 
 const log = Log.create({ service: "server" })
 
+const ensureHistoryMutationAllowed = async (sessionID: SessionID) => {
+  const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(sessionID)))
+  if (!pending.paused && !pending.blockedSteers && pending.steer.length === 0 && pending.queue.length === 0) return
+  throw new SessionPending.ConflictError({
+    sessionID,
+    message: "Resolve or resume pending follow-ups before mutating history",
+  })
+}
+
 export const SessionRoutes = lazy(() =>
   new Hono()
     .get(
@@ -1300,6 +1309,7 @@ export const SessionRoutes = lazy(() =>
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
         log.info("revert", c.req.valid("json"))
+        await ensureHistoryMutationAllowed(sessionID)
         const session = await SessionRevert.revert({
           sessionID,
           ...c.req.valid("json"),
@@ -1333,6 +1343,7 @@ export const SessionRoutes = lazy(() =>
       ),
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
+        await ensureHistoryMutationAllowed(sessionID)
         const session = await SessionRevert.unrevert({ sessionID })
         return c.json(session)
       },

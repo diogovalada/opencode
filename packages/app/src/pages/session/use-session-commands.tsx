@@ -29,6 +29,7 @@ export type SessionCommandContext = {
   historyMutationBlocked?: () => boolean
   runHistoryMutation?: <T>(sessionID: string, task: () => Promise<T>) => Promise<T>
   ensureRevertBoundaryLoaded?: (sessionID: string) => Promise<void>
+  ensureUndoBoundaryLoaded?: (sessionID: string) => Promise<void>
   restoreHistoryComposer: (messageID?: string) => void
 }
 
@@ -295,6 +296,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         if (actions.busy(sessionID)) {
           await (actions.stopSession?.(sessionID) ?? sdk.client.session.stop({ sessionID }))
         }
+        await actions.ensureUndoBoundaryLoaded?.(sessionID)
         if (params.id !== sessionID) return
 
         const revert = info()?.revert?.messageID

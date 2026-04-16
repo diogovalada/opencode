@@ -98,4 +98,89 @@ describe("fromRequestParts", () => {
       },
     ])
   })
+
+  test("preserves a separate context selection on the same file as a comment", () => {
+    const prompt: Prompt = [{ type: "text", content: "check both ranges", start: 0, end: 17 }]
+    const context = [
+      {
+        key: "ctx:comment",
+        type: "file" as const,
+        path: "src/review.ts",
+        selection: {
+          startLine: 10,
+          endLine: 12,
+          startChar: 0,
+          endChar: 0,
+        },
+        comment: "review this range",
+        commentID: "comment-2",
+        commentOrigin: "review" as const,
+        preview: "comment range",
+      },
+      {
+        key: "ctx:selection",
+        type: "file" as const,
+        path: "src/review.ts",
+        selection: {
+          startLine: 20,
+          endLine: 24,
+          startChar: 0,
+          endChar: 0,
+        },
+      },
+    ]
+
+    const { requestParts } = buildRequestParts({
+      prompt,
+      context,
+      images: [],
+      text: "check both ranges",
+      messageID: "message-2",
+      sessionID: "session-2",
+      sessionDirectory: "/repo",
+    })
+
+    const restored = fromRequestParts({
+      parts: requestParts,
+      directory: "/repo",
+      attachmentName: "attachment",
+      existingComments: [
+        {
+          id: "comment-2",
+          file: "src/review.ts",
+          selection: { start: 10, end: 12 },
+          time: 84,
+        },
+      ],
+    })
+
+    expect(restored.context).toEqual([
+      {
+        key: expect.any(String),
+        type: "file",
+        path: "src/review.ts",
+        selection: {
+          startLine: 10,
+          endLine: 12,
+          startChar: 0,
+          endChar: 0,
+        },
+        comment: "review this range",
+        commentID: "comment-2",
+        commentOrigin: "review",
+        preview: "comment range",
+      },
+      {
+        key: expect.any(String),
+        type: "file",
+        path: "/repo/src/review.ts",
+        selection: {
+          startLine: 20,
+          endLine: 24,
+          startChar: 0,
+          endChar: 0,
+        },
+      },
+    ])
+  })
 })

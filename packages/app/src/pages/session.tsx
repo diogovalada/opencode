@@ -563,6 +563,7 @@ export default function Page() {
 
   const [pendingUI, setPendingUI] = createStore({
     loading: {} as Record<string, boolean | undefined>,
+    fresh: {} as Record<string, boolean | undefined>,
     mutating: {} as Record<string, boolean | undefined>,
     historyMutating: {} as Record<string, boolean | undefined>,
     localEdit: {} as Record<string, string | undefined>,
@@ -1549,6 +1550,35 @@ export default function Page() {
     }
   }
 
+  const nextUndoBoundaryLoadStep = () => {
+    const revertID = revertMessageID()
+    if (!revertID) return "done" as const
+    if (!messagesReady()) return "wait" as const
+
+    const loaded = userMessages()
+    if (loaded.length === 0) {
+      if (historyLoading()) return "wait" as const
+      if (!historyMore()) return "done" as const
+      return "load" as const
+    }
+    if (loaded.some((item) => item.id < revertID)) return "done" as const
+    if (historyLoading()) return "wait" as const
+    if (!historyMore()) return "done" as const
+    return "load" as const
+  }
+
+  const ensureUndoBoundaryLoaded = async (sessionID: string) => {
+    while (params.id === sessionID) {
+      const step = nextUndoBoundaryLoadStep()
+      if (step === "done") return
+      if (step === "wait") {
+        await waitForHistoryLoad()
+        continue
+      }
+      await sync.session.history.loadMore(sessionID)
+    }
+  }
+
   fill = () => {
     if (fillFrame !== undefined) return
 
@@ -1708,6 +1738,7 @@ export default function Page() {
     typeof error === "object" && error !== null && "name" in error && error.name === "SessionPendingConflictError"
 
   const pendingStateKnown = (sessionID: string) => sync.data.session_pending[sessionID] !== undefined
+  const pendingStateFresh = (sessionID: string) => pendingStateKnown(sessionID) && !!pendingUI.fresh[sessionID]
   const rawPendingState = (sessionID: string) => sync.data.session_pending[sessionID] ?? emptyPending
   const pendingItemByID = (sessionID: string, itemID: string | undefined) => {
     if (!itemID || !pendingStateKnown(sessionID)) return undefined
@@ -1759,6 +1790,8 @@ export default function Page() {
   createEffect(() => {
     const sessionID = params.id
     if (!sessionID) return
+    setPendingUI("fresh", sessionID, false)
+    setPendingUI("loading", sessionID, true)
     void refreshPending(sessionID, { force: true })
     const timer = window.setInterval(() => {
       void refreshPending(sessionID, { force: true })
@@ -1771,7 +1804,21 @@ export default function Page() {
       () => [params.id, sync.data.session_status[params.id ?? ""]?.type] as const,
       ([sessionID]) => {
         if (!sessionID) return
+        setPendingUI("fresh", sessionID, false)
+        setPendingUI("loading", sessionID, true)
         void refreshPending(sessionID, { force: true })
+      },
+      { defer: true },
+    ),
+  )
+
+  createEffect(
+    on(
+      () =>
+        [params.id, params.id ? pendingStateKnown(params.id) : false, params.id ? !!pendingUI.loading[params.id] : false] as const,
+      ([sessionID, known, loading]) => {
+        if (!sessionID || !known || loading) return
+        setPendingUI("fresh", sessionID, true)
       },
       { defer: true },
     ),
@@ -1816,7 +1863,7 @@ export default function Page() {
   const pendingReady = createMemo(() => {
     const id = params.id
     if (!id) return true
-    return pendingStateKnown(id)
+    return pendingStateFresh(id)
   })
 
   const localEditingID = createMemo(() => {
@@ -1962,7 +2009,7 @@ export default function Page() {
     return {
       existingSession,
       runtime,
-      pendingKnowledge: existingSession && !pendingStateKnown(sessionID) ? "unknown" : "known",
+      pendingKnowledge: existingSession && !pendingStateFresh(sessionID) ? "unknown" : "known",
       pending: sessionID ? rawPendingState(sessionID) : emptyPending,
       localEditID: sessionID ? pendingUI.localEdit[sessionID] : undefined,
       composerHasDraft: composerHasDraft(),
@@ -2002,6 +2049,7 @@ export default function Page() {
     historyMutationBlocked,
     runHistoryMutation: withHistoryMutation,
     ensureRevertBoundaryLoaded,
+    ensureUndoBoundaryLoaded,
     busy,
     restoreHistoryComposer,
   })
@@ -2034,7 +2082,7 @@ export default function Page() {
     if (!id) return
     const localEdit = pendingUI.localEdit[id]
     if (!localEdit) return
-    if (!pendingStateKnown(id)) return
+    if (!pendingStateFresh(id)) return
     if (pendingItemByID(id, localEdit)) return
     setPendingUI("localEdit", id, undefined)
   })
