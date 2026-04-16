@@ -1767,11 +1767,16 @@ export default function Page() {
     onError: fail,
   })
 
-  const refreshPending = (sessionID: string, opts?: { force?: boolean; directory?: string }) =>
-    pendingCoordinator.refresh(sessionID, {
+  const refreshPending = async (sessionID: string, opts?: { force?: boolean; directory?: string }) => {
+    const result = await pendingCoordinator.refresh(sessionID, {
       ...opts,
       directory: opts?.directory ?? currentPendingDirectory(),
     })
+    if (result === "applied") {
+      setPendingUI("fresh", sessionID, true)
+    }
+    return result
+  }
 
   const blockPending = (sessionID: string, reason?: PendingBlockReason, directory = currentPendingDirectory()) =>
     pendingCoordinator.blocked(sessionID, reason, { directory })
@@ -1787,17 +1792,22 @@ export default function Page() {
       directory: opts?.directory ?? currentPendingDirectory(),
     })
 
-  createEffect(() => {
-    const sessionID = params.id
-    if (!sessionID) return
-    setPendingUI("fresh", sessionID, false)
-    setPendingUI("loading", sessionID, true)
-    void refreshPending(sessionID, { force: true })
-    const timer = window.setInterval(() => {
-      void refreshPending(sessionID, { force: true })
-    }, 1000)
-    onCleanup(() => window.clearInterval(timer))
-  })
+  createEffect(
+    on(
+      () => params.id,
+      (sessionID) => {
+        if (!sessionID) return
+        setPendingUI("fresh", sessionID, false)
+        setPendingUI("loading", sessionID, true)
+        void untrack(() => refreshPending(sessionID, { force: true }))
+        const timer = window.setInterval(() => {
+          void refreshPending(sessionID, { force: true })
+        }, 1000)
+        onCleanup(() => window.clearInterval(timer))
+      },
+      { defer: true },
+    ),
+  )
 
   createEffect(
     on(
@@ -1806,19 +1816,7 @@ export default function Page() {
         if (!sessionID) return
         setPendingUI("fresh", sessionID, false)
         setPendingUI("loading", sessionID, true)
-        void refreshPending(sessionID, { force: true })
-      },
-      { defer: true },
-    ),
-  )
-
-  createEffect(
-    on(
-      () =>
-        [params.id, params.id ? pendingStateKnown(params.id) : false, params.id ? !!pendingUI.loading[params.id] : false] as const,
-      ([sessionID, known, loading]) => {
-        if (!sessionID || !known || loading) return
-        setPendingUI("fresh", sessionID, true)
+        void untrack(() => refreshPending(sessionID, { force: true }))
       },
       { defer: true },
     ),
@@ -1860,6 +1858,19 @@ export default function Page() {
     }
   }
 
+  const prepareHistoryMutation = async (sessionID: string) => {
+    if (!busy(sessionID)) return
+    await stopSession(sessionID)
+    const pending = await sdk.client.session.pending({ sessionID })
+    if (pending.data?.paused && !pending.data.blockedSteers && pending.data.steer.length === 0 && pending.data.queue.length === 0) {
+      const resumed = await sdk.client.session.pendingResume({ sessionID })
+      if (resumed.data) {
+        pendingSnapshotSet(currentPendingDirectory())("session_pending", sessionID, resumed.data)
+        setPendingUI("fresh", sessionID, true)
+      }
+    }
+  }
+
   const pendingReady = createMemo(() => {
     const id = params.id
     if (!id) return true
@@ -1892,7 +1903,7 @@ export default function Page() {
     }
   }
 
-  const haltForHistoryMutation = (sessionID: string) => stopSession(sessionID)
+  const haltForHistoryMutation = (sessionID: string) => prepareHistoryMutation(sessionID)
 
   const revertMutation = useMutation(() => ({
     mutationFn: async (input: { sessionID: string; messageID: string }) => {
@@ -2031,6 +2042,8 @@ export default function Page() {
   }
 
   const submitBlockedReason = createMemo(() => blockedReasonText(pendingController().submitBlockedReason))
+  const editSubmitBlockedReason = createMemo(() => blockedReasonText(getEditSaveBlockReason(pendingControllerInput())))
+  const editCancelBlockedReason = createMemo(() => blockedReasonText(getEditCancelBlockReason(pendingControllerInput())))
 
   useSessionCommands({
     navigateMessageByOffset,
@@ -2554,6 +2567,8 @@ export default function Page() {
                     editingID: visiblePendingEditingID(),
                     edit: editingFollowup(),
                     submitBlockedReason: submitBlockedReason(),
+                    editSubmitBlockedReason: editSubmitBlockedReason(),
+                    editCancelBlockedReason: editCancelBlockedReason(),
                     followupEnabled: pendingController().canQueueSubmit || pendingController().canSteerSubmit,
                     onQueue: queueFollowup,
                     onSteer: steerFollowup,

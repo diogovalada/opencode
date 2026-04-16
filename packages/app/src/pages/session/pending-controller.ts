@@ -57,6 +57,8 @@ export type PendingMutationOptions = PendingCoordinatorScope & {
   suppressError?: (error: unknown) => boolean
 }
 
+export type PendingRefreshResult = "applied" | "skipped" | "failed"
+
 export type PendingControllerInput = {
   existingSession: boolean
   runtime: PendingRuntime
@@ -225,11 +227,14 @@ export const getHistoryMutationBlockReason = (input: PendingControllerInput): Pe
   const effectivePending = projectedPending(input)
   const net = networkAxis(input)
   const edit = editAxis(input, effectivePending)
+  const shape = pendingShape(effectivePending)
 
   if (net === "historyMutating") return "history_mutation_in_flight"
   if (net === "mutating") return "mutation_in_flight"
   if (edit === "editingSelf") return "editing_in_progress"
   if (input.existingSession && input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (effectivePending?.paused) return "blocked_by_pending"
+  if (shape !== "empty") return "blocked_by_pending"
   return undefined
 }
 
@@ -340,7 +345,7 @@ const nextVersion = (versions: Map<string, number>, sessionID: string) => {
 export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordinatorBindings) {
   const refreshVersions = new Map<string, number>()
   const mutationVersions = new Map<string, number>()
-  const refreshTasks = new Map<string, Promise<void>>()
+  const refreshTasks = new Map<string, Promise<PendingRefreshResult>>()
 
   const blocked = (
     sessionID: string,
@@ -352,31 +357,33 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
     state: bindings.isKnown(sessionID, scope?.directory) ? bindings.read(sessionID, scope?.directory) : bindings.emptyState,
   })
 
-  const refresh = (sessionID: string, opts?: PendingRefreshOptions) => {
+  const refresh = (sessionID: string, opts?: PendingRefreshOptions): Promise<PendingRefreshResult> => {
     const currentTask = refreshTasks.get(sessionID)
     if (bindings.isLoading(sessionID) && currentTask) return currentTask
     if (!opts?.force) {
-      if (bindings.isMutating(sessionID)) return currentTask
-      if (bindings.isKnown(sessionID, opts?.directory)) return currentTask
+      if (bindings.isMutating(sessionID)) return currentTask ?? Promise.resolve("skipped")
+      if (bindings.isKnown(sessionID, opts?.directory)) return currentTask ?? Promise.resolve("skipped")
     } else if (bindings.isMutating(sessionID)) {
-      return currentTask
+      return currentTask ?? Promise.resolve("skipped")
     }
 
     const refreshVersion = nextVersion(refreshVersions, sessionID)
     const seenMutationVersion = mutationVersions.get(sessionID) ?? 0
     bindings.setLoading(sessionID, true)
 
-    let task: Promise<void>
+    let task: Promise<PendingRefreshResult>
     task = bindings
       .fetch(sessionID, opts?.directory)
       .then((pending) => {
-        if (!pending) return
-        if ((refreshVersions.get(sessionID) ?? 0) !== refreshVersion) return
-        if ((mutationVersions.get(sessionID) ?? 0) !== seenMutationVersion) return
+        if (!pending) return "skipped" as const
+        if ((refreshVersions.get(sessionID) ?? 0) !== refreshVersion) return "skipped" as const
+        if ((mutationVersions.get(sessionID) ?? 0) !== seenMutationVersion) return "skipped" as const
         bindings.write(sessionID, pending, opts?.directory)
+        return "applied" as const
       })
       .catch((error) => {
         bindings.onError(error)
+        return "failed" as const
       })
       .finally(() => {
         if ((refreshVersions.get(sessionID) ?? 0) === refreshVersion) {

@@ -115,6 +115,26 @@ describe("pending controller", () => {
     ).toBe("editing_in_progress")
   })
 
+  test("history mutation is blocked while pending followups remain", () => {
+    expect(
+      getHistoryMutationBlockReason(
+        base({
+          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
+        }),
+      ),
+    ).toBe("blocked_by_pending")
+  })
+
+  test("history mutation is blocked while the scheduler is paused", () => {
+    expect(
+      getHistoryMutationBlockReason(
+        base({
+          pending: pending({ paused: true }),
+        }),
+      ),
+    ).toBe("blocked_by_pending")
+  })
+
   test("T8 stop remains available while editing self during busy runtime", () => {
     const state = derivePendingControllerState(
       base({

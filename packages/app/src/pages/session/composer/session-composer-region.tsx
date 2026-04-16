@@ -79,6 +79,8 @@ export function SessionComposerRegion(props: {
       baseDraft?: FollowupDraft["pendingBaseDraft"]
     }
     submitBlockedReason?: string
+    editSubmitBlockedReason?: string
+    editCancelBlockedReason?: string
     followupEnabled?: boolean
     onQueue: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
     onSteer: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
@@ -330,6 +332,8 @@ export function SessionComposerRegion(props: {
                       editingID={props.followup?.editingID}
                       edit={props.followup?.edit}
                       submitBlockedReason={props.followup?.submitBlockedReason}
+                      editSubmitBlockedReason={props.followup?.editSubmitBlockedReason}
+                      editCancelBlockedReason={props.followup?.editCancelBlockedReason}
                       followupEnabled={props.followup?.followupEnabled}
                       onEditCancel={props.followup?.onEditCancel}
                       onEditSubmit={props.followup?.onEditSubmit}

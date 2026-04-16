@@ -1085,6 +1085,40 @@ it.live(
 )
 
 it.live(
+  "prompt_async noReply also rejects when the pending scheduler is paused",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const pending = yield* SessionPending.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({ title: "Paused noReply" })
+
+        yield* pending.beginStop(chat.id)
+        yield* pending.finishStop(chat.id)
+
+        const exit = yield* prompt
+          .promptAsync({
+            sessionID: chat.id,
+            messageID: MessageID.ascending(),
+            agent: "build",
+            model: ref,
+            noReply: true,
+            parts: [{ type: "text", text: "blocked while paused" }],
+          })
+          .pipe(Effect.exit)
+
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) {
+          expect(Cause.squash(exit.cause)).toBeInstanceOf(SessionPending.ConflictError)
+        }
+      }),
+      { git: true, config: providerCfg },
+    ),
+  6_000,
+)
+
+it.live(
   "prompt_async honors noReply without running the model",
   () =>
     provideTmpdirServer(

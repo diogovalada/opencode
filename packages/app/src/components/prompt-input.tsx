@@ -74,6 +74,8 @@ interface PromptInputProps {
   onEditCancel?: () => Promise<FollowupActionResult> | FollowupActionResult
   onEditSubmit?: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
   submitBlockedReason?: string
+  editSubmitBlockedReason?: string
+  editCancelBlockedReason?: string
   followupEnabled?: boolean
   shouldQueue?: (event: Event) => boolean
   shouldSteer?: () => boolean
@@ -122,6 +124,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     model?: ModelKey
     variant: ReturnType<typeof local.model.variant.current>
   }>()
+  const [restoreEditSelectionWhenDraftClears, setRestoreEditSelectionWhenDraftClears] = createSignal(false)
   const files = useFile()
   const prompt = usePrompt()
   const layout = useLayout()
@@ -315,6 +318,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const stopping = createMemo(() => working() && blank())
   const stopEditingRun = createMemo(() => working() && editing())
   const sendBlocked = createMemo(() => !!props.submitBlockedReason && !props.editingID && !props.followupEnabled)
+  const editSubmitBlocked = createMemo(() => !!props.editingID && !!props.editSubmitBlockedReason)
+  const editCancelBlocked = createMemo(() => !!props.editingID && !!props.editCancelBlockedReason)
   const tip = () => {
     if (stopping()) {
       return (
@@ -326,6 +331,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     }
 
     if (sendBlocked()) return props.submitBlockedReason
+    if (editSubmitBlocked()) return props.editSubmitBlockedReason
 
     return (
       <div class="flex items-center gap-2">
@@ -1089,14 +1095,19 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               local.agent.set(restoreSelection.agent)
               local.model.set(restoreSelection.model)
               local.model.variant.set(restoreSelection.variant)
+            } else if (restoreSelection) {
+              setRestoreEditSelectionWhenDraftClears(true)
             }
           }
-          setEditSelection(undefined)
+          if (!restoreEditSelectionWhenDraftClears()) {
+            setEditSelection(undefined)
+          }
           return
         }
         if (!id || !edit) return
 
         if (!prev) {
+          setRestoreEditSelectionWhenDraftClears(false)
           const model = local.model.current()
           setEditSelection({
             agent: local.agent.current()?.name,
@@ -1145,6 +1156,18 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       { defer: true },
     ),
   )
+
+  createEffect(() => {
+    if (!restoreEditSelectionWhenDraftClears() || props.edit?.id || hasComposerDraft()) return
+    const restoreSelection = editSelection()
+    if (restoreSelection) {
+      local.agent.set(restoreSelection.agent)
+      local.model.set(restoreSelection.model)
+      local.model.variant.set(restoreSelection.variant)
+    }
+    setRestoreEditSelectionWhenDraftClears(false)
+    setEditSelection(undefined)
+  })
 
   const navigateHistory = (direction: "up" | "down") => {
     const result = navigatePromptHistory({
@@ -1366,7 +1389,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       event.preventDefault()
       if (event.repeat) return
       if (followupPending()) return
-      if (sendBlocked() && !stopping()) return
+      if ((sendBlocked() || editSubmitBlocked()) && !stopping()) return
       if (
         working() &&
         prompt
@@ -1551,7 +1574,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     store.mode !== "normal" ||
                     followupPending() ||
                     (blank() && !working()) ||
-                    (!stopping() && sendBlocked())
+                    (!stopping() && (sendBlocked() || editSubmitBlocked()))
                   }
                   tabIndex={store.mode === "normal" ? undefined : -1}
                   icon={stopping() ? "stop" : "arrow-up"}
@@ -1604,7 +1627,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     class="size-8 p-0"
                     style={buttons()}
                     onClick={async () => {
-                      if (followupPending()) return
+                      if (followupPending() || editCancelBlocked()) return
                       setFollowupPending(true)
                       try {
                         const result = await props.onEditCancel?.()
@@ -1620,7 +1643,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                         setFollowupPending(false)
                       }
                     }}
-                    disabled={store.mode !== "normal" || followupPending()}
+                    disabled={store.mode !== "normal" || followupPending() || editCancelBlocked()}
                     tabIndex={store.mode === "normal" ? undefined : -1}
                     aria-label={language.t("prompt.action.cancelEdit")}
                   >

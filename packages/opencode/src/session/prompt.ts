@@ -1371,6 +1371,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       ) {
         const pendingInfo = yield* pending.get(sessionID)
         if (
+          pendingInfo.paused ||
           pendingInfo.blockedSteers ||
           pendingInfo.steer.length > 0 ||
           pendingInfo.queue.length > 0
@@ -1652,7 +1653,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
 
         const pendingInfo = yield* pending.get(sessionID)
-        if (pendingInfo.blockedSteers || pendingInfo.steer.length > 0 || pendingInfo.queue.length > 0) {
+        if (pendingInfo.paused || pendingInfo.blockedSteers || pendingInfo.steer.length > 0 || pendingInfo.queue.length > 0) {
           throw new SessionPending.ConflictError({
             sessionID,
             message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",

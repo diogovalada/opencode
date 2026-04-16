@@ -530,7 +530,10 @@ export function Session() {
         name: "undo",
       },
       onSelect: async (dialog) => {
-        if (busy()) await sdk.client.session.stop({ sessionID: route.sessionID })
+        if (busy()) {
+          await sdk.client.session.stop({ sessionID: route.sessionID })
+          await sdk.client.session.pendingResume({ sessionID: route.sessionID })
+        }
         const revert = session()?.revert?.messageID
         const message = messages().findLast((x) => (!revert || x.id < revert) && x.role === "user")
         if (!message) return
@@ -569,7 +572,10 @@ export function Session() {
       onSelect: async (dialog) => {
         const messageID = session()?.revert?.messageID
         if (!messageID) return
-        if (busy()) await sdk.client.session.stop({ sessionID: route.sessionID })
+        if (busy()) {
+          await sdk.client.session.stop({ sessionID: route.sessionID })
+          await sdk.client.session.pendingResume({ sessionID: route.sessionID })
+        }
         const message = messages().find((x) => x.role === "user" && x.id > messageID)
         if (!message) {
           await sdk.client.session.unrevert({
