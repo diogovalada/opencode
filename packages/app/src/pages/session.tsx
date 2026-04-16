@@ -1515,35 +1515,34 @@ export default function Page() {
       requestAnimationFrame(() => resolve())
     })
 
+  const nextRevertBoundaryLoadStep = () => {
+    const revertID = revertMessageID()
+    if (!revertID) return "done" as const
+    if (!messagesReady()) return "wait" as const
+
+    const loaded = userMessages()
+    if (loaded.length === 0) {
+      if (historyLoading()) return "wait" as const
+      if (!historyMore()) return "done" as const
+      return "load" as const
+    }
+    if (loaded.some((item) => item.id === revertID)) return "done" as const
+
+    const oldestLoaded = loaded[0]?.id
+    if (!oldestLoaded || oldestLoaded <= revertID) return "done" as const
+    if (historyLoading()) return "wait" as const
+    if (!historyMore()) return "done" as const
+    return "load" as const
+  }
+
   const ensureRevertBoundaryLoaded = async (sessionID: string) => {
     while (params.id === sessionID) {
-      const revertID = revertMessageID()
-      if (!revertID) return
-      if (!messagesReady()) {
+      const step = nextRevertBoundaryLoadStep()
+      if (step === "done") return
+      if (step === "wait") {
         await waitForHistoryLoad()
         continue
       }
-
-      const loaded = userMessages()
-      if (loaded.length === 0) {
-        if (historyLoading()) {
-          await waitForHistoryLoad()
-          continue
-        }
-        if (!historyMore()) return
-        await sync.session.history.loadMore(sessionID)
-        continue
-      }
-      if (loaded.some((item) => item.id === revertID)) return
-
-      const oldestLoaded = loaded[0]?.id
-      if (!oldestLoaded || oldestLoaded <= revertID) return
-      if (historyLoading()) {
-        await waitForHistoryLoad()
-        continue
-      }
-      if (!historyMore()) return
-
       await sync.session.history.loadMore(sessionID)
     }
   }
@@ -1590,15 +1589,8 @@ export default function Page() {
   createEffect(
     on(
       () => [params.id, revertMessageID(), messagesReady(), historyLoading(), historyMore(), userMessages()[0]?.id] as const,
-      ([sessionID, revertID, ready, loading]) => {
-        if (!sessionID || !revertID || !ready || loading) return
-        const oldestLoaded = userMessages()[0]?.id
-        if (!oldestLoaded) {
-          if (!historyMore()) return
-          void sync.session.history.loadMore(sessionID)
-          return
-        }
-        if (oldestLoaded <= revertID || !historyMore()) return
+      ([sessionID]) => {
+        if (!sessionID || nextRevertBoundaryLoadStep() !== "load") return
         void sync.session.history.loadMore(sessionID)
       },
       { defer: true },
@@ -1695,6 +1687,19 @@ export default function Page() {
     })
   }
 
+  const restoreHistoryComposer = (messageID?: string) => {
+    if (messageID && restoreComposerFromParts(sync.data.part[messageID])) return
+    batch(() => {
+      clearPromptContext()
+      comments.clear()
+      if (messageID) {
+        prompt.set(draft(messageID))
+        return
+      }
+      prompt.reset()
+    })
+  }
+
   const isSteerUnavailableError = (error: unknown) =>
     typeof error === "object" && error !== null && "name" in error && error.name === "SessionSteerUnavailableError"
   const isPendingConflictError = (error: unknown) =>
@@ -1764,6 +1769,23 @@ export default function Page() {
     return () => setPendingUI("stopProjected", sessionID, undefined)
   }
 
+  const beginOptimisticStop = (sessionID: string) => {
+    const rollback = optimisticStopPending(sessionID)
+    void pendingCoordinator.refresh(sessionID, { force: true })
+    return rollback
+  }
+
+  const stopSession = async (sessionID: string) => {
+    if (!busy(sessionID)) return
+    const rollback = beginOptimisticStop(sessionID)
+    try {
+      await sdk.client.session.stop({ sessionID })
+    } catch (error) {
+      rollback()
+      throw error
+    }
+  }
+
   const pendingReady = createMemo(() => {
     const id = params.id
     if (!id) return true
@@ -1811,8 +1833,7 @@ export default function Page() {
     }
   }
 
-  const haltForHistoryMutation = (sessionID: string) =>
-    busy(sessionID) ? sdk.client.session.stop({ sessionID }) : Promise.resolve()
+  const haltForHistoryMutation = (sessionID: string) => stopSession(sessionID)
 
   const revertMutation = useMutation(() => ({
     mutationFn: async (input: { sessionID: string; messageID: string }) => {
@@ -1822,11 +1843,7 @@ export default function Page() {
       const last = info()?.revert
       batch(() => {
         roll(input.sessionID, { messageID: input.messageID })
-        restoreComposerFromParts(sync.data.part[input.messageID]) || batch(() => {
-          clearPromptContext()
-          comments.clear()
-          prompt.set(draft(input.messageID))
-        })
+        restoreHistoryComposer(input.messageID)
       })
       await withHistoryMutation(input.sessionID, () =>
         haltForHistoryMutation(input.sessionID).then(() => sdk.client.session.revert(input)),
@@ -1864,17 +1881,7 @@ export default function Page() {
 
       batch(() => {
         roll(sessionID, next ? { messageID: next.id } : undefined)
-        if (next) {
-          restoreComposerFromParts(sync.data.part[next.id]) || batch(() => {
-            clearPromptContext()
-            comments.clear()
-            prompt.set(draft(next.id))
-          })
-          return
-        }
-        clearPromptContext()
-        comments.clear()
-        prompt.reset()
+        restoreHistoryComposer(next?.id)
       })
 
       const task = () =>
@@ -1955,13 +1962,14 @@ export default function Page() {
     navigateMessageByOffset,
     setActiveMessage,
     focusInput,
+    stopSession,
     mergeSession: merge,
     review: reviewTab,
     historyMutationBlocked,
     runHistoryMutation: withHistoryMutation,
     ensureRevertBoundaryLoaded,
     busy,
-    restoreComposerFromParts,
+    restoreHistoryComposer,
   })
 
   const editingFollowup = createMemo(() => {
@@ -2469,9 +2477,7 @@ export default function Page() {
                     onSteer: steerFollowup,
                     onAbort: () => {
                       if (!params.id) return
-                      const rollback = optimisticStopPending(params.id)
-                      void pendingCoordinator.refresh(params.id, { force: true })
-                      return rollback
+                      return beginOptimisticStop(params.id)
                     },
                     onEditCancel: cancelFollowupEdit,
                     onEditSubmit: commitFollowupEdit,

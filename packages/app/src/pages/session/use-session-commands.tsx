@@ -1,5 +1,4 @@
 import { useNavigate } from "@solidjs/router"
-import { batch } from "solid-js"
 import { useCommand, type CommandOption } from "@/context/command"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { previewSelectedLines } from "@opencode-ai/ui/pierre/selection-bridge"
@@ -9,14 +8,12 @@ import { useLayout } from "@/context/layout"
 import { useLocal } from "@/context/local"
 import { usePermission } from "@/context/permission"
 import { usePrompt } from "@/context/prompt"
-import { useComments } from "@/context/comments"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { useTerminal } from "@/context/terminal"
 import { showToast } from "@opencode-ai/ui/toast"
 import { findLast } from "@opencode-ai/util/array"
 import { createSessionTabs } from "@/pages/session/helpers"
-import { clearPromptContextItems } from "@/pages/session/pending-draft"
 import { type Session, UserMessage } from "@opencode-ai/sdk/v2"
 import { useSessionLayout } from "@/pages/session/session-layout"
 
@@ -25,12 +22,13 @@ export type SessionCommandContext = {
   setActiveMessage: (message: UserMessage | undefined) => void
   focusInput: () => void
   busy: (sessionID: string) => boolean
+  stopSession?: (sessionID: string) => Promise<void>
   mergeSession?: (session: Session) => void
   review?: () => boolean
   historyMutationBlocked?: () => boolean
   runHistoryMutation?: <T>(sessionID: string, task: () => Promise<T>) => Promise<T>
   ensureRevertBoundaryLoaded?: (sessionID: string) => Promise<void>
-  restoreComposerFromParts: (parts: unknown[] | undefined) => boolean
+  restoreHistoryComposer: (messageID?: string) => void
 }
 
 const withCategory = (category: string) => {
@@ -48,7 +46,6 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const local = useLocal()
   const permission = usePermission()
   const prompt = usePrompt()
-  const comments = useComments()
   const sdk = useSDK()
   const sync = useSync()
   const terminal = useTerminal()
@@ -294,7 +291,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
 
     await runHistoryMutation(sessionID, async () => {
       if (actions.busy(sessionID)) {
-        await sdk.client.session.stop({ sessionID })
+        await (actions.stopSession?.(sessionID) ?? sdk.client.session.stop({ sessionID }))
       }
       if (params.id !== sessionID) return
 
@@ -307,7 +304,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         actions.mergeSession?.(result.data)
       }
       if (params.id !== sessionID) return
-      actions.restoreComposerFromParts(sync.data.part[message.id])
+      actions.restoreHistoryComposer(message.id)
 
       const prev = findLast(userMessages(), (x) => x.id < message.id)
       setActiveMessage(prev)
@@ -321,7 +318,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
 
     await runHistoryMutation(sessionID, async () => {
       if (actions.busy(sessionID)) {
-        await sdk.client.session.stop({ sessionID })
+        await (actions.stopSession?.(sessionID) ?? sdk.client.session.stop({ sessionID }))
       }
       await actions.ensureRevertBoundaryLoaded?.(sessionID)
       if (params.id !== sessionID) return
@@ -336,11 +333,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
           actions.mergeSession?.(result.data)
         }
         if (params.id !== sessionID) return
-        batch(() => {
-          clearPromptContextItems(prompt.context.items(), (key) => prompt.context.remove(key))
-          comments.clear()
-          prompt.reset()
-        })
+        actions.restoreHistoryComposer()
         const last = findLast(userMessages(), (x) => x.id >= revertMessageID)
         setActiveMessage(last)
         return
@@ -351,7 +344,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         actions.mergeSession?.(result.data)
       }
       if (params.id !== sessionID) return
-      actions.restoreComposerFromParts(sync.data.part[next.id])
+      actions.restoreHistoryComposer(next.id)
       const prev = findLast(userMessages(), (x) => x.id < next.id)
       setActiveMessage(prev)
     })
