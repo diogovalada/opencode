@@ -279,13 +279,16 @@ export type TuiState = {
     todo: (sessionID: string) => ReadonlyArray<TuiSidebarTodoItem>
     messages: (sessionID: string) => ReadonlyArray<Message>
     status: (sessionID: string) => SessionStatus | undefined
-    pending: (sessionID: string) => {
-      canSteer: boolean
-      paused: boolean
-      blockedSteers: boolean
-      steer: ReadonlyArray<SessionPending["steer"][number]>
-      queue: ReadonlyArray<SessionPending["queue"][number]>
-    }
+    pendingKnown: (sessionID: string) => boolean
+    pending: (sessionID: string) =>
+      | {
+          canSteer: boolean
+          paused: boolean
+          blockedSteers: boolean
+          steer: ReadonlyArray<SessionPending["steer"][number]>
+          queue: ReadonlyArray<SessionPending["queue"][number]>
+        }
+      | undefined
     permission: (sessionID: string) => ReadonlyArray<PermissionRequest>
     question: (sessionID: string) => ReadonlyArray<QuestionRequest>
   }

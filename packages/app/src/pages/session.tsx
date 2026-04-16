@@ -1933,20 +1933,19 @@ export default function Page() {
       const prevContext = prompt.context.items().slice()
       const prevComments = comments.all().slice()
       const last = info()?.revert
-      batch(() => {
-        roll(input.sessionID, { messageID: input.messageID })
-        restoreHistoryComposer(input.messageID)
-      })
-      await withHistoryMutation(input.sessionID, () =>
-        haltForHistoryMutation(input.sessionID).then(() => sdk.client.session.revert(input)),
-      )
-        .then((result) => {
+      await withHistoryMutation(input.sessionID, async () => {
+        await haltForHistoryMutation(input.sessionID)
+        batch(() => {
+          roll(input.sessionID, { messageID: input.messageID })
+          restoreHistoryComposer(input.messageID)
+        })
+        try {
+          const result = await sdk.client.session.revert(input)
           if (result.data) merge(result.data)
           if (params.id === input.sessionID) {
             setActiveMessage(findLast(userMessages(), (item) => item.id < input.messageID))
           }
-        })
-        .catch((err) => {
+        } catch (err) {
           roll(input.sessionID, last)
           if (params.id === input.sessionID) {
             batch(() => {
@@ -1957,7 +1956,8 @@ export default function Page() {
             })
           }
           fail(err)
-        })
+        }
+      })
     },
   }))
 
@@ -1967,6 +1967,7 @@ export default function Page() {
       if (!sessionID) return
       try {
         await withHistoryMutation(sessionID, async () => {
+          await haltForHistoryMutation(sessionID)
           await ensureRevertBoundaryLoaded(sessionID)
           if (params.id !== sessionID) return
 
@@ -1976,23 +1977,17 @@ export default function Page() {
           const prevComments = comments.all().slice()
           const last = info()?.revert
 
-          batch(() => {
-            roll(sessionID, next ? { messageID: next.id } : undefined)
-            restoreHistoryComposer(next?.id)
-          })
-
-          const task = () =>
-            !next
-              ? haltForHistoryMutation(sessionID).then(() => sdk.client.session.unrevert({ sessionID }))
-              : haltForHistoryMutation(sessionID).then(() =>
-                  sdk.client.session.revert({
-                    sessionID,
-                    messageID: next.id,
-                  }),
-                )
-
           try {
-            const result = await task()
+            batch(() => {
+              roll(sessionID, next ? { messageID: next.id } : undefined)
+              restoreHistoryComposer(next?.id)
+            })
+            const result = !next
+              ? await sdk.client.session.unrevert({ sessionID })
+              : await sdk.client.session.revert({
+                  sessionID,
+                  messageID: next.id,
+                })
             if (result.data) merge(result.data)
             if (params.id === sessionID) {
               setActiveMessage(
@@ -2341,7 +2336,7 @@ export default function Page() {
     return (
       controller.pendingKnowledge === "unknown" ||
       controller.networkAxis === "mutating" ||
-      controller.networkAxis === "historyMutating"
+      (controller.networkAxis === "historyMutating" && controller.pendingShape !== "empty")
     )
   })
 
@@ -2558,7 +2553,8 @@ export default function Page() {
                     steer: shouldSteerFollowup,
                     pending: {
                       ready: pendingReady(),
-                      paused: pendingController().effectivePending?.paused ?? false,
+                      paused:
+                        pendingController().pendingShape !== "empty" && (pendingController().effectivePending?.paused ?? false),
                       stopProjected: pendingStopProjected(),
                       editing: !!visiblePendingEditingID(),
                       blockedBySteers: pendingBlockedBySteers(),

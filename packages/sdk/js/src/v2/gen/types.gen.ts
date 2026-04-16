@@ -3626,6 +3626,10 @@ export type SessionPendingAddErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: ConflictError
 }
 
 export type SessionPendingAddError = SessionPendingAddErrors[keyof SessionPendingAddErrors]
@@ -3661,6 +3665,10 @@ export type SessionPendingDeleteErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: ConflictError
 }
 
 export type SessionPendingDeleteError = SessionPendingDeleteErrors[keyof SessionPendingDeleteErrors]
@@ -3696,6 +3704,10 @@ export type SessionPendingMoveUpErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: ConflictError
 }
 
 export type SessionPendingMoveUpError = SessionPendingMoveUpErrors[keyof SessionPendingMoveUpErrors]
@@ -3731,6 +3743,10 @@ export type SessionPendingMoveDownErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: ConflictError
 }
 
 export type SessionPendingMoveDownError = SessionPendingMoveDownErrors[keyof SessionPendingMoveDownErrors]
@@ -3768,6 +3784,10 @@ export type SessionPendingMoveLaneErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: ConflictError
 }
 
 export type SessionPendingMoveLaneError = SessionPendingMoveLaneErrors[keyof SessionPendingMoveLaneErrors]
@@ -3805,6 +3825,10 @@ export type SessionPendingEditCommitErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: ConflictError
 }
 
 export type SessionPendingEditCommitError = SessionPendingEditCommitErrors[keyof SessionPendingEditCommitErrors]
@@ -3840,6 +3864,10 @@ export type SessionPendingResumeErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: ConflictError
 }
 
 export type SessionPendingResumeError = SessionPendingResumeErrors[keyof SessionPendingResumeErrors]
@@ -3874,6 +3902,10 @@ export type SessionPendingMoveAllSteersToQueueErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: ConflictError
 }
 
 export type SessionPendingMoveAllSteersToQueueError =
@@ -4227,6 +4259,10 @@ export type SessionPromptErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: ConflictError
 }
 
 export type SessionPromptError = SessionPromptErrors[keyof SessionPromptErrors]
@@ -4427,6 +4463,10 @@ export type SessionPromptAsyncErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: ConflictError
 }
 
 export type SessionPromptAsyncError = SessionPromptAsyncErrors[keyof SessionPromptAsyncErrors]
@@ -4476,6 +4516,10 @@ export type SessionCommandErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: ConflictError
 }
 
 export type SessionCommandError = SessionCommandErrors[keyof SessionCommandErrors]

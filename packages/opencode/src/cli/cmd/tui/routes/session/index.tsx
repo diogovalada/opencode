@@ -139,6 +139,7 @@ export function Session() {
     return messages().some((item) => item.role === "assistant" && typeof item.time.completed !== "number")
   })
   const pendingKnown = createMemo(() => sync.session.pendingKnown(route.sessionID))
+  const [historyMutating, setHistoryMutating] = createSignal(false)
   const prepareHistoryMutation = async () => {
     if (!busy()) return
     await sdk.client.session.stop({ sessionID: route.sessionID })
@@ -154,10 +155,20 @@ export function Session() {
   })
   const pendingState = createMemo(() => sync.session.pending(route.sessionID))
   const historyMutationBlocked = createMemo(() => {
+    if (historyMutating()) return true
     if (!pendingKnown()) return true
     const pending = pendingState()
     return pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
   })
+  const withHistoryMutation = async <T,>(task: () => Promise<T>) => {
+    if (historyMutating()) throw new Error("history mutation already in progress")
+    setHistoryMutating(true)
+    try {
+      return await task()
+    } finally {
+      setHistoryMutating(false)
+    }
+  }
   const ensureRevertBoundaryLoaded = async () => {
     const sessionID = route.sessionID
     while (route.sessionID === sessionID) {
@@ -190,6 +201,7 @@ export function Session() {
   })
   const visible = createMemo(() => !session()?.parentID && permissions().length === 0 && questions().length === 0)
   const disabled = createMemo(() => permissions().length > 0 || questions().length > 0)
+  const promptDisabled = createMemo(() => disabled() || historyMutating())
 
   const pending = createMemo(() => {
     return messages().findLast((x) => x.role === "assistant" && !x.time.completed)?.id
@@ -487,6 +499,8 @@ export function Session() {
             }}
             sessionID={route.sessionID}
             setPrompt={(promptInfo) => prompt?.set(promptInfo)}
+            historyMutationBlocked={historyMutationBlocked}
+            withHistoryMutation={withHistoryMutation}
           />
         ))
       },
@@ -574,32 +588,34 @@ export function Session() {
       },
       enabled: !historyMutationBlocked(),
       onSelect: async (dialog) => {
-        await prepareHistoryMutation()
-        await ensureUndoBoundaryLoaded()
-        const revert = session()?.revert?.messageID
-        const message = userMessages().findLast((x) => !revert || x.id < revert)
-        if (!message) return
-        const parts = sync.data.part[message.id]
-        await sdk.client.session.revert({
-          sessionID: route.sessionID,
-          messageID: message.id,
+        await withHistoryMutation(async () => {
+          await prepareHistoryMutation()
+          await ensureUndoBoundaryLoaded()
+          const revert = session()?.revert?.messageID
+          const message = userMessages().findLast((x) => !revert || x.id < revert)
+          if (!message) return
+          const parts = sync.data.part[message.id]
+          await sdk.client.session.revert({
+            sessionID: route.sessionID,
+            messageID: message.id,
+          })
+          if (parts) {
+            prompt?.set(
+              parts.reduce(
+                (agg, part) => {
+                  if (part.type === "text") {
+                    if (!part.synthetic) agg.input += part.text
+                  }
+                  if (part.type === "file") agg.parts.push(part)
+                  return agg
+                },
+                { input: "", parts: [] as PromptInfo["parts"] },
+              ),
+            )
+          }
+          toBottom()
+          dialog.clear()
         })
-        if (parts) {
-          prompt?.set(
-            parts.reduce(
-              (agg, part) => {
-                if (part.type === "text") {
-                  if (!part.synthetic) agg.input += part.text
-                }
-                if (part.type === "file") agg.parts.push(part)
-                return agg
-              },
-              { input: "", parts: [] as PromptInfo["parts"] },
-            ),
-          )
-        }
-        toBottom()
-        dialog.clear()
       },
     },
     {
@@ -614,37 +630,39 @@ export function Session() {
       onSelect: async (dialog) => {
         const messageID = session()?.revert?.messageID
         if (!messageID) return
-        await prepareHistoryMutation()
-        await ensureRevertBoundaryLoaded()
-        const message = userMessages().find((x) => x.id > messageID)
-        if (!message) {
-          await sdk.client.session.unrevert({
+        await withHistoryMutation(async () => {
+          await prepareHistoryMutation()
+          await ensureRevertBoundaryLoaded()
+          const message = userMessages().find((x) => x.id > messageID)
+          if (!message) {
+            await sdk.client.session.unrevert({
+              sessionID: route.sessionID,
+            })
+            prompt?.set({ input: "", parts: [] })
+            dialog.clear()
+            return
+          }
+          await sdk.client.session.revert({
             sessionID: route.sessionID,
+            messageID: message.id,
           })
-          prompt?.set({ input: "", parts: [] })
+          const parts = sync.data.part[message.id]
+          if (parts) {
+            prompt?.set(
+              parts.reduce(
+                (agg, part) => {
+                  if (part.type === "text") {
+                    if (!part.synthetic) agg.input += part.text
+                  }
+                  if (part.type === "file") agg.parts.push(part)
+                  return agg
+                },
+                { input: "", parts: [] as PromptInfo["parts"] },
+              ),
+            )
+          }
           dialog.clear()
-          return
-        }
-        await sdk.client.session.revert({
-          sessionID: route.sessionID,
-          messageID: message.id,
         })
-        const parts = sync.data.part[message.id]
-        if (parts) {
-          prompt?.set(
-            parts.reduce(
-              (agg, part) => {
-                if (part.type === "text") {
-                  if (!part.synthetic) agg.input += part.text
-                }
-                if (part.type === "file") agg.parts.push(part)
-                return agg
-              },
-              { input: "", parts: [] as PromptInfo["parts"] },
-            ),
-          )
-        }
-        dialog.clear()
       },
     },
     {
@@ -1220,6 +1238,8 @@ export function Session() {
                               messageID={message.id}
                               sessionID={route.sessionID}
                               setPrompt={(promptInfo) => prompt?.set(promptInfo)}
+                              historyMutationBlocked={historyMutationBlocked}
+                              withHistoryMutation={withHistoryMutation}
                             />
                           ))
                         }}
@@ -1255,14 +1275,14 @@ export function Session() {
                   mode="replace"
                   session_id={route.sessionID}
                   visible={visible()}
-                  disabled={disabled() || historyMutationBlocked()}
+                  disabled={promptDisabled()}
                   on_submit={toBottom}
                   ref={bind}
                 >
                   <Prompt
                     visible={visible()}
                     ref={bind}
-                    disabled={disabled() || historyMutationBlocked()}
+                    disabled={promptDisabled()}
                     onSubmit={() => {
                       toBottom()
                     }}

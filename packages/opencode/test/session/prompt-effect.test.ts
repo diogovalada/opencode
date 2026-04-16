@@ -1083,6 +1083,35 @@ it.live(
 )
 
 it.live(
+  "prompt allows a new turn when pending is paused but empty",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const pending = yield* SessionPending.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({ title: "Paused empty prompt" })
+
+        yield* pending.pause(chat.id)
+        yield* llm.text("resumed")
+
+        const exit = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: ref,
+            parts: [{ type: "text", text: "allowed after paused empty" }],
+          })
+          .pipe(Effect.exit)
+
+        expect(Exit.isSuccess(exit)).toBe(true)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  6_000,
+)
+
+it.live(
   "prompt_async noReply also allows a new turn once an empty stop has finished",
   () =>
     provideTmpdirServer(

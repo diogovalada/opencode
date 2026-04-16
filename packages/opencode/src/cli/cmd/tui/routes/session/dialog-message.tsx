@@ -11,6 +11,8 @@ export function DialogMessage(props: {
   messageID: string
   sessionID: string
   setPrompt?: (prompt: PromptInfo) => void
+  historyMutationBlocked?: () => boolean
+  withHistoryMutation?: <T>(task: () => Promise<T>) => Promise<T>
 }) {
   const sync = useSync()
   const sdk = useSDK()
@@ -24,6 +26,7 @@ export function DialogMessage(props: {
     )
   })
   const historyMutationBlocked = createMemo(() => {
+    if (props.historyMutationBlocked) return props.historyMutationBlocked()
     if (!sync.session.pendingKnown(props.sessionID)) return true
     const pending = sync.session.pending(props.sessionID)
     return pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
@@ -51,12 +54,18 @@ export function DialogMessage(props: {
             const msg = message()
             if (!msg) return
 
-            await prepareHistoryMutation()
-
-            await sdk.client.session.revert({
-              sessionID: props.sessionID,
-              messageID: msg.id,
-            })
+            const run = async () => {
+              await prepareHistoryMutation()
+              await sdk.client.session.revert({
+                sessionID: props.sessionID,
+                messageID: msg.id,
+              })
+            }
+            if (props.withHistoryMutation) {
+              await props.withHistoryMutation(run)
+            } else {
+              await run()
+            }
 
             if (props.setPrompt) {
               const parts = sync.data.part[msg.id]
