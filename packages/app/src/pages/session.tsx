@@ -1830,6 +1830,19 @@ export default function Page() {
   createEffect(
     on(
       () => [params.id, sync.data.session_pending[params.id ?? ""]] as const,
+      ([sessionID, pending], prev) => {
+        if (!sessionID || !pending) return
+        if (sessionID !== prev?.[0]) return
+        if (pending === prev?.[1]) return
+        setPendingUI("fresh", sessionID, true)
+      },
+      { defer: true },
+    ),
+  )
+
+  createEffect(
+    on(
+      () => [params.id, sync.data.session_pending[params.id ?? ""]] as const,
       ([sessionID, pending]) => {
         if (!sessionID || !pendingUI.stopProjected[sessionID] || !pending) return
         const noPending = pending.steer.length === 0 && pending.queue.length === 0 && !pending.blockedSteers
@@ -2256,7 +2269,9 @@ export default function Page() {
           }),
         { throwOnError: true, suppressError: isPendingConflictError, directory },
       )
-      setPendingUI("localEdit", sessionID, undefined)
+      if (next.kind === "applied") {
+        setPendingUI("localEdit", sessionID, undefined)
+      }
       return next
     } catch (err) {
       if (!isPendingConflictError(err)) throw err

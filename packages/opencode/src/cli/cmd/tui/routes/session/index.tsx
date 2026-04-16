@@ -149,6 +149,11 @@ export function Session() {
     if (session()?.parentID) return []
     return children().flatMap((x) => sync.data.permission[x.id] ?? [])
   })
+  const pendingState = createMemo(() => sync.session.pending(route.sessionID))
+  const historyMutationBlocked = createMemo(() => {
+    const pending = pendingState()
+    return pending.paused || pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
+  })
   const questions = createMemo(() => {
     if (session()?.parentID) return []
     return children().flatMap((x) => sync.data.question[x.id] ?? [])
@@ -537,6 +542,7 @@ export function Session() {
       slash: {
         name: "undo",
       },
+      enabled: !historyMutationBlocked(),
       onSelect: async (dialog) => {
         await prepareHistoryMutation()
         const revert = session()?.revert?.messageID
@@ -570,10 +576,10 @@ export function Session() {
       value: "session.redo",
       keybind: "messages_redo",
       category: "Session",
-      enabled: !!session()?.revert?.messageID,
       slash: {
         name: "redo",
       },
+      enabled: !!session()?.revert?.messageID && !historyMutationBlocked(),
       onSelect: async (dialog) => {
         const messageID = session()?.revert?.messageID
         if (!messageID) return
@@ -1217,14 +1223,14 @@ export function Session() {
                   mode="replace"
                   session_id={route.sessionID}
                   visible={visible()}
-                  disabled={disabled()}
+                  disabled={disabled() || historyMutationBlocked()}
                   on_submit={toBottom}
                   ref={bind}
                 >
                   <Prompt
                     visible={visible()}
                     ref={bind}
-                    disabled={disabled()}
+                    disabled={disabled() || historyMutationBlocked()}
                     onSubmit={() => {
                       toBottom()
                     }}

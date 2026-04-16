@@ -23,6 +23,10 @@ export function DialogMessage(props: {
       (item) => item.role === "assistant" && typeof item.time.completed !== "number",
     )
   })
+  const historyMutationBlocked = createMemo(() => {
+    const pending = sync.session.pending(props.sessionID)
+    return pending.paused || pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
+  })
   const prepareHistoryMutation = async () => {
     if (!busy()) return
     await sdk.client.session.stop({ sessionID: props.sessionID })
@@ -40,6 +44,7 @@ export function DialogMessage(props: {
           title: "Revert",
           value: "session.revert",
           description: "undo messages and file changes",
+          disabled: historyMutationBlocked(),
           onSelect: async (dialog) => {
             const msg = message()
             if (!msg) return
