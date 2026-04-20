@@ -259,6 +259,10 @@ export const SessionRoutes = lazy(() =>
         summary: "Add pending follow-up",
         description: "Create a new pending follow-up in the steer or queue lane for a session.",
         operationId: "session.pending_add",
+        requestBody: {
+          required: true,
+          content: {},
+        },
         responses: {
           200: {
             description: "Updated pending follow-up state",
@@ -381,6 +385,10 @@ export const SessionRoutes = lazy(() =>
         summary: "Move pending item between lanes",
         description: "Move a pending follow-up between the queue and steer lanes.",
         operationId: "session.pending_move_lane",
+        requestBody: {
+          required: true,
+          content: {},
+        },
         responses: {
           200: {
             description: "Updated pending follow-up state",
@@ -421,6 +429,10 @@ export const SessionRoutes = lazy(() =>
         summary: "Save edits to a pending follow-up",
         description: "Replace a pending follow-up draft.",
         operationId: "session.pending_edit_commit",
+        requestBody: {
+          required: true,
+          content: {},
+        },
         responses: {
           200: {
             description: "Updated pending follow-up state",

@@ -1654,6 +1654,53 @@ export default function Page() {
     })
   }
 
+  const pendingRefreshErrorMeta = Symbol("pending-refresh-error")
+  const backgroundPendingRefreshCounts = new Map<string, number>()
+  const foregroundPendingRefreshCounts = new Map<string, number>()
+
+  const updatePendingRefreshCount = (map: Map<string, number>, sessionID: string, delta: 1 | -1) => {
+    const next = (map.get(sessionID) ?? 0) + delta
+    if (next > 0) {
+      map.set(sessionID, next)
+      return
+    }
+    map.delete(sessionID)
+  }
+
+  const trackPendingRefresh = <T,>(sessionID: string, background: boolean, task: () => Promise<T>) => {
+    const counts = background ? backgroundPendingRefreshCounts : foregroundPendingRefreshCounts
+    updatePendingRefreshCount(counts, sessionID, 1)
+    return task().finally(() => {
+      updatePendingRefreshCount(counts, sessionID, -1)
+    })
+  }
+
+  const tagPendingRefreshError = (sessionID: string, error: unknown) => ({
+    [pendingRefreshErrorMeta]: {
+      error,
+      silent:
+        (foregroundPendingRefreshCounts.get(sessionID) ?? 0) === 0 &&
+        (backgroundPendingRefreshCounts.get(sessionID) ?? 0) > 0,
+    },
+  })
+
+  const unwrapPendingRefreshError = (error: unknown) => {
+    if (!error || typeof error !== "object") return
+    const meta = (error as Record<PropertyKey, unknown>)[pendingRefreshErrorMeta]
+    if (!meta || typeof meta !== "object") return
+    if (!("error" in meta) || !("silent" in meta)) return
+    return meta as { error: unknown; silent: boolean }
+  }
+
+  const reportPendingError = (error: unknown) => {
+    const tagged = unwrapPendingRefreshError(error)
+    if (tagged) {
+      if (!tagged.silent) fail(tagged.error)
+      return
+    }
+    fail(error)
+  }
+
   const merge = (next: NonNullable<ReturnType<typeof info>>) =>
     sync.set("session", (list) => {
       const idx = list.findIndex((item) => item.id === next.id)
@@ -1762,22 +1809,30 @@ export default function Page() {
     setMutating: (sessionID, next) => setPendingUI("mutating", sessionID, next),
     fetch: async (sessionID, directory) => {
       const client = directory ? sdk.createClient({ directory, throwOnError: true }) : sdk.client
-      const result = await retry(() => client.session.pending({ sessionID }))
-      return result.data
+      try {
+        const result = await retry(() => client.session.pending({ sessionID }))
+        return result.data
+      } catch (error) {
+        throw tagPendingRefreshError(sessionID, error)
+      }
     },
-    onError: fail,
+    onError: reportPendingError,
   })
 
-  const refreshPending = async (sessionID: string, opts?: { force?: boolean; directory?: string }) => {
-    const result = await pendingCoordinator.refresh(sessionID, {
-      ...opts,
-      directory: opts?.directory ?? currentPendingDirectory(),
+  const refreshPending = async (
+    sessionID: string,
+    opts?: { force?: boolean; directory?: string; background?: boolean },
+  ) =>
+    trackPendingRefresh(sessionID, !!opts?.background, async () => {
+      const result = await pendingCoordinator.refresh(sessionID, {
+        force: opts?.force,
+        directory: opts?.directory ?? currentPendingDirectory(),
+      })
+      if (result === "applied") {
+        setPendingUI("fresh", sessionID, true)
+      }
+      return result
     })
-    if (result === "applied") {
-      setPendingUI("fresh", sessionID, true)
-    }
-    return result
-  }
 
   const invalidatePending = (sessionID: string, opts?: { directory?: string }) => {
     setPendingUI("fresh", sessionID, false)
@@ -1817,9 +1872,9 @@ export default function Page() {
         if (!sessionID) return
         setPendingUI("fresh", sessionID, false)
         setPendingUI("loading", sessionID, true)
-        void untrack(() => refreshPending(sessionID, { force: true }))
+        void untrack(() => refreshPending(sessionID, { force: true, background: true }))
         const timer = window.setInterval(() => {
-          void refreshPending(sessionID, { force: true })
+          void refreshPending(sessionID, { force: true, background: true })
         }, 1000)
         onCleanup(() => window.clearInterval(timer))
       },
@@ -1834,7 +1889,7 @@ export default function Page() {
         if (!sessionID || pendingUI.mutating[sessionID]) return
         setPendingUI("fresh", sessionID, false)
         setPendingUI("loading", sessionID, true)
-        void untrack(() => refreshPending(sessionID, { force: true }))
+        void untrack(() => refreshPending(sessionID, { force: true, background: true }))
       },
       { defer: true },
     ),
@@ -2429,6 +2484,7 @@ export default function Page() {
     sessionKey,
     sessionID: () => params.id,
     messagesReady,
+    loadedUserMessages: userMessages,
     visibleUserMessages,
     historyMore,
     historyLoading,

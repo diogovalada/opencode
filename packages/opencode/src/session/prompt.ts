@@ -129,11 +129,13 @@ const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested struc
       const queuePumpRunning = new Set<SessionID>()
       const foregroundStarting = new Set<SessionID>()
       type BusyPendingWaiterState = "pending" | "running-queue" | "running-steer"
+      type BusyPendingDelivery = "reply" | "no-reply"
       const busyPendingWaiters = new Map<
         string,
         {
           sessionID: SessionID
-          waiter: Deferred.Deferred<MessageV2.WithParts, unknown>
+          delivery: BusyPendingDelivery
+          waiter?: Deferred.Deferred<MessageV2.WithParts, unknown>
           state: BusyPendingWaiterState
         }
       >()
@@ -145,6 +147,7 @@ const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested struc
         const waiter = busyPendingWaiters.get(itemID)
         if (!waiter) return
         busyPendingWaiters.delete(itemID)
+        if (!waiter.waiter) return
         yield* Deferred.done(waiter.waiter, exit)
       })
 
@@ -154,8 +157,7 @@ const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested struc
       ) {
         for (const [itemID, waiter] of busyPendingWaiters.entries()) {
           if (waiter.sessionID !== sessionID || waiter.state !== "running-steer") continue
-          busyPendingWaiters.delete(itemID)
-          yield* Deferred.done(waiter.waiter, exit)
+          yield* completeBusyPendingWaiter(itemID, exit)
         }
       })
 
@@ -1569,7 +1571,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       ) {
         const itemID = ulid()
         const waiter = yield* Deferred.make<MessageV2.WithParts, unknown>()
-        busyPendingWaiters.set(itemID, { sessionID, waiter, state: "pending" })
+        busyPendingWaiters.set(itemID, { sessionID, delivery: "reply", waiter, state: "pending" })
         const desiredLane: SessionPending.Lane = (yield* state.isPromptRunning(sessionID)) ? "steer" : "queue"
         const pendingItem = yield* Effect.gen(function* () {
           if (desiredLane === "steer") {
@@ -1628,6 +1630,30 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         return injected
       })
 
+      const addBusyPendingItemWithinLock = Effect.fn("SessionPrompt.addBusyPendingItemWithinLock")(function* (
+        sessionID: SessionID,
+        pendingInfo: SessionPending.Info,
+        draft: SessionPending.Draft,
+        options?: { noReply?: boolean },
+      ) {
+        const lane: SessionPending.Lane = pendingInfo.canSteer ? "steer" : "queue"
+        const next = yield* pending.addPreparedWithinLock({
+          sessionID,
+          lane,
+          draft,
+        })
+        if (options?.noReply !== true) return
+        const item = lane === "steer" ? next.steer.at(-1) : next.queue.at(-1)
+        if (!item) {
+          throw new Error(`Failed to find pending ${lane} item after enqueue`)
+        }
+        busyPendingWaiters.set(item.id, {
+          sessionID,
+          delivery: "no-reply",
+          state: "pending",
+        })
+      })
+
       const enqueuePrompt = Effect.fn("SessionPrompt.enqueuePrompt")(function* (input: PromptInput) {
         yield* ensureSubscriptions()
         const resolved = yield* resolvePromptIdentity(input)
@@ -1681,7 +1707,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             input.sessionID,
             foregroundFallback(input),
             Effect.gen(function* () {
-              foregroundStarting.delete(input.sessionID)
               yield* pending.withLock(
                 input.sessionID,
                 Effect.gen(function* () {
@@ -1691,6 +1716,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               )
               submitted = true
               yield* Deferred.succeed(accepted, undefined)
+              foregroundStarting.delete(input.sessionID)
               return yield* runLoop(input.sessionID)
             }).pipe(
               Effect.onExit((exit) =>
@@ -1759,7 +1785,33 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const promptAsync = Effect.fn("SessionPrompt.promptAsync")(function* (input: PromptInput) {
         yield* ensureSubscriptions()
         if (input.noReply === true) {
-          return yield* prompt(input)
+          const resolved = yield* resolvePromptIdentity(input)
+          const nextTurnDraft = buildPendingPromptDraft(input, resolved)
+          yield* pending.withLock(
+            input.sessionID,
+            Effect.gen(function* () {
+              const pendingInfo = yield* pending.get(input.sessionID)
+              const stopRequested = yield* state.isStopRequested(input.sessionID)
+              if (stopRequested) {
+                throw new SessionPending.ConflictError({
+                  sessionID: input.sessionID,
+                  message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
+                })
+              }
+              if (pendingInfo.blockedSteers || pendingInfo.steer.length > 0 || pendingInfo.queue.length > 0) {
+                throw new SessionPending.ConflictError({
+                  sessionID: input.sessionID,
+                  message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
+                })
+              }
+              if (foregroundStarting.has(input.sessionID) || (yield* state.busyKind(input.sessionID)) !== "idle") {
+                yield* addBusyPendingItemWithinLock(input.sessionID, pendingInfo, nextTurnDraft, { noReply: true })
+                return
+              }
+              yield* submitPromptInput(input)
+            }),
+          )
+          return
         }
         const resolved = yield* resolvePromptIdentity(input)
         const nextTurnDraft = buildPendingPromptDraft(input, resolved)
@@ -2641,6 +2693,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           yield* completeBusyPendingWaiter(item.id, Exit.failCause(dispatch.value.cause))
           return yield* Effect.failCause(dispatch.value.cause)
         }
+        if (waiter?.delivery === "no-reply") {
+          busyPendingWaiters.delete(item.id)
+          yield* status.set(sessionID, { type: "idle" })
+          yield* pending.refresh(sessionID)
+          return yield* fallbackMessage(sessionID)
+        }
 
         const result = yield* runLoop(sessionID).pipe(Effect.exit)
         if (Exit.isFailure(result)) {
@@ -2772,24 +2830,26 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                       ) {
                         continue
                       }
-                      busyPendingWaiters.delete(itemID)
-                      yield* Deferred.fail(
-                        waiter.waiter,
-                        new SessionPending.ConflictError({
-                          sessionID: evt.properties.sessionID,
-                          message:
-                            "Pending request was accepted and remains pending, but execution is paused before it can run",
-                        }),
+                      yield* completeBusyPendingWaiter(
+                        itemID,
+                        Exit.fail(
+                          new SessionPending.ConflictError({
+                            sessionID: evt.properties.sessionID,
+                            message:
+                              "Pending request was accepted and remains pending, but execution is paused before it can run",
+                          }),
+                        ),
                       )
                       continue
                     }
-                    busyPendingWaiters.delete(itemID)
-                    yield* Deferred.fail(
-                      waiter.waiter,
-                      new SessionPending.ConflictError({
-                        sessionID: evt.properties.sessionID,
-                        message: "Pending request was removed before it could run",
-                      }),
+                    yield* completeBusyPendingWaiter(
+                      itemID,
+                      Exit.fail(
+                        new SessionPending.ConflictError({
+                          sessionID: evt.properties.sessionID,
+                          message: "Pending request was removed before it could run",
+                        }),
+                      ),
                     )
                   }
                   if (evt.properties.pending.paused || evt.properties.pending.steer.length > 0) return

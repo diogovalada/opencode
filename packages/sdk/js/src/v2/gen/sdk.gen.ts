@@ -1885,8 +1885,8 @@ export class Session2 extends HeyApiClient {
       sessionID: string
       directory?: string
       workspace?: string
-      lane?: SessionPendingLane
-      draft?: SessionPendingDraft
+      lane: SessionPendingLane
+      draft: SessionPendingDraft
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2041,7 +2041,7 @@ export class Session2 extends HeyApiClient {
       itemID: string
       directory?: string
       workspace?: string
-      lane?: SessionPendingLane
+      lane: SessionPendingLane
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2086,7 +2086,7 @@ export class Session2 extends HeyApiClient {
       itemID: string
       directory?: string
       workspace?: string
-      draft?: SessionPendingDraft
+      draft: SessionPendingDraft
     },
     options?: Options<never, ThrowOnError>,
   ) {

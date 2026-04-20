@@ -1542,7 +1542,7 @@ export namespace ACP {
 
     async cancel(params: CancelNotification) {
       const session = this.sessionManager.get(params.sessionId)
-      await this.config.sdk.session.stop(
+      await this.config.sdk.session.abort(
         {
           sessionID: params.sessionId,
           directory: session.cwd,

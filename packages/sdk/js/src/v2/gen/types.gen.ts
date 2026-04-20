@@ -3612,7 +3612,7 @@ export type SessionPendingResponses = {
 export type SessionPendingResponse = SessionPendingResponses[keyof SessionPendingResponses]
 
 export type SessionPendingAddData = {
-  body?: {
+  body: {
     lane: SessionPendingLane
     draft: SessionPendingDraft
   }
@@ -3770,7 +3770,7 @@ export type SessionPendingMoveDownResponses = {
 export type SessionPendingMoveDownResponse = SessionPendingMoveDownResponses[keyof SessionPendingMoveDownResponses]
 
 export type SessionPendingMoveLaneData = {
-  body?: {
+  body: {
     lane: SessionPendingLane
   }
   path: {
@@ -3811,7 +3811,7 @@ export type SessionPendingMoveLaneResponses = {
 export type SessionPendingMoveLaneResponse = SessionPendingMoveLaneResponses[keyof SessionPendingMoveLaneResponses]
 
 export type SessionPendingEditCommitData = {
-  body?: {
+  body: {
     draft: SessionPendingDraft
   }
   path: {
