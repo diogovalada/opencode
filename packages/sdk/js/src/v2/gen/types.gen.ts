@@ -3669,7 +3669,7 @@ export type SessionPendingDeleteErrors = {
   /**
    * Bad request
    */
-  400: BadRequestError
+  400: BadRequestError | SteerUnavailableError
   /**
    * Not found
    */
@@ -3788,7 +3788,7 @@ export type SessionPendingMoveLaneErrors = {
   /**
    * Bad request
    */
-  400: BadRequestError | SteerUnavailableError
+  400: BadRequestError
   /**
    * Not found
    */
