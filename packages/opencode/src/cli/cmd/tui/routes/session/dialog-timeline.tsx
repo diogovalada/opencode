@@ -11,8 +11,6 @@ export function DialogTimeline(props: {
   sessionID: string
   onMove: (messageID: string) => void
   setPrompt?: (prompt: PromptInfo) => void
-  historyMutationBlocked?: () => boolean
-  withHistoryMutation?: <T>(task: () => Promise<T>) => Promise<T>
 }) {
   const sync = useSync()
   const dialog = useDialog()
@@ -36,13 +34,7 @@ export function DialogTimeline(props: {
         footer: Locale.time(message.time.created),
         onSelect: (dialog) => {
           dialog.replace(() => (
-            <DialogMessage
-              messageID={message.id}
-              sessionID={props.sessionID}
-              setPrompt={props.setPrompt}
-              historyMutationBlocked={props.historyMutationBlocked}
-              withHistoryMutation={props.withHistoryMutation}
-            />
+            <DialogMessage messageID={message.id} sessionID={props.sessionID} setPrompt={props.setPrompt} />
           ))
         },
       })

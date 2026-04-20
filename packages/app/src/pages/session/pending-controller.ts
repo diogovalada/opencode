@@ -90,7 +90,6 @@ export type PendingControllerState = {
   canCancelEdit: boolean
   canRunHistoryMutation: boolean
   canResume: boolean
-  canResolveBlockedSteers: boolean
   canStop: boolean
   dockLocked: boolean
   showBlockedSteersRecovery: boolean
@@ -312,7 +311,6 @@ export const derivePendingControllerState = (input: PendingControllerInput): Pen
     canCancelEdit: false,
     canRunHistoryMutation: false,
     canResume: false,
-    canResolveBlockedSteers: false,
     canStop: input.runtime === "busy",
     dockLocked: false,
     showBlockedSteersRecovery: false,
@@ -328,7 +326,6 @@ export const derivePendingControllerState = (input: PendingControllerInput): Pen
   state.canCancelEdit = !getEditCancelBlockReason(input)
   state.canRunHistoryMutation = !getHistoryMutationBlockReason(input)
   state.canResume = !getResumeBlockReason(input)
-  state.canResolveBlockedSteers = !getResolveBlockedSteersBlockReason(input)
   state.primaryFollowupLane =
     input.runtime === "busy" ? (state.canSteerSubmit ? "steer" : state.canQueueSubmit ? "queue" : undefined) : undefined
   state.showBlockedSteersRecovery = !stopProjectionActive(input) && !!input.pending?.blockedSteers

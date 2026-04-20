@@ -74,11 +74,6 @@ export function SessionFollowupDock(props: {
             <div class="text-12-regular text-text-weak">{language.t("session.followupDock.editingBlocked")}</div>
           </Show>
         </div>
-        <Show when={props.canResolveBlockedSteers && !props.stopProjected}>
-          <Button size="small" variant="secondary" disabled={props.loading} onClick={props.onMoveAllSteersToQueue}>
-            {language.t("session.followupDock.moveAllSteersToQueue")}
-          </Button>
-        </Show>
         <Show when={props.canResume && !props.stopProjected}>
           <Button size="small" variant="secondary" disabled={props.loading} onClick={props.onResume}>
             {language.t("common.resume")}

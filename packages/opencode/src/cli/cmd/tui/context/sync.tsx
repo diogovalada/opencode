@@ -507,31 +507,6 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         pending(sessionID: string) {
           return store.session_pending[sessionID] ?? emptyPendingState
         },
-        async refreshPending(sessionID: string) {
-          const workspace = project.workspace.current()
-          const pending = await sdk.client.session.pending({ sessionID, workspace })
-          if (pending.data) {
-            setStore("session_pending", sessionID, pending.data)
-          }
-          return pending.data
-        },
-        async loadMessagesBefore(sessionID: string, before?: string, limit = 100) {
-          const workspace = project.workspace.current()
-          const messages = await sdk.client.session.messages({ sessionID, before, limit, workspace })
-          const loaded = messages.data ?? []
-          if (loaded.length === 0) return 0
-          setStore(
-            produce((draft) => {
-              const byID = new Map((draft.message[sessionID] ?? []).map((message) => [message.id, message]))
-              for (const message of loaded) {
-                byID.set(message.info.id, message.info)
-                draft.part[message.info.id] = message.parts
-              }
-              draft.message[sessionID] = [...byID.values()].toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-            }),
-          )
-          return loaded.length
-        },
         async sync(sessionID: string) {
           if (fullSyncedSessions.has(sessionID)) return
           const workspace = project.workspace.current()

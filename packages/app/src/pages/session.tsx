@@ -61,7 +61,6 @@ import {
   getPendingItemActionBlockReason,
   getPendingMoveLaneBlockReason,
   getQueueSubmitBlockReason,
-  getResolveBlockedSteersBlockReason,
   getResumeBlockReason,
   getStartEditBlockReason,
   getSteerSubmitBlockReason,
@@ -2403,16 +2402,6 @@ export default function Page() {
     )
   }
 
-  const moveAllSteersToQueue = () => {
-    const sessionID = params.id
-    if (!sessionID) return
-    return mutatePending(
-      sessionID,
-      getResolveBlockedSteersBlockReason(pendingControllerInput(sessionID)),
-      () => sdk.client.session.pendingMoveAllSteersToQueue({ sessionID }),
-    )
-  }
-
   const pendingBlockedBySteers = createMemo(() => pendingController().showBlockedSteersRecovery)
   const pendingStopProjected = createMemo(() => pendingController().projectionAxis === "stopProjected")
 
@@ -2646,16 +2635,14 @@ export default function Page() {
                       editing: !!visiblePendingEditingID(),
                       blockedBySteers: pendingBlockedBySteers(),
                       canResume: pendingController().canResume,
-                      canResolveBlockedSteers: pendingController().canResolveBlockedSteers,
+                      canResolveBlockedSteers: false,
                       loading: pendingDockLoading(),
                       steer: pendingRows("steer", pendingController().effectivePending?.steer ?? []),
                       queue: pendingRows("queue", pendingController().effectivePending?.queue ?? []),
                       onResume: () => {
                         void resumePending()
                       },
-                      onMoveAllSteersToQueue: () => {
-                        void moveAllSteersToQueue()
-                      },
+                      onMoveAllSteersToQueue: () => undefined,
                       onMoveUp: (id) => {
                         void movePendingUp(id)
                       },

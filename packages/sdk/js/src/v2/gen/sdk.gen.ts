@@ -143,8 +143,6 @@ import type {
   SessionPendingEditCommitResponses,
   SessionPendingErrors,
   SessionPendingLane,
-  SessionPendingMoveAllSteersToQueueErrors,
-  SessionPendingMoveAllSteersToQueueResponses,
   SessionPendingMoveDownErrors,
   SessionPendingMoveDownResponses,
   SessionPendingMoveLaneErrors,
@@ -2152,42 +2150,6 @@ export class Session2 extends HeyApiClient {
       ThrowOnError
     >({
       url: "/session/{sessionID}/pending/resume",
-      ...options,
-      ...params,
-    })
-  }
-
-  /**
-   * Resolve all steers into the queue
-   *
-   * Move all pending steer items to the front of the queue lane.
-   */
-  public pendingMoveAllSteersToQueue<ThrowOnError extends boolean = false>(
-    parameters: {
-      sessionID: string
-      directory?: string
-      workspace?: string
-    },
-    options?: Options<never, ThrowOnError>,
-  ) {
-    const params = buildClientParams(
-      [parameters],
-      [
-        {
-          args: [
-            { in: "path", key: "sessionID" },
-            { in: "query", key: "directory" },
-            { in: "query", key: "workspace" },
-          ],
-        },
-      ],
-    )
-    return (options?.client ?? this.client).post<
-      SessionPendingMoveAllSteersToQueueResponses,
-      SessionPendingMoveAllSteersToQueueErrors,
-      ThrowOnError
-    >({
-      url: "/session/{sessionID}/pending/move_all_steers_to_queue",
       ...options,
       ...params,
     })

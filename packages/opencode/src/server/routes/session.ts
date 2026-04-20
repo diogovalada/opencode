@@ -497,39 +497,6 @@ export const SessionRoutes = lazy(() =>
       },
     )
     .post(
-      "/:sessionID/pending/move_all_steers_to_queue",
-      describeRoute({
-        summary: "Resolve all steers into the queue",
-        description: "Move all pending steer items to the front of the queue lane.",
-        operationId: "session.pending_move_all_steers_to_queue",
-        responses: {
-          200: {
-            description: "Updated pending follow-up state",
-            content: {
-              "application/json": {
-                schema: resolver(SessionPending.Info),
-              },
-            },
-          },
-          ...errors(400, 404, 409),
-        },
-      }),
-      validator(
-        "param",
-        z.object({
-          sessionID: SessionID.zod,
-        }),
-      ),
-      async (c) => {
-        const sessionID = c.req.valid("param").sessionID
-        await Session.get(sessionID)
-        const pending = await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) => svc.moveAllSteersToQueue(sessionID)),
-        )
-        return c.json(pending)
-      },
-    )
-    .post(
       "/",
       describeRoute({
         summary: "Create session",

@@ -7,15 +7,10 @@ import { Clipboard } from "@tui/util/clipboard"
 import { promptInfoFromMessageParts, type PromptInfo } from "@tui/component/prompt/history"
 import { useToast } from "@tui/ui/toast"
 
-const isPendingConflictError = (error: unknown): error is { name: "SessionPendingConflictError"; message?: string } =>
-  typeof error === "object" && error !== null && "name" in error && error.name === "SessionPendingConflictError"
-
 export function DialogMessage(props: {
   messageID: string
   sessionID: string
   setPrompt?: (prompt: PromptInfo) => void
-  historyMutationBlocked?: () => boolean
-  withHistoryMutation?: <T>(task: () => Promise<T>) => Promise<T>
 }) {
   const sync = useSync()
   const sdk = useSDK()
@@ -30,18 +25,21 @@ export function DialogMessage(props: {
     )
   })
   const historyMutationBlocked = createMemo(() => {
-    if (props.historyMutationBlocked) return props.historyMutationBlocked()
     if (!sync.session.pendingKnown(props.sessionID)) return true
     const pending = sync.session.pending(props.sessionID)
-    return !!pending.stopRequested || pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
+    return pending.paused || pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
   })
   const prepareHistoryMutation = async () => {
     if (!busy()) return
     await sdk.client.session.stop({ sessionID: props.sessionID })
-    const pending = await sync.session.refreshPending(props.sessionID)
-    if (pending?.paused && !pending.blockedSteers && pending.steer.length === 0 && pending.queue.length === 0) {
+    const pending = await sdk.client.session.pending({ sessionID: props.sessionID })
+    if (
+      pending.data?.paused &&
+      !pending.data.blockedSteers &&
+      pending.data.steer.length === 0 &&
+      pending.data.queue.length === 0
+    ) {
       await sdk.client.session.pendingResume({ sessionID: props.sessionID })
-      await sync.session.refreshPending(props.sessionID)
     }
   }
 
@@ -59,24 +57,12 @@ export function DialogMessage(props: {
             if (!msg) return
 
             try {
-              const run = async () => {
-                await prepareHistoryMutation()
-                const result = await sdk.client.session.revert({
-                  sessionID: props.sessionID,
-                  messageID: msg.id,
-                })
-                if (result.error) {
-                  if (isPendingConflictError(result.error)) {
-                    await sync.session.refreshPending(props.sessionID)
-                  }
-                  throw result.error
-                }
-              }
-              if (props.withHistoryMutation) {
-                await props.withHistoryMutation(run)
-              } else {
-                await run()
-              }
+              await prepareHistoryMutation()
+              const result = await sdk.client.session.revert({
+                sessionID: props.sessionID,
+                messageID: msg.id,
+              })
+              if (result.error) throw result.error
 
               if (props.setPrompt) {
                 props.setPrompt(promptInfoFromMessageParts(sync.data.part[msg.id]))

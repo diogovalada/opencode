@@ -352,7 +352,6 @@ export namespace SessionPending {
     readonly beginStop: (sessionID: SessionID, options?: { blockSteers?: boolean }) => Effect.Effect<Info>
     readonly finishStop: (sessionID: SessionID) => Effect.Effect<Info>
     readonly resume: (sessionID: SessionID) => Effect.Effect<Info>
-    readonly moveAllSteersToQueue: (sessionID: SessionID) => Effect.Effect<Info>
     readonly takeSteer: (sessionID: SessionID) => Effect.Effect<Item | undefined>
     readonly takeQueue: (sessionID: SessionID) => Effect.Effect<Item | undefined>
     readonly takeQueueClaimed: (sessionID: SessionID) => Effect.Effect<Item | undefined>
@@ -702,19 +701,6 @@ export namespace SessionPending {
         return info
       })
 
-      const moveAllSteersToQueue = Effect.fn("SessionPending.moveAllSteersToQueue")(function* (sessionID: SessionID) {
-        return yield* mutate(sessionID, (draft) => {
-          if (!draft.info.blockedSteers) throw conflict(sessionID, "No unresolved steer items to resolve")
-          if (draft.info.steer.length === 0) return
-          const moved = draft.info.steer.splice(0).map((item) => ({
-            ...item,
-            lane: "queue" as const,
-            time: { ...item.time, updated: Date.now() },
-          }))
-          draft.info.queue.unshift(...moved)
-        })
-      })
-
       const takeSteer = Effect.fn("SessionPending.takeSteer")(function* (sessionID: SessionID) {
         let item: Item | undefined
         yield* mutate(sessionID, (draft) => {
@@ -831,7 +817,6 @@ export namespace SessionPending {
         beginStop,
         finishStop,
         resume,
-        moveAllSteersToQueue,
         takeSteer,
         takeQueue,
         takeQueueClaimed,

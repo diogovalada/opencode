@@ -3890,46 +3890,6 @@ export type SessionPendingResumeResponses = {
 
 export type SessionPendingResumeResponse = SessionPendingResumeResponses[keyof SessionPendingResumeResponses]
 
-export type SessionPendingMoveAllSteersToQueueData = {
-  body?: never
-  path: {
-    sessionID: string
-  }
-  query?: {
-    directory?: string
-    workspace?: string
-  }
-  url: "/session/{sessionID}/pending/move_all_steers_to_queue"
-}
-
-export type SessionPendingMoveAllSteersToQueueErrors = {
-  /**
-   * Bad request
-   */
-  400: BadRequestError
-  /**
-   * Not found
-   */
-  404: NotFoundError
-  /**
-   * Conflict
-   */
-  409: ConflictError
-}
-
-export type SessionPendingMoveAllSteersToQueueError =
-  SessionPendingMoveAllSteersToQueueErrors[keyof SessionPendingMoveAllSteersToQueueErrors]
-
-export type SessionPendingMoveAllSteersToQueueResponses = {
-  /**
-   * Updated pending follow-up state
-   */
-  200: SessionPending
-}
-
-export type SessionPendingMoveAllSteersToQueueResponse =
-  SessionPendingMoveAllSteersToQueueResponses[keyof SessionPendingMoveAllSteersToQueueResponses]
-
 export type SessionInitData = {
   body?: {
     modelID: string

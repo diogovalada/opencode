@@ -57,7 +57,7 @@ import { parsePatch } from "diff"
 import { useDialog } from "../../ui/dialog"
 import { TodoItem } from "../../component/todo-item"
 import { DialogMessage } from "./dialog-message"
-import { promptInfoFromMessageParts, type PromptInfo } from "../../component/prompt/history"
+import { promptInfoFromMessageParts } from "../../component/prompt/history"
 import { DialogConfirm } from "@tui/ui/dialog-confirm"
 import { DialogTimeline } from "./dialog-timeline"
 import { DialogForkFromTimeline } from "./dialog-fork-from-timeline"
@@ -93,9 +93,6 @@ addDefaultParsers(parsers.parsers)
 const GO_UPSELL_LAST_SEEN_AT = "go_upsell_last_seen_at"
 const GO_UPSELL_DONT_SHOW = "go_upsell_dont_show"
 const GO_UPSELL_WINDOW = 86_400_000 // 24 hrs
-
-const isPendingConflictError = (error: unknown): error is { name: "SessionPendingConflictError"; message?: string } =>
-  typeof error === "object" && error !== null && "name" in error && error.name === "SessionPendingConflictError"
 
 const context = createContext<{
   width: number
@@ -135,21 +132,23 @@ export function Session() {
       .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   })
   const messages = createMemo(() => sync.data.message[route.sessionID] ?? [])
-  const userMessages = createMemo(() => messages().filter((item): item is UserMessage => item.role === "user"))
   const busy = createMemo(() => {
     const status = sync.data.session_status?.[route.sessionID]
     if (status?.type !== "idle") return true
     return messages().some((item) => item.role === "assistant" && typeof item.time.completed !== "number")
   })
   const pendingKnown = createMemo(() => sync.session.pendingKnown(route.sessionID))
-  const [historyMutating, setHistoryMutating] = createSignal(false)
   const prepareHistoryMutation = async () => {
     if (!busy()) return
     await sdk.client.session.stop({ sessionID: route.sessionID })
-    const pending = await sync.session.refreshPending(route.sessionID)
-    if (pending?.paused && !pending.blockedSteers && pending.steer.length === 0 && pending.queue.length === 0) {
+    const pending = await sdk.client.session.pending({ sessionID: route.sessionID })
+    if (
+      pending.data?.paused &&
+      !pending.data.blockedSteers &&
+      pending.data.steer.length === 0 &&
+      pending.data.queue.length === 0
+    ) {
       await sdk.client.session.pendingResume({ sessionID: route.sessionID })
-      await sync.session.refreshPending(route.sessionID)
     }
   }
   const permissions = createMemo(() => {
@@ -158,52 +157,16 @@ export function Session() {
   })
   const pendingState = createMemo(() => sync.session.pending(route.sessionID))
   const historyMutationBlocked = createMemo(() => {
-    if (historyMutating()) return true
     if (!pendingKnown()) return true
     const pending = pendingState()
-    return !!pending.stopRequested || pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
+    return pending.paused || pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
   })
-  const withHistoryMutation = async <T,>(task: () => Promise<T>) => {
-    if (historyMutating()) throw new Error("history mutation already in progress")
-    setHistoryMutating(true)
-    try {
-      return await task()
-    } finally {
-      setHistoryMutating(false)
-    }
-  }
-  const ensureRevertBoundaryLoaded = async () => {
-    const sessionID = route.sessionID
-    while (route.sessionID === sessionID) {
-      const revertID = session()?.revert?.messageID
-      if (!revertID) return
-      const loaded = userMessages()
-      if (loaded.length > 0 && loaded.some((item) => item.id === revertID)) return
-      const oldestLoaded = loaded[0]?.id
-      if (oldestLoaded && oldestLoaded <= revertID) return
-      const count = await sync.session.loadMessagesBefore(sessionID, oldestLoaded)
-      if (count === 0) return
-    }
-  }
-  const ensureUndoBoundaryLoaded = async () => {
-    const sessionID = route.sessionID
-    while (route.sessionID === sessionID) {
-      const revertID = session()?.revert?.messageID
-      if (!revertID) return
-      const loaded = userMessages()
-      if (loaded.some((item) => item.id < revertID)) return
-      const oldestLoaded = loaded[0]?.id
-      const count = await sync.session.loadMessagesBefore(sessionID, oldestLoaded)
-      if (count === 0) return
-    }
-  }
   const questions = createMemo(() => {
     if (session()?.parentID) return []
     return children().flatMap((x) => sync.data.question[x.id] ?? [])
   })
   const visible = createMemo(() => !session()?.parentID && permissions().length === 0 && questions().length === 0)
   const disabled = createMemo(() => permissions().length > 0 || questions().length > 0)
-  const promptDisabled = createMemo(() => disabled() || historyMutating())
 
   const pending = createMemo(() => {
     return messages().findLast((x) => x.role === "assistant" && !x.time.completed)?.id
@@ -501,8 +464,6 @@ export function Session() {
             }}
             sessionID={route.sessionID}
             setPrompt={(promptInfo) => prompt?.set(promptInfo)}
-            historyMutationBlocked={historyMutationBlocked}
-            withHistoryMutation={withHistoryMutation}
           />
         ))
       },
@@ -591,29 +552,21 @@ export function Session() {
       enabled: !historyMutationBlocked(),
       onSelect: async (dialog) => {
         try {
-          await withHistoryMutation(async () => {
-            await prepareHistoryMutation()
-            await ensureUndoBoundaryLoaded()
-            const revert = session()?.revert?.messageID
-            const message = userMessages().findLast((x) => !revert || x.id < revert)
-            if (!message) return
-            const parts = sync.data.part[message.id]
-            const result = await sdk.client.session.revert({
-              sessionID: route.sessionID,
-              messageID: message.id,
-            })
-            if (result.error) {
-              if (isPendingConflictError(result.error)) {
-                await sync.session.refreshPending(route.sessionID)
-              }
-              throw result.error
-            }
-            if (parts) {
-              prompt?.set(promptInfoFromMessageParts(parts))
-            }
-            toBottom()
-            dialog.clear()
+          await prepareHistoryMutation()
+          const revert = session()?.revert?.messageID
+          const message = messages().findLast((x) => (!revert || x.id < revert) && x.role === "user")
+          if (!message) return
+          const parts = sync.data.part[message.id]
+          const result = await sdk.client.session.revert({
+            sessionID: route.sessionID,
+            messageID: message.id,
           })
+          if (result.error) throw result.error
+          if (parts) {
+            prompt?.set(promptInfoFromMessageParts(parts))
+          }
+          toBottom()
+          dialog.clear()
         } catch (error) {
           toast.show({
             message: error instanceof Error ? error.message : "Failed to undo message",
@@ -635,40 +588,27 @@ export function Session() {
         const messageID = session()?.revert?.messageID
         if (!messageID) return
         try {
-          await withHistoryMutation(async () => {
-            await prepareHistoryMutation()
-            await ensureRevertBoundaryLoaded()
-            const message = userMessages().find((x) => x.id > messageID)
-            if (!message) {
-              const result = await sdk.client.session.unrevert({
-                sessionID: route.sessionID,
-              })
-              if (result.error) {
-                if (isPendingConflictError(result.error)) {
-                  await sync.session.refreshPending(route.sessionID)
-                }
-                throw result.error
-              }
-              prompt?.set({ input: "", parts: [] })
-              dialog.clear()
-              return
-            }
-            const result = await sdk.client.session.revert({
+          await prepareHistoryMutation()
+          const message = messages().find((x) => x.role === "user" && x.id > messageID)
+          if (!message) {
+            const result = await sdk.client.session.unrevert({
               sessionID: route.sessionID,
-              messageID: message.id,
             })
-            if (result.error) {
-              if (isPendingConflictError(result.error)) {
-                await sync.session.refreshPending(route.sessionID)
-              }
-              throw result.error
-            }
-            const parts = sync.data.part[message.id]
-            if (parts) {
-              prompt?.set(promptInfoFromMessageParts(parts))
-            }
+            if (result.error) throw result.error
+            prompt?.set({ input: "", parts: [] })
             dialog.clear()
+            return
+          }
+          const result = await sdk.client.session.revert({
+            sessionID: route.sessionID,
+            messageID: message.id,
           })
+          if (result.error) throw result.error
+          const parts = sync.data.part[message.id]
+          if (parts) {
+            prompt?.set(promptInfoFromMessageParts(parts))
+          }
+          dialog.clear()
         } catch (error) {
           toast.show({
             message: error instanceof Error ? error.message : "Failed to redo message",
@@ -1250,8 +1190,6 @@ export function Session() {
                               messageID={message.id}
                               sessionID={route.sessionID}
                               setPrompt={(promptInfo) => prompt?.set(promptInfo)}
-                              historyMutationBlocked={historyMutationBlocked}
-                              withHistoryMutation={withHistoryMutation}
                             />
                           ))
                         }}
@@ -1287,14 +1225,14 @@ export function Session() {
                   mode="replace"
                   session_id={route.sessionID}
                   visible={visible()}
-                  disabled={promptDisabled()}
+                  disabled={disabled()}
                   on_submit={toBottom}
                   ref={bind}
                 >
                   <Prompt
                     visible={visible()}
                     ref={bind}
-                    disabled={promptDisabled()}
+                    disabled={disabled()}
                     onSubmit={() => {
                       toBottom()
                     }}
