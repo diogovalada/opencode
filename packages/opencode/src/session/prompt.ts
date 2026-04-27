@@ -1704,6 +1704,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         foregroundStartupCancelled.delete(sessionID)
       }
 
+      const beginForegroundStartupReservation = (sessionID: SessionID) => {
+        if (foregroundStarting.has(sessionID)) {
+          throw new SessionPending.ConflictError({
+            sessionID,
+            message: "Session is starting a prompt; use prompt_async or pending follow-ups instead",
+          })
+        }
+        foregroundStarting.add(sessionID)
+      }
+
       const startForegroundPrompt: (
         input: PromptInput,
         options?: { reserved?: boolean },
@@ -1773,6 +1783,19 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         return { accepted, result }
       })
 
+      const startReservedForegroundPrompt: (input: PromptInput) => Effect.Effect<ForegroundStart, unknown, never> =
+        Effect.fn("SessionPrompt.startReservedForegroundPrompt")(function* (input: PromptInput) {
+          const started = yield* Effect.gen(function* () {
+            yield* ensureForegroundPromptAvailable(input.sessionID, { reserved: true })
+            return yield* startForegroundPrompt(input, { reserved: true })
+          }).pipe(Effect.exit)
+          if (Exit.isFailure(started)) {
+            clearForegroundStartupReservation(input.sessionID)
+            return yield* Effect.failCause(started.cause)
+          }
+          return started.value
+        })
+
       const prompt: (input: PromptInput) => PromptResultEffect = Effect.fn("SessionPrompt.prompt")(function* (
         input: PromptInput,
       ) {
@@ -1789,20 +1812,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const foregroundRun = yield* pending.withLock(
           input.sessionID,
           Effect.gen(function* () {
-            if (foregroundStarting.has(input.sessionID)) {
-              throw new SessionPending.ConflictError({
-                sessionID: input.sessionID,
-                message: "Session is starting a prompt; use prompt_async or pending follow-ups instead",
-              })
-            }
-            foregroundStarting.add(input.sessionID)
-            try {
-              yield* ensureForegroundPromptAvailable(input.sessionID, { reserved: true })
-              return yield* startForegroundPrompt(input, { reserved: true })
-            } catch (error) {
-              clearForegroundStartupReservation(input.sessionID)
-              throw error
-            }
+            beginForegroundStartupReservation(input.sessionID)
+            return yield* startReservedForegroundPrompt(input)
           }),
         )
         yield* pending.refresh(input.sessionID)
@@ -1854,30 +1865,22 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const run = yield* pending.withLock(
           input.sessionID,
           Effect.gen(function* () {
-            const pendingInfo = yield* pending.get(input.sessionID)
-            const stopRequested = yield* state.isStopRequested(input.sessionID)
-            if (stopRequested) {
-              throw new SessionPending.ConflictError({
-                sessionID: input.sessionID,
-                message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
-              })
-            }
-            if (pendingInfo.blockedSteers || pendingInfo.steer.length > 0 || pendingInfo.queue.length > 0) {
-              throw new SessionPending.ConflictError({
-                sessionID: input.sessionID,
-                message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
-              })
-            }
-            if (foregroundStarting.has(input.sessionID)) {
-              yield* pending.addPreparedWithinLock({
-                sessionID: input.sessionID,
-                lane: "queue",
-                draft: nextTurnDraft,
-              })
-              return "enqueued" as const
-            }
-            const busyKind = yield* state.busyKind(input.sessionID)
-            if (busyKind !== "idle") {
+            const alreadyStarting = foregroundStarting.has(input.sessionID)
+            if (alreadyStarting) {
+              const pendingInfo = yield* pending.get(input.sessionID)
+              const stopRequested = yield* state.isStopRequested(input.sessionID)
+              if (stopRequested) {
+                throw new SessionPending.ConflictError({
+                  sessionID: input.sessionID,
+                  message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
+                })
+              }
+              if (pendingInfo.blockedSteers || pendingInfo.steer.length > 0 || pendingInfo.queue.length > 0) {
+                throw new SessionPending.ConflictError({
+                  sessionID: input.sessionID,
+                  message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
+                })
+              }
               yield* pending.addPreparedWithinLock({
                 sessionID: input.sessionID,
                 lane: "queue",
@@ -1886,13 +1889,38 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               return "enqueued" as const
             }
             foregroundStarting.add(input.sessionID)
-            try {
-              yield* ensureForegroundPromptAvailable(input.sessionID, { reserved: true })
-              return yield* startForegroundPrompt(input, { reserved: true })
-            } catch (error) {
+            const started = yield* Effect.gen(function* () {
+              const pendingInfo = yield* pending.get(input.sessionID)
+              const stopRequested = yield* state.isStopRequested(input.sessionID)
+              if (stopRequested) {
+                throw new SessionPending.ConflictError({
+                  sessionID: input.sessionID,
+                  message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
+                })
+              }
+              if (pendingInfo.blockedSteers || pendingInfo.steer.length > 0 || pendingInfo.queue.length > 0) {
+                throw new SessionPending.ConflictError({
+                  sessionID: input.sessionID,
+                  message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
+                })
+              }
+              const busyKind = yield* state.busyKind(input.sessionID)
+              if (busyKind !== "idle") {
+                yield* pending.addPreparedWithinLock({
+                  sessionID: input.sessionID,
+                  lane: "queue",
+                  draft: nextTurnDraft,
+                })
+                return "enqueued" as const
+              }
+              return yield* startReservedForegroundPrompt(input)
+            }).pipe(Effect.exit)
+            if (Exit.isFailure(started)) {
               clearForegroundStartupReservation(input.sessionID)
-              throw error
+              return yield* Effect.failCause(started.cause)
             }
+            if (started.value === "enqueued") clearForegroundStartupReservation(input.sessionID)
+            return started.value
           }),
         )
 
