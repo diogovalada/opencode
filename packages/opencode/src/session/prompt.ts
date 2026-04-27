@@ -1669,8 +1669,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
       const ensureForegroundPromptAvailable = Effect.fn("SessionPrompt.ensureForegroundPromptAvailable")(function* (
         sessionID: SessionID,
+        options?: { reserved?: boolean },
       ) {
-        if (foregroundStarting.has(sessionID)) {
+        if (!options?.reserved && foregroundStarting.has(sessionID)) {
           throw new SessionPending.ConflictError({
             sessionID,
             message: "Session is starting a prompt; use prompt_async or pending follow-ups instead",
@@ -1698,14 +1699,23 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
       })
 
-      const startForegroundPrompt: (input: PromptInput) => Effect.Effect<ForegroundStart, unknown, never> = Effect.fn(
-        "SessionPrompt.startForegroundPrompt",
-      )(function* (input: PromptInput) {
+      const clearForegroundStartupReservation = (sessionID: SessionID) => {
+        foregroundStarting.delete(sessionID)
+        foregroundStartupCancelled.delete(sessionID)
+      }
+
+      const startForegroundPrompt: (
+        input: PromptInput,
+        options?: { reserved?: boolean },
+      ) => Effect.Effect<ForegroundStart, unknown, never> = Effect.fn("SessionPrompt.startForegroundPrompt")(function* (
+        input: PromptInput,
+        options?: { reserved?: boolean },
+      ) {
         const accepted = yield* Deferred.make<void, unknown>()
         const result = yield* Deferred.make<MessageV2.WithParts, unknown>()
         let submitted = false
 
-        foregroundStarting.add(input.sessionID)
+        if (!options?.reserved) foregroundStarting.add(input.sessionID)
         yield* state
           .ensureRunning(
             input.sessionID,
@@ -1749,8 +1759,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           .pipe(
             Effect.onExit((exit) =>
               Effect.gen(function* () {
-                foregroundStartupCancelled.delete(input.sessionID)
-                foregroundStarting.delete(input.sessionID)
+                clearForegroundStartupReservation(input.sessionID)
                 if (!submitted) {
                   yield* state.setPromptRunning(input.sessionID, false)
                   yield* pending.refresh(input.sessionID)
@@ -1780,8 +1789,20 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const foregroundRun = yield* pending.withLock(
           input.sessionID,
           Effect.gen(function* () {
-            yield* ensureForegroundPromptAvailable(input.sessionID)
-            return yield* startForegroundPrompt(input)
+            if (foregroundStarting.has(input.sessionID)) {
+              throw new SessionPending.ConflictError({
+                sessionID: input.sessionID,
+                message: "Session is starting a prompt; use prompt_async or pending follow-ups instead",
+              })
+            }
+            foregroundStarting.add(input.sessionID)
+            try {
+              yield* ensureForegroundPromptAvailable(input.sessionID, { reserved: true })
+              return yield* startForegroundPrompt(input, { reserved: true })
+            } catch (error) {
+              clearForegroundStartupReservation(input.sessionID)
+              throw error
+            }
           }),
         )
         yield* pending.refresh(input.sessionID)
@@ -1864,7 +1885,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               })
               return "enqueued" as const
             }
-            return yield* startForegroundPrompt(input)
+            foregroundStarting.add(input.sessionID)
+            try {
+              yield* ensureForegroundPromptAvailable(input.sessionID, { reserved: true })
+              return yield* startForegroundPrompt(input, { reserved: true })
+            } catch (error) {
+              clearForegroundStartupReservation(input.sessionID)
+              throw error
+            }
           }),
         )
 
