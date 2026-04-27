@@ -1709,9 +1709,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         sessionID: SessionID,
         reservation: ForegroundStartupReservation,
       ) => {
+        foregroundStartupCancelled.delete(reservation)
         if (foregroundStarting.get(sessionID) !== reservation) return
         foregroundStarting.delete(sessionID)
-        foregroundStartupCancelled.delete(reservation)
       }
 
       const beginForegroundStartupReservation = (sessionID: SessionID) => {
