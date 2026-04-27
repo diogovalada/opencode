@@ -128,6 +128,7 @@ const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested struc
       }
       const queuePumpRunning = new Set<SessionID>()
       const foregroundStarting = new Set<SessionID>()
+      const foregroundStartupCancelled = new Set<SessionID>()
       type BusyPendingWaiterState = "pending" | "running-queue" | "running-steer"
       type BusyPendingDelivery = "reply" | "no-reply"
       const busyPendingWaiters = new Map<
@@ -163,6 +164,9 @@ const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested struc
 
       const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID) {
         yield* elog.info("cancel", { sessionID })
+        if (foregroundStarting.has(sessionID)) {
+          foregroundStartupCancelled.add(sessionID)
+        }
         yield* state.cancel(sessionID)
         yield* pending.refresh(sessionID)
       })
@@ -1707,13 +1711,23 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             input.sessionID,
             foregroundFallback(input),
             Effect.gen(function* () {
-              yield* pending.withLock(
+              const started = yield* pending.withLock(
                 input.sessionID,
                 Effect.gen(function* () {
+                  if (foregroundStartupCancelled.has(input.sessionID)) {
+                    return false
+                  }
                   yield* ensureForegroundStartupOpen(input.sessionID)
-                  return yield* submitPromptInput(input)
+                  if (foregroundStartupCancelled.has(input.sessionID)) {
+                    return false
+                  }
+                  yield* submitPromptInput(input)
+                  return true
                 }),
               )
+              if (!started) {
+                return yield* foregroundFallback(input)
+              }
               submitted = true
               yield* Deferred.succeed(accepted, undefined)
               foregroundStarting.delete(input.sessionID)
@@ -1735,6 +1749,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           .pipe(
             Effect.onExit((exit) =>
               Effect.gen(function* () {
+                foregroundStartupCancelled.delete(input.sessionID)
                 foregroundStarting.delete(input.sessionID)
                 if (!submitted) {
                   yield* state.setPromptRunning(input.sessionID, false)

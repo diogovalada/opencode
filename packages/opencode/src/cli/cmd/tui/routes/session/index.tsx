@@ -159,14 +159,19 @@ export function Session() {
   const historyMutationBlocked = createMemo(() => {
     if (!pendingKnown()) return true
     const pending = pendingState()
-    return pending.paused || pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
+    return !!pending.stopRequested || pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
   })
   const questions = createMemo(() => {
     if (session()?.parentID) return []
     return children().flatMap((x) => sync.data.question[x.id] ?? [])
   })
   const visible = createMemo(() => !session()?.parentID && permissions().length === 0 && questions().length === 0)
-  const disabled = createMemo(() => permissions().length > 0 || questions().length > 0)
+  const foregroundSubmitBlocked = createMemo(() => {
+    if (!pendingKnown()) return true
+    const pending = pendingState()
+    return !!pending.stopRequested || pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
+  })
+  const disabled = createMemo(() => permissions().length > 0 || questions().length > 0 || foregroundSubmitBlocked())
 
   const pending = createMemo(() => {
     return messages().findLast((x) => x.role === "assistant" && !x.time.completed)?.id

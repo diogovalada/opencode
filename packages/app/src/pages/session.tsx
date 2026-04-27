@@ -844,14 +844,14 @@ export default function Page() {
 
       refreshFrame = requestAnimationFrame(() => {
         refreshFrame = undefined
-          refreshTimer = window.setTimeout(() => {
-            refreshTimer = undefined
-            if (params.id !== id) return
-            untrack(() => {
-              if (stale) void sync.session.sync(id, { force: true })
-            })
-          }, 0)
-        })
+        refreshTimer = window.setTimeout(() => {
+          refreshTimer = undefined
+          if (params.id !== id) return
+          untrack(() => {
+            if (stale) void sync.session.sync(id, { force: true })
+          })
+        }, 0)
+      })
     }),
   )
 
@@ -1620,7 +1620,15 @@ export default function Page() {
 
   createEffect(
     on(
-      () => [params.id, revertMessageID(), messagesReady(), historyLoading(), historyMore(), userMessages()[0]?.id] as const,
+      () =>
+        [
+          params.id,
+          revertMessageID(),
+          messagesReady(),
+          historyLoading(),
+          historyMore(),
+          userMessages()[0]?.id,
+        ] as const,
       ([sessionID]) => {
         if (!sessionID || nextRevertBoundaryLoadStep() !== "load") return
         void sync.session.history.loadMore(sessionID)
@@ -1820,11 +1828,12 @@ export default function Page() {
 
   const refreshPending = async (
     sessionID: string,
-    opts?: { force?: boolean; directory?: string; background?: boolean },
+    opts?: { force?: boolean; supersede?: boolean; directory?: string; background?: boolean },
   ) =>
     trackPendingRefresh(sessionID, !!opts?.background, async () => {
       const result = await pendingCoordinator.refresh(sessionID, {
         force: opts?.force,
+        supersede: opts?.supersede,
         directory: opts?.directory ?? currentPendingDirectory(),
       })
       if (result === "applied") {
@@ -1851,18 +1860,21 @@ export default function Page() {
     task: () => Promise<{ data?: SessionPending }>,
     opts?: PendingMutationOptions,
   ) =>
-    pendingCoordinator.mutate(sessionID, reason, task, {
-      ...opts,
-      directory: opts?.directory ?? currentPendingDirectory(),
-    }).then((result) => {
-      if (result.kind === "applied") {
-        setPendingUI("fresh", sessionID, true)
-      }
-      return result
-    }).catch((error) => {
-      void invalidatePending(sessionID, { directory: opts?.directory })
-      throw error
-    })
+    pendingCoordinator
+      .mutate(sessionID, reason, task, {
+        ...opts,
+        directory: opts?.directory ?? currentPendingDirectory(),
+      })
+      .then((result) => {
+        if (result.kind === "applied") {
+          setPendingUI("fresh", sessionID, true)
+        }
+        return result
+      })
+      .catch((error) => {
+        void invalidatePending(sessionID, { directory: opts?.directory })
+        throw error
+      })
 
   createEffect(
     on(
@@ -1946,16 +1958,15 @@ export default function Page() {
   const prepareHistoryMutation = async (sessionID: string) => {
     if (!busy(sessionID)) return
     await stopSession(sessionID)
-    await refreshPending(sessionID, { force: true })
-    if (!pendingStateKnown(sessionID)) return
+    const refreshResult = await refreshPending(sessionID, { force: true, supersede: true })
+    if (refreshResult !== "applied" || !pendingStateFresh(sessionID)) {
+      throw new Error("pending refresh failed before history mutation")
+    }
     const pending = rawPendingState(sessionID)
     if (pending.paused && !pending.blockedSteers && pending.steer.length === 0 && pending.queue.length === 0) {
-      await mutatePending(
-        sessionID,
-        undefined,
-        () => sdk.client.session.pendingResume({ sessionID }),
-        { throwOnError: true },
-      )
+      await mutatePending(sessionID, undefined, () => sdk.client.session.pendingResume({ sessionID }), {
+        throwOnError: true,
+      })
     }
   }
 
@@ -2102,9 +2113,7 @@ export default function Page() {
   const reverting = createMemo(() => {
     const sessionID = params.id
     return (
-      revertMutation.isPending ||
-      restoreMutation.isPending ||
-      (!!sessionID && !!pendingUI.historyMutating[sessionID])
+      revertMutation.isPending || restoreMutation.isPending || (!!sessionID && !!pendingUI.historyMutating[sessionID])
     )
   })
   const restoring = createMemo(() => (restoreMutation.isPending ? restoreMutation.variables : undefined))
@@ -2144,7 +2153,9 @@ export default function Page() {
 
   const submitBlockedReason = createMemo(() => blockedReasonText(pendingController().submitBlockedReason))
   const editSubmitBlockedReason = createMemo(() => blockedReasonText(getEditSaveBlockReason(pendingControllerInput())))
-  const editCancelBlockedReason = createMemo(() => blockedReasonText(getEditCancelBlockReason(pendingControllerInput())))
+  const editCancelBlockedReason = createMemo(() =>
+    blockedReasonText(getEditCancelBlockReason(pendingControllerInput())),
+  )
 
   useSessionCommands({
     navigateMessageByOffset,
@@ -2255,20 +2266,16 @@ export default function Page() {
   const movePendingUp = (itemID: string) => {
     const sessionID = params.id
     if (!sessionID) return
-    return mutatePending(
-      sessionID,
-      getPendingItemActionBlockReason(pendingControllerInput(sessionID)),
-      () => sdk.client.session.pendingMoveUp({ sessionID, itemID }),
+    return mutatePending(sessionID, getPendingItemActionBlockReason(pendingControllerInput(sessionID)), () =>
+      sdk.client.session.pendingMoveUp({ sessionID, itemID }),
     )
   }
 
   const movePendingDown = (itemID: string) => {
     const sessionID = params.id
     if (!sessionID) return
-    return mutatePending(
-      sessionID,
-      getPendingItemActionBlockReason(pendingControllerInput(sessionID)),
-      () => sdk.client.session.pendingMoveDown({ sessionID, itemID }),
+    return mutatePending(sessionID, getPendingItemActionBlockReason(pendingControllerInput(sessionID)), () =>
+      sdk.client.session.pendingMoveDown({ sessionID, itemID }),
     )
   }
 
@@ -2395,10 +2402,8 @@ export default function Page() {
   const resumePending = () => {
     const sessionID = params.id
     if (!sessionID) return
-    return mutatePending(
-      sessionID,
-      getResumeBlockReason(pendingControllerInput(sessionID)),
-      () => sdk.client.session.pendingResume({ sessionID }),
+    return mutatePending(sessionID, getResumeBlockReason(pendingControllerInput(sessionID)), () =>
+      sdk.client.session.pendingResume({ sessionID }),
     )
   }
 
@@ -2630,7 +2635,8 @@ export default function Page() {
                     pending: {
                       ready: pendingReady(),
                       paused:
-                        pendingController().pendingShape !== "empty" && (pendingController().effectivePending?.paused ?? false),
+                        pendingController().pendingShape !== "empty" &&
+                        (pendingController().effectivePending?.paused ?? false),
                       stopProjected: pendingStopProjected(),
                       editing: !!visiblePendingEditingID(),
                       blockedBySteers: pendingBlockedBySteers(),

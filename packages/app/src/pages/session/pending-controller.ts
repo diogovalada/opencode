@@ -50,6 +50,7 @@ export type PendingCoordinatorScope = {
 
 export type PendingRefreshOptions = PendingCoordinatorScope & {
   force?: boolean
+  supersede?: boolean
 }
 
 export type PendingMutationOptions = PendingCoordinatorScope & {
@@ -206,6 +207,7 @@ export const getStartEditBlockReason = (input: PendingControllerInput): PendingB
   if (net === "historyMutating") return "history_mutation_in_flight"
   if (net === "mutating") return "mutation_in_flight"
   if (input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (stopProjectionActive(input)) return "blocked_by_pending"
   if (edit === "editingSelf") return "editing_in_progress"
   if (input.composerHasDraft) return "editing_requires_empty_composer"
   if (shape === "empty") return "blocked_by_pending"
@@ -243,10 +245,12 @@ export const getHistoryMutationBlockReason = (input: PendingControllerInput): Pe
 export const getResumeBlockReason = (input: PendingControllerInput): PendingBlockReason | undefined => {
   const effectivePending = projectedPending(input)
   const net = networkAxis(input)
+  const edit = editAxis(input, effectivePending)
 
   if (net === "historyMutating") return "history_mutation_in_flight"
   if (net === "mutating") return "mutation_in_flight"
   if (input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (edit === "editingSelf") return "editing_in_progress"
   if (input.runtime !== "idle") return "blocked_by_pending"
   if (!effectivePending?.paused) return "blocked_by_pending"
   if (effectivePending.blockedSteers) return "blocked_by_pending"
@@ -266,9 +270,7 @@ export const getResolveBlockedSteersBlockReason = (input: PendingControllerInput
   return undefined
 }
 
-export const getPendingItemActionBlockReason = (
-  input: PendingControllerInput,
-): PendingBlockReason | undefined => {
+export const getPendingItemActionBlockReason = (input: PendingControllerInput): PendingBlockReason | undefined => {
   const net = networkAxis(input)
 
   if (net === "historyMutating") return "history_mutation_in_flight"
@@ -355,7 +357,9 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
   ): PendingActionResult<SessionPending> => ({
     kind: "blocked",
     reason: reason ?? "blocked_by_pending",
-    state: bindings.isKnown(sessionID, scope?.directory) ? bindings.read(sessionID, scope?.directory) : bindings.emptyState,
+    state: bindings.isKnown(sessionID, scope?.directory)
+      ? bindings.read(sessionID, scope?.directory)
+      : bindings.emptyState,
   })
 
   const authoritative = (sessionID: string, state: SessionPending, scope?: PendingCoordinatorScope) => {
@@ -366,7 +370,7 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
 
   const refresh = (sessionID: string, opts?: PendingRefreshOptions): Promise<PendingRefreshResult> => {
     const currentTask = refreshTasks.get(sessionID)
-    if (bindings.isLoading(sessionID) && currentTask) return currentTask
+    if (!opts?.supersede && bindings.isLoading(sessionID) && currentTask) return currentTask
     if (!opts?.force) {
       if (bindings.isMutating(sessionID)) return currentTask ?? Promise.resolve("skipped")
       if (bindings.isKnown(sessionID, opts?.directory)) return currentTask ?? Promise.resolve("skipped")
@@ -430,7 +434,9 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
       return {
         kind: "failed",
         error,
-        state: bindings.isKnown(sessionID, opts?.directory) ? bindings.read(sessionID, opts?.directory) : bindings.emptyState,
+        state: bindings.isKnown(sessionID, opts?.directory)
+          ? bindings.read(sessionID, opts?.directory)
+          : bindings.emptyState,
       }
     } finally {
       bindings.setMutating(sessionID, undefined)

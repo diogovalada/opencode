@@ -243,6 +243,20 @@ describe("pending controller", () => {
     ).toBeUndefined()
   })
 
+  test("resume is blocked while a local edit is active", () => {
+    expect(
+      getResumeBlockReason(
+        base({
+          pending: pending({
+            paused: true,
+            queue: [{ id: "item-1" } as SessionPending["queue"][number]],
+          }),
+          localEditID: "item-1",
+        }),
+      ),
+    ).toBe("editing_in_progress")
+  })
+
   test("paused idle blocked-steer state enables move-all-steers-to-queue", () => {
     expect(
       getResolveBlockedSteersBlockReason(
@@ -350,16 +364,34 @@ describe("pending controller", () => {
   test("server-confirmed stop request blocks follow-up and row actions", () => {
     const input = base({
       runtime: "busy",
-      pending: pending({ stopRequested: true }),
+      pending: pending({ stopRequested: true, queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
     })
     expect(getQueueSubmitBlockReason(input)).toBe("blocked_by_pending")
     expect(getPendingItemActionBlockReason(input)).toBe("blocked_by_pending")
+    expect(getStartEditBlockReason(input)).toBe("blocked_by_pending")
+  })
+
+  test("projected stop request blocks starting edit", () => {
+    expect(
+      getStartEditBlockReason(
+        base({
+          runtime: "busy",
+          stopProjectionActive: true,
+          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
+        }),
+      ),
+    ).toBe("blocked_by_pending")
   })
 
   test("starting edit requires an empty composer", () => {
-    expect(getStartEditBlockReason(base({ composerHasDraft: true, pending: pending({ queue: [{ id: "q1" } as SessionPending["queue"][number]] }) }))).toBe(
-      "editing_requires_empty_composer",
-    )
+    expect(
+      getStartEditBlockReason(
+        base({
+          composerHasDraft: true,
+          pending: pending({ queue: [{ id: "q1" } as SessionPending["queue"][number]] }),
+        }),
+      ),
+    ).toBe("editing_requires_empty_composer")
   })
 
   test("moving the currently edited item remains allowed", () => {
@@ -508,6 +540,52 @@ describe("pending snapshot coordinator", () => {
 
     refreshResult.resolve(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] }))
     await inflightRefresh
+
+    expect(state.current.queue.map((item) => item.id)).toEqual(["after"])
+  })
+
+  test("superseding forced refresh starts a new request instead of reusing an in-flight refresh", async () => {
+    const firstRefresh = deferred<SessionPending | undefined>()
+    const secondRefresh = deferred<SessionPending | undefined>()
+    let fetchCount = 0
+    const state = {
+      current: pending({ queue: [{ id: "before" } as SessionPending["queue"][number]] }),
+      loading: false,
+      mutating: false,
+      known: true,
+    }
+    const coordinator = createPendingSnapshotCoordinator({
+      emptyState: pending(),
+      isKnown: () => state.known,
+      read: () => state.current,
+      write: (_sessionID, next) => {
+        state.current = next
+      },
+      isLoading: () => state.loading,
+      setLoading: (_sessionID, next) => {
+        state.loading = !!next
+      },
+      isMutating: () => state.mutating,
+      setMutating: (_sessionID, next) => {
+        state.mutating = !!next
+      },
+      fetch: async () => {
+        fetchCount += 1
+        return fetchCount === 1 ? firstRefresh.promise : secondRefresh.promise
+      },
+      onError: () => undefined,
+    })
+
+    const staleRefresh = coordinator.refresh("s1", { force: true })
+    const forcedRefresh = coordinator.refresh("s1", { force: true, supersede: true })
+
+    expect(fetchCount).toBe(2)
+
+    secondRefresh.resolve(pending({ queue: [{ id: "after" } as SessionPending["queue"][number]] }))
+    expect(await forcedRefresh).toBe("applied")
+
+    firstRefresh.resolve(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] }))
+    expect(await staleRefresh).toBe("skipped")
 
     expect(state.current.queue.map((item) => item.id)).toEqual(["after"])
   })

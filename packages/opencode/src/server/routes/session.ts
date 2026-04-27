@@ -38,26 +38,26 @@ const ensureHistoryMutationAllowed = (pending: SessionPending.Info, sessionID: S
 const runHistoryMutationWithPendingLock = async <T>(sessionID: SessionID, task: () => Promise<T>) =>
   AppRuntime.runPromise(
     SessionPending.Service.use((svc) =>
-        svc.withLock(
-          sessionID,
-          svc.get(sessionID).pipe(
-            Effect.flatMap((pending) => {
-              return SessionRunState.Service.use((runState) => runState.isStopRequested(sessionID)).pipe(
-                Effect.flatMap((stopRequested) => {
-                  if (stopRequested) {
-                    throw new SessionPending.ConflictError({
-                      sessionID,
-                      message: "Stop is still in progress",
-                    })
-                  }
-                  ensureHistoryMutationAllowed(pending, sessionID)
-                  return Effect.tryPromise(task)
-                }),
-              )
-            }),
-          ),
+      svc.withLock(
+        sessionID,
+        svc.get(sessionID).pipe(
+          Effect.flatMap((pending) => {
+            return SessionRunState.Service.use((runState) => runState.isStopRequested(sessionID)).pipe(
+              Effect.flatMap((stopRequested) => {
+                if (stopRequested) {
+                  throw new SessionPending.ConflictError({
+                    sessionID,
+                    message: "Stop is still in progress",
+                  })
+                }
+                ensureHistoryMutationAllowed(pending, sessionID)
+                return Effect.tryPromise(task)
+              }),
+            )
+          }),
         ),
       ),
+    ),
   )
 
 export const SessionRoutes = lazy(() =>
@@ -292,7 +292,9 @@ export const SessionRoutes = lazy(() =>
             pendingSvc.addResolved({
               ...body,
               sessionID,
-              resolveDraft: SessionPrompt.Service.use((promptSvc) => promptSvc.snapshotPendingDraft(sessionID, body.draft)),
+              resolveDraft: SessionPrompt.Service.use((promptSvc) =>
+                promptSvc.snapshotPendingDraft(sessionID, body.draft),
+              ),
             }),
           ),
         )
@@ -315,8 +317,7 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          400: STEER_UNAVAILABLE_ERROR,
-          ...errors(404, 409),
+          ...errors(400, 404, 409),
         },
       }),
       validator("param", SessionPending.ItemInput),
@@ -398,7 +399,8 @@ export const SessionRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400, 404, 409),
+          400: STEER_UNAVAILABLE_ERROR,
+          ...errors(404, 409),
         },
       }),
       validator("param", SessionPending.ItemInput),
@@ -746,21 +748,24 @@ export const SessionRoutes = lazy(() =>
           pendingInfo.steer.length > 0 ||
           pendingInfo.queue.length > 0
         if (!shouldStop && !shouldPauseScheduler) {
+          await SessionPrompt.cancel(sessionID)
           await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.finishStop(sessionID)))
+          await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.refresh(sessionID)))
           return c.json(true)
         }
         let beganStop = false
         try {
-          await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.beginStop(sessionID, { blockSteers: true })))
+          await AppRuntime.runPromise(
+            SessionPending.Service.use((svc) => svc.beginStop(sessionID, { blockSteers: true })),
+          )
           beganStop = true
-          if (shouldStop) {
-            await SessionPrompt.cancel(sessionID)
-          }
+          await SessionPrompt.cancel(sessionID)
         } finally {
           if (beganStop) {
             await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.finishStop(sessionID))).catch(() => {})
           }
           await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.finishStop(sessionID)))
+          await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.refresh(sessionID))).catch(() => {})
         }
         return c.json(true)
       },
@@ -1166,6 +1171,10 @@ export const SessionRoutes = lazy(() =>
         summary: "Send message",
         description: "Create and send a new message to a session, streaming the AI response.",
         operationId: "session.prompt",
+        requestBody: {
+          required: true,
+          content: {},
+        },
         responses: {
           200: {
             description: "Created message",
@@ -1204,6 +1213,10 @@ export const SessionRoutes = lazy(() =>
         description:
           "Create and send a new message to a session asynchronously, starting the session if needed and returning immediately.",
         operationId: "session.prompt_async",
+        requestBody: {
+          required: true,
+          content: {},
+        },
         responses: {
           204: {
             description: "Prompt accepted",
@@ -1231,6 +1244,10 @@ export const SessionRoutes = lazy(() =>
         summary: "Send command",
         description: "Send a new command to a session for execution by the AI assistant.",
         operationId: "session.command",
+        requestBody: {
+          required: true,
+          content: {},
+        },
         responses: {
           200: {
             description: "Created message",
@@ -1300,6 +1317,10 @@ export const SessionRoutes = lazy(() =>
         summary: "Revert message",
         description: "Revert a specific message in a session, undoing its effects and restoring the previous state.",
         operationId: "session.revert",
+        requestBody: {
+          required: true,
+          content: {},
+        },
         responses: {
           200: {
             description: "Updated session",

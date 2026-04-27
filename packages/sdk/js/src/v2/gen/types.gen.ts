@@ -3669,7 +3669,7 @@ export type SessionPendingDeleteErrors = {
   /**
    * Bad request
    */
-  400: BadRequestError | SteerUnavailableError
+  400: BadRequestError
   /**
    * Not found
    */
@@ -3788,7 +3788,7 @@ export type SessionPendingMoveLaneErrors = {
   /**
    * Bad request
    */
-  400: BadRequestError
+  400: BadRequestError | SteerUnavailableError
   /**
    * Not found
    */
@@ -4190,7 +4190,7 @@ export type SessionMessagesResponses = {
 export type SessionMessagesResponse = SessionMessagesResponses[keyof SessionMessagesResponses]
 
 export type SessionPromptData = {
-  body?: {
+  body: {
     messageID?: string
     model?: {
       providerID: string
@@ -4394,7 +4394,7 @@ export type PartUpdateResponses = {
 export type PartUpdateResponse = PartUpdateResponses[keyof PartUpdateResponses]
 
 export type SessionPromptAsyncData = {
-  body?: {
+  body: {
     messageID?: string
     model?: {
       providerID: string
@@ -4450,7 +4450,7 @@ export type SessionPromptAsyncResponses = {
 export type SessionPromptAsyncResponse = SessionPromptAsyncResponses[keyof SessionPromptAsyncResponses]
 
 export type SessionCommandData = {
-  body?: {
+  body: {
     messageID?: string
     agent?: string
     model?: string
@@ -4551,7 +4551,7 @@ export type SessionShellResponses = {
 export type SessionShellResponse = SessionShellResponses[keyof SessionShellResponses]
 
 export type SessionRevertData = {
-  body?: {
+  body: {
     messageID: string
     partID?: string
   }
