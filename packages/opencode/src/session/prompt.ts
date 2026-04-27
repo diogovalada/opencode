@@ -126,9 +126,10 @@ const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested struc
         accepted: Deferred.Deferred<void, unknown>
         result: Deferred.Deferred<MessageV2.WithParts, unknown>
       }
+      type ForegroundStartupReservation = symbol
       const queuePumpRunning = new Set<SessionID>()
-      const foregroundStarting = new Set<SessionID>()
-      const foregroundStartupCancelled = new Set<SessionID>()
+      const foregroundStarting = new Map<SessionID, ForegroundStartupReservation>()
+      const foregroundStartupCancelled = new Set<ForegroundStartupReservation>()
       type BusyPendingWaiterState = "pending" | "running-queue" | "running-steer"
       type BusyPendingDelivery = "reply" | "no-reply"
       const busyPendingWaiters = new Map<
@@ -164,9 +165,8 @@ const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested struc
 
       const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID) {
         yield* elog.info("cancel", { sessionID })
-        if (foregroundStarting.has(sessionID)) {
-          foregroundStartupCancelled.add(sessionID)
-        }
+        const reservation = foregroundStarting.get(sessionID)
+        if (reservation) foregroundStartupCancelled.add(reservation)
         yield* state.cancel(sessionID)
         yield* pending.refresh(sessionID)
       })
@@ -1669,9 +1669,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
       const ensureForegroundPromptAvailable = Effect.fn("SessionPrompt.ensureForegroundPromptAvailable")(function* (
         sessionID: SessionID,
-        options?: { reserved?: boolean },
+        options?: { reservation?: ForegroundStartupReservation },
       ) {
-        if (!options?.reserved && foregroundStarting.has(sessionID)) {
+        if (options?.reservation && foregroundStarting.get(sessionID) !== options.reservation) {
+          throw new SessionPending.ConflictError({
+            sessionID,
+            message: "Session foreground startup reservation is no longer active",
+          })
+        }
+        if (!options?.reservation && foregroundStarting.has(sessionID)) {
           throw new SessionPending.ConflictError({
             sessionID,
             message: "Session is starting a prompt; use prompt_async or pending follow-ups instead",
@@ -1699,9 +1705,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
       })
 
-      const clearForegroundStartupReservation = (sessionID: SessionID) => {
+      const clearForegroundStartupReservation = (
+        sessionID: SessionID,
+        reservation: ForegroundStartupReservation,
+      ) => {
+        if (foregroundStarting.get(sessionID) !== reservation) return
         foregroundStarting.delete(sessionID)
-        foregroundStartupCancelled.delete(sessionID)
+        foregroundStartupCancelled.delete(reservation)
       }
 
       const beginForegroundStartupReservation = (sessionID: SessionID) => {
@@ -1711,21 +1721,23 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             message: "Session is starting a prompt; use prompt_async or pending follow-ups instead",
           })
         }
-        foregroundStarting.add(sessionID)
+        const reservation = Symbol(sessionID)
+        foregroundStarting.set(sessionID, reservation)
+        return reservation
       }
 
       const startForegroundPrompt: (
         input: PromptInput,
-        options?: { reserved?: boolean },
+        options?: { reservation?: ForegroundStartupReservation },
       ) => Effect.Effect<ForegroundStart, unknown, never> = Effect.fn("SessionPrompt.startForegroundPrompt")(function* (
         input: PromptInput,
-        options?: { reserved?: boolean },
+        options?: { reservation?: ForegroundStartupReservation },
       ) {
         const accepted = yield* Deferred.make<void, unknown>()
         const result = yield* Deferred.make<MessageV2.WithParts, unknown>()
         let submitted = false
+        const reservation = options?.reservation ?? beginForegroundStartupReservation(input.sessionID)
 
-        if (!options?.reserved) foregroundStarting.add(input.sessionID)
         yield* state
           .ensureRunning(
             input.sessionID,
@@ -1734,11 +1746,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               const started = yield* pending.withLock(
                 input.sessionID,
                 Effect.gen(function* () {
-                  if (foregroundStartupCancelled.has(input.sessionID)) {
+                  if (foregroundStarting.get(input.sessionID) !== reservation) {
+                    return false
+                  }
+                  if (foregroundStartupCancelled.has(reservation)) {
                     return false
                   }
                   yield* ensureForegroundStartupOpen(input.sessionID)
-                  if (foregroundStartupCancelled.has(input.sessionID)) {
+                  if (foregroundStartupCancelled.has(reservation)) {
                     return false
                   }
                   yield* submitPromptInput(input)
@@ -1750,7 +1765,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               }
               submitted = true
               yield* Deferred.succeed(accepted, undefined)
-              foregroundStarting.delete(input.sessionID)
+              clearForegroundStartupReservation(input.sessionID, reservation)
               return yield* runLoop(input.sessionID)
             }).pipe(
               Effect.onExit((exit) =>
@@ -1769,7 +1784,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           .pipe(
             Effect.onExit((exit) =>
               Effect.gen(function* () {
-                clearForegroundStartupReservation(input.sessionID)
+                clearForegroundStartupReservation(input.sessionID, reservation)
                 if (!submitted) {
                   yield* state.setPromptRunning(input.sessionID, false)
                   yield* pending.refresh(input.sessionID)
@@ -1783,14 +1798,18 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         return { accepted, result }
       })
 
-      const startReservedForegroundPrompt: (input: PromptInput) => Effect.Effect<ForegroundStart, unknown, never> =
-        Effect.fn("SessionPrompt.startReservedForegroundPrompt")(function* (input: PromptInput) {
+      const startReservedForegroundPrompt: (
+        input: PromptInput,
+        reservation: ForegroundStartupReservation,
+      ) => Effect.Effect<ForegroundStart, unknown, never> = Effect.fn(
+        "SessionPrompt.startReservedForegroundPrompt",
+      )(function* (input: PromptInput, reservation: ForegroundStartupReservation) {
           const started = yield* Effect.gen(function* () {
-            yield* ensureForegroundPromptAvailable(input.sessionID, { reserved: true })
-            return yield* startForegroundPrompt(input, { reserved: true })
+            yield* ensureForegroundPromptAvailable(input.sessionID, { reservation })
+            return yield* startForegroundPrompt(input, { reservation })
           }).pipe(Effect.exit)
           if (Exit.isFailure(started)) {
-            clearForegroundStartupReservation(input.sessionID)
+            clearForegroundStartupReservation(input.sessionID, reservation)
             return yield* Effect.failCause(started.cause)
           }
           return started.value
@@ -1812,8 +1831,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const foregroundRun = yield* pending.withLock(
           input.sessionID,
           Effect.gen(function* () {
-            beginForegroundStartupReservation(input.sessionID)
-            return yield* startReservedForegroundPrompt(input)
+            const reservation = beginForegroundStartupReservation(input.sessionID)
+            return yield* startReservedForegroundPrompt(input, reservation)
           }),
         )
         yield* pending.refresh(input.sessionID)
@@ -1888,7 +1907,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               })
               return "enqueued" as const
             }
-            foregroundStarting.add(input.sessionID)
+            const reservation = beginForegroundStartupReservation(input.sessionID)
             const started = yield* Effect.gen(function* () {
               const pendingInfo = yield* pending.get(input.sessionID)
               const stopRequested = yield* state.isStopRequested(input.sessionID)
@@ -1913,13 +1932,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 })
                 return "enqueued" as const
               }
-              return yield* startReservedForegroundPrompt(input)
+              return yield* startReservedForegroundPrompt(input, reservation)
             }).pipe(Effect.exit)
             if (Exit.isFailure(started)) {
-              clearForegroundStartupReservation(input.sessionID)
+              clearForegroundStartupReservation(input.sessionID, reservation)
               return yield* Effect.failCause(started.cause)
             }
-            if (started.value === "enqueued") clearForegroundStartupReservation(input.sessionID)
+            if (started.value === "enqueued") clearForegroundStartupReservation(input.sessionID, reservation)
             return started.value
           }),
         )
