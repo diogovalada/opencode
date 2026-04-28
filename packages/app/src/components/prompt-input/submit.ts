@@ -194,8 +194,7 @@ type PromptSubmitInput = {
   newSessionWorktree?: Accessor<string | undefined>
   onNewSessionWorktreeReset?: () => void
   submitBlocked?: Accessor<boolean>
-  shouldQueue?: (event: Event) => boolean
-  shouldSteer?: Accessor<boolean>
+  followupLane?: (event: Event) => "queue" | "steer" | undefined
   followupPending?: Accessor<boolean>
   setFollowupPending?: (pending: boolean) => void
   onQueue?: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
@@ -245,22 +244,24 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     setStore("todo", sessionID, [])
 
     const rollbackAbort = input.onAbort?.()
+    const rollback = () => {
+      if (typeof rollbackAbort === "function") rollbackAbort()
+    }
 
     const queued = pending.get(sessionID)
     if (queued) {
       queued.abort.abort()
       queued.cleanup()
       pending.delete(sessionID)
-      if (typeof rollbackAbort === "function") rollbackAbort()
+      rollback()
       return Promise.resolve()
     }
     return sdk.client.session
       .stop({
         sessionID,
       })
-      .catch(() => {
-        if (typeof rollbackAbort === "function") rollbackAbort()
-      })
+      .catch(() => undefined)
+      .finally(rollback)
   }
 
   const restoreCommentItems = (items: CommentItem[]) => {
@@ -314,6 +315,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const blankDraft = text.trim().length === 0 && images.length === 0 && input.commentCount() === 0
 
     if (blankDraft) {
+      if (editingID) return
       if (input.working()) abort()
       return
     }
@@ -431,6 +433,21 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       ...item,
       selection: { ...item.selection },
     }))
+    const applyFollowup = async (lane: "queue" | "steer") => {
+      input.setFollowupPending?.(true)
+      try {
+        const result = await (lane === "queue" ? input.onQueue?.(draft) : input.onSteer?.(draft))
+        if (!result || result.kind === "applied") {
+          clearDraftState()
+        } else if (result.kind === "failed") {
+          restoreInput()
+        }
+      } catch {
+        restoreInput()
+      } finally {
+        input.setFollowupPending?.(false)
+      }
+    }
 
     const clearInput = () => {
       prompt.reset()
@@ -526,37 +543,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return
     }
 
-    if (!isNewSession && mode === "normal" && input.shouldQueue?.(event)) {
-      input.setFollowupPending?.(true)
-      try {
-        const result = await input.onQueue?.(draft)
-        if (!result || result.kind === "applied") {
-          clearDraftState()
-        } else if (result.kind === "failed") {
-          restoreInput()
-        }
-      } catch {
-        restoreInput()
-      } finally {
-        input.setFollowupPending?.(false)
-      }
-      return
-    }
-
-    if (!isNewSession && mode === "normal" && input.shouldSteer?.()) {
-      input.setFollowupPending?.(true)
-      try {
-        const result = await input.onSteer?.(draft)
-        if (!result || result.kind === "applied") {
-          clearDraftState()
-        } else if (result.kind === "failed") {
-          restoreInput()
-        }
-      } catch {
-        restoreInput()
-      } finally {
-        input.setFollowupPending?.(false)
-      }
+    const followupLane = !isNewSession && mode === "normal" ? input.followupLane?.(event) : undefined
+    if (followupLane) {
+      await applyFollowup(followupLane)
       return
     }
 

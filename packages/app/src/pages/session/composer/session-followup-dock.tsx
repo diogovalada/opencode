@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js"
+import { For, Show, createMemo } from "solid-js"
 import { Button } from "@opencode-ai/ui/button"
 import { DockTray } from "@opencode-ai/ui/dock-surface"
 import { Icon } from "@opencode-ai/ui/icon"
@@ -23,14 +23,11 @@ export function SessionFollowupDock(props: {
   paused: boolean
   stopProjected?: boolean
   editing: boolean
-  blockedBySteers: boolean
   canResume: boolean
-  canResolveBlockedSteers: boolean
   loading: boolean
   steer: PendingRow[]
   queue: PendingRow[]
   onResume: () => void
-  onMoveAllSteersToQueue: () => void
   onMoveUp: (id: string) => void
   onMoveDown: (id: string) => void
   onMoveLane: (id: string, lane: "steer" | "queue") => void
@@ -38,77 +35,73 @@ export function SessionFollowupDock(props: {
   onDelete: (id: string) => void
 }) {
   const language = useLanguage()
+  const status = createMemo(() => {
+    if (props.editing) return language.t("session.followupDock.editingBlocked")
+    if (props.stopProjected || props.paused) return language.t("session.followupDock.paused")
+    return undefined
+  })
+  const showHeader = createMemo(() => !!status() || (props.canResume && !props.stopProjected))
 
   return (
     <DockTray
       data-component="session-followup-dock"
       style={{
-        "margin-bottom": "-0.875rem",
+        "margin-bottom": "-1px",
         "border-bottom-left-radius": 0,
         "border-bottom-right-radius": 0,
       }}
     >
-      <div class="px-3 pt-3 pb-2 flex items-center gap-2 border-b border-border-weak-base/70">
-        <div class="min-w-0 flex-1">
-          <div class="text-13-medium text-text-strong">{language.t("session.followupDock.title")}</div>
-          <Show
-            when={props.editing}
-            fallback={
-              <Show
-                when={props.stopProjected}
-                fallback={
-                  <Show when={props.paused}>
-                    <Show
-                      when={props.blockedBySteers}
-                      fallback={<div class="text-12-regular text-text-weak">{language.t("session.followupDock.paused")}</div>}
-                    >
-                      <div class="text-12-regular text-text-weak">{language.t("session.followupDock.blocked")}</div>
-                    </Show>
-                  </Show>
-                }
-              >
-                <div class="text-12-regular text-text-weak">{language.t("session.followupDock.paused")}</div>
-              </Show>
-            }
-          >
-            <div class="text-12-regular text-text-weak">{language.t("session.followupDock.editingBlocked")}</div>
+      <Show when={showHeader()}>
+        <div class="px-3 pt-3 pb-2 flex items-center gap-2 border-b border-border-weak-base/70">
+          <div class="min-w-0 flex-1">
+            <Show when={status()}>
+              {(label) => <div class="text-12-regular text-text-weak">{label()}</div>}
+            </Show>
+          </div>
+          <Show when={props.canResume && !props.stopProjected}>
+            <Button size="small" variant="secondary" disabled={props.loading} onClick={props.onResume}>
+              {language.t("session.followupDock.resume")}
+            </Button>
           </Show>
         </div>
-        <Show when={props.canResume && !props.stopProjected}>
-          <Button size="small" variant="secondary" disabled={props.loading} onClick={props.onResume}>
-            {language.t("common.resume")}
-          </Button>
-        </Show>
-      </div>
+      </Show>
 
       <Show when={props.ready}>
-        <div class="px-3 pb-7 pt-3 flex flex-col gap-3 max-h-52 overflow-y-auto no-scrollbar">
-          <Lane
-            title={language.t("settings.general.row.followup.option.steer")}
-            icon="arrow-right"
-            items={props.steer}
-            loading={props.loading}
-            moveLabel={language.t("settings.general.row.followup.option.queue")}
-            emptyLabel={language.t("session.followupDock.emptySteer")}
-            onMoveUp={props.onMoveUp}
-            onMoveDown={props.onMoveDown}
-            onMoveLane={(id) => props.onMoveLane(id, "queue")}
-            onEdit={props.onEdit}
-            onDelete={props.onDelete}
-          />
-          <Lane
-            title={language.t("settings.general.row.followup.option.queue")}
-            icon="arrow-down-to-line"
-            items={props.queue}
-            loading={props.loading}
-            moveLabel={language.t("settings.general.row.followup.option.steer")}
-            emptyLabel={language.t("session.followupDock.emptyQueue")}
-            onMoveUp={props.onMoveUp}
-            onMoveDown={props.onMoveDown}
-            onMoveLane={(id) => props.onMoveLane(id, "steer")}
-            onEdit={props.onEdit}
-            onDelete={props.onDelete}
-          />
+        <div
+          classList={{
+            "px-3 pb-7 flex flex-col gap-3 max-h-52 overflow-y-auto no-scrollbar": true,
+            "pt-3": showHeader(),
+            "pt-4": !showHeader(),
+          }}
+        >
+          <Show when={props.steer.length > 0}>
+            <Lane
+              title={language.t("settings.general.row.followup.option.steer")}
+              icon="arrow-right"
+              items={props.steer}
+              loading={props.loading}
+              moveLabel={language.t("settings.general.row.followup.option.queue")}
+              onMoveUp={props.onMoveUp}
+              onMoveDown={props.onMoveDown}
+              onMoveLane={(id) => props.onMoveLane(id, "queue")}
+              onEdit={props.onEdit}
+              onDelete={props.onDelete}
+            />
+          </Show>
+          <Show when={props.queue.length > 0}>
+            <Lane
+              title={language.t("settings.general.row.followup.option.queue")}
+              icon="arrow-down-to-line"
+              items={props.queue}
+              loading={props.loading}
+              moveLabel={language.t("settings.general.row.followup.option.steer")}
+              onMoveUp={props.onMoveUp}
+              onMoveDown={props.onMoveDown}
+              onMoveLane={(id) => props.onMoveLane(id, "steer")}
+              onEdit={props.onEdit}
+              onDelete={props.onDelete}
+            />
+          </Show>
         </div>
       </Show>
     </DockTray>
@@ -121,7 +114,6 @@ function Lane(props: {
   items: PendingRow[]
   loading: boolean
   moveLabel: string
-  emptyLabel: string
   onMoveUp: (id: string) => void
   onMoveDown: (id: string) => void
   onMoveLane: (id: string) => void
@@ -137,10 +129,7 @@ function Lane(props: {
         <div class="text-12-medium uppercase tracking-[0.08em] text-text-weak">{props.title}</div>
         <div class="text-12-regular text-text-muted">({props.items.length})</div>
       </div>
-      <Show
-        when={props.items.length > 0}
-        fallback={<div class="px-1 text-12-regular text-text-muted">{props.emptyLabel}</div>}
-      >
+      <Show when={props.items.length > 0}>
         <div class="flex flex-col gap-1.5">
           <For each={props.items}>
             {(item) => (
@@ -149,7 +138,8 @@ function Lane(props: {
                   icon="arrow-up"
                   size="small"
                   variant="ghost"
-                  disabled={props.loading || item.disableUp}
+                  class="disabled:opacity-40"
+                  disabled={item.disableUp}
                   onClick={() => props.onMoveUp(item.id)}
                   aria-label={language.t("session.followupDock.moveUp")}
                 />
@@ -157,7 +147,8 @@ function Lane(props: {
                   icon="arrow-down-to-line"
                   size="small"
                   variant="ghost"
-                  disabled={props.loading || item.disableDown}
+                  class="disabled:opacity-40"
+                  disabled={item.disableDown}
                   onClick={() => props.onMoveDown(item.id)}
                   aria-label={language.t("session.followupDock.moveDown")}
                 />
@@ -170,7 +161,7 @@ function Lane(props: {
                 <Button
                   size="small"
                   variant="secondary"
-                  disabled={props.loading || item.disableMoveLane}
+                  disabled={item.disableMoveLane}
                   onClick={() => props.onMoveLane(item.id)}
                 >
                   {props.moveLabel}
@@ -180,7 +171,7 @@ function Lane(props: {
                     <Button
                       size="small"
                       variant="ghost"
-                      disabled={props.loading || item.disableEdit}
+                      disabled={item.disableEdit}
                       onClick={() => props.onEdit(item.id)}
                     >
                       {language.t("session.followupDock.edit")}
@@ -191,7 +182,7 @@ function Lane(props: {
                   icon="trash"
                   size="small"
                   variant="ghost"
-                  disabled={props.loading || item.disableDelete}
+                  disabled={item.disableDelete}
                   onClick={() => props.onDelete(item.id)}
                   aria-label={language.t("common.delete")}
                 />

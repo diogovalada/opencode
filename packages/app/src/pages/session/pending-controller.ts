@@ -2,7 +2,7 @@ import type { SessionPending } from "@opencode-ai/sdk/v2/client"
 
 export type PendingRuntime = "idle" | "busy"
 export type PendingKnowledge = "unknown" | "known"
-export type PendingShape = "empty" | "queueOnly" | "steerOnly" | "mixed" | "blockedSteers"
+export type PendingShape = "empty" | "queueOnly" | "steerOnly" | "mixed"
 export type PendingEditAxis = "none" | "editingSelf"
 export type PendingNetworkAxis = "quiescent" | "refreshing" | "mutating" | "historyMutating"
 export type PendingProjectionAxis = "none" | "stopProjected"
@@ -10,9 +10,7 @@ export type PendingControllerMode =
   | "hydratingExisting"
   | "idleClear"
   | "idlePending"
-  | "idleBlockedSteers"
-  | "busyCanSteer"
-  | "busyCannotSteer"
+  | "busy"
   | "editingSelfIdle"
   | "editingSelfBusy"
   | "mutating"
@@ -51,6 +49,7 @@ export type PendingCoordinatorScope = {
 export type PendingRefreshOptions = PendingCoordinatorScope & {
   force?: boolean
   supersede?: boolean
+  background?: boolean
 }
 
 export type PendingMutationOptions = PendingCoordinatorScope & {
@@ -63,6 +62,7 @@ export type PendingRefreshResult = "applied" | "skipped" | "failed"
 export type PendingControllerInput = {
   existingSession: boolean
   runtime: PendingRuntime
+  preferredFollowupLane?: "queue" | "steer"
   pendingKnowledge: PendingKnowledge
   pending?: SessionPending
   localEditID?: string
@@ -93,23 +93,43 @@ export type PendingControllerState = {
   canResume: boolean
   canStop: boolean
   dockLocked: boolean
-  showBlockedSteersRecovery: boolean
   submitBlockedReason?: PendingBlockReason
 }
 
 type PendingLane = "steer" | "queue"
 
-const stopProjectionActive = (input: PendingControllerInput) =>
-  input.stopProjectionActive || (input.pendingKnowledge === "known" && !!input.pending?.stopRequested)
+const stopProjectionActive = (input: PendingControllerInput) => {
+  const serverStopRequested = input.pendingKnowledge === "known" && !!input.pending?.stopRequested
+  if (serverStopRequested) return true
+  if (!input.stopProjectionActive) return false
+  return input.pendingKnowledge !== "known" || !input.pending?.paused
+}
+
+const normalizePending = (pending: SessionPending): SessionPending => {
+  if (!pending.blockedSteers) return pending
+  const promotedSteers = pending.steer.map((item) => ({ ...item, lane: "queue" as const }))
+  return {
+    ...pending,
+    paused: true,
+    canSteer: false,
+    blockedSteers: false,
+    steer: [],
+    queue: [...promotedSteers, ...pending.queue],
+  }
+}
 
 const projectedPending = (input: PendingControllerInput) => {
   if (input.pendingKnowledge !== "known" || !input.pending) return undefined
-  if (!stopProjectionActive(input)) return input.pending
+  const pending = normalizePending(input.pending)
+  if (!stopProjectionActive(input)) return pending
+  const promotedSteers = pending.steer.map((item) => ({ ...item, lane: "queue" as const }))
   return {
-    ...input.pending,
+    ...pending,
     paused: true,
     canSteer: false,
-    blockedSteers: input.pending.blockedSteers || input.pending.steer.length > 0,
+    blockedSteers: false,
+    steer: [],
+    queue: [...promotedSteers, ...pending.queue],
   } satisfies SessionPending
 }
 
@@ -138,12 +158,19 @@ export const getVisibleEditingItemID = (input: PendingControllerInput): string |
 
 const pendingShape = (pending?: SessionPending): PendingShape => {
   if (!pending) return "empty"
-  if (pending.blockedSteers) return "blockedSteers"
   if (pending.steer.length > 0 && pending.queue.length > 0) return "mixed"
   if (pending.steer.length > 0) return "steerOnly"
   if (pending.queue.length > 0) return "queueOnly"
   return "empty"
 }
+
+const canAttemptSteer = (input: PendingControllerInput, pending?: SessionPending) =>
+  input.runtime === "busy" &&
+  input.pendingKnowledge === "known" &&
+  !stopProjectionActive(input) &&
+  !pending?.paused &&
+  !pending?.stopRequested &&
+  !pending?.blockedSteers
 
 const controllerMode = (input: PendingControllerInput, effectivePending?: SessionPending): PendingControllerMode => {
   const net = networkAxis(input)
@@ -154,8 +181,7 @@ const controllerMode = (input: PendingControllerInput, effectivePending?: Sessio
   if (net === "mutating") return "mutating"
   if (edit === "editingSelf") return input.runtime === "busy" ? "editingSelfBusy" : "editingSelfIdle"
   if (input.existingSession && input.pendingKnowledge === "unknown") return "hydratingExisting"
-  if (input.runtime === "busy") return effectivePending?.canSteer ? "busyCanSteer" : "busyCannotSteer"
-  if (shape === "blockedSteers") return "idleBlockedSteers"
+  if (input.runtime === "busy") return "busy"
   if (shape === "empty") return "idleClear"
   return "idlePending"
 }
@@ -165,12 +191,19 @@ export const getForegroundSubmitBlockReason = (input: PendingControllerInput): P
   const net = networkAxis(input)
   const edit = editAxis(input, effectivePending)
   const shape = pendingShape(effectivePending)
+  const pausedQueueOnly =
+    input.pendingKnowledge === "known" &&
+    input.runtime === "idle" &&
+    !!effectivePending?.paused &&
+    !effectivePending.blockedSteers &&
+    shape === "queueOnly"
 
   if (net === "historyMutating") return "history_mutation_in_flight"
   if (net === "mutating") return "mutation_in_flight"
   if (edit === "editingSelf") return "editing_in_progress"
   if (input.existingSession && input.pendingKnowledge === "unknown") return "pending_unknown"
   if (input.runtime !== "idle") return "blocked_by_pending"
+  if (pausedQueueOnly) return undefined
   if (shape !== "empty") return "blocked_by_pending"
   return undefined
 }
@@ -183,10 +216,10 @@ export const getQueueSubmitBlockReason = (input: PendingControllerInput): Pendin
   if (!input.existingSession) return "blocked_by_pending"
   if (net === "historyMutating") return "history_mutation_in_flight"
   if (net === "mutating") return "mutation_in_flight"
-  if (input.pendingKnowledge === "unknown") return "pending_unknown"
   if (edit === "editingSelf") return "editing_in_progress"
   if (stopProjectionActive(input)) return "blocked_by_pending"
   if (input.runtime !== "busy") return "blocked_by_pending"
+  if (input.pendingKnowledge === "unknown") return undefined
   return undefined
 }
 
@@ -194,7 +227,7 @@ export const getSteerSubmitBlockReason = (input: PendingControllerInput): Pendin
   const queueReason = getQueueSubmitBlockReason(input)
   if (queueReason) return queueReason
   const effectivePending = projectedPending(input)
-  if (!effectivePending?.canSteer) return "cannot_steer_now"
+  if (!canAttemptSteer(input, effectivePending)) return "cannot_steer_now"
   return undefined
 }
 
@@ -207,7 +240,6 @@ export const getStartEditBlockReason = (input: PendingControllerInput): PendingB
   if (net === "historyMutating") return "history_mutation_in_flight"
   if (net === "mutating") return "mutation_in_flight"
   if (input.pendingKnowledge === "unknown") return "pending_unknown"
-  if (stopProjectionActive(input)) return "blocked_by_pending"
   if (edit === "editingSelf") return "editing_in_progress"
   if (input.composerHasDraft) return "editing_requires_empty_composer"
   if (shape === "empty") return "blocked_by_pending"
@@ -253,20 +285,6 @@ export const getResumeBlockReason = (input: PendingControllerInput): PendingBloc
   if (edit === "editingSelf") return "editing_in_progress"
   if (input.runtime !== "idle") return "blocked_by_pending"
   if (!effectivePending?.paused) return "blocked_by_pending"
-  if (effectivePending.blockedSteers) return "blocked_by_pending"
-  return undefined
-}
-
-export const getResolveBlockedSteersBlockReason = (input: PendingControllerInput): PendingBlockReason | undefined => {
-  const effectivePending = projectedPending(input)
-  const net = networkAxis(input)
-
-  if (net === "historyMutating") return "history_mutation_in_flight"
-  if (net === "mutating") return "mutation_in_flight"
-  if (input.pendingKnowledge === "unknown") return "pending_unknown"
-  if (input.runtime !== "idle") return "blocked_by_pending"
-  if (!effectivePending?.paused) return "blocked_by_pending"
-  if (!effectivePending.blockedSteers) return "blocked_by_pending"
   return undefined
 }
 
@@ -276,7 +294,6 @@ export const getPendingItemActionBlockReason = (input: PendingControllerInput): 
   if (net === "historyMutating") return "history_mutation_in_flight"
   if (net === "mutating") return "mutation_in_flight"
   if (input.pendingKnowledge === "unknown") return "pending_unknown"
-  if (stopProjectionActive(input)) return "blocked_by_pending"
   return undefined
 }
 
@@ -289,7 +306,7 @@ export const getPendingMoveLaneBlockReason = (
   if (reason) return reason
   if (lane !== "steer") return undefined
   const effectivePending = projectedPending(input)
-  if (input.pendingKnowledge === "known" && !effectivePending?.canSteer) return "cannot_steer_now"
+  if (!canAttemptSteer(input, effectivePending)) return "cannot_steer_now"
   return undefined
 }
 
@@ -315,7 +332,6 @@ export const derivePendingControllerState = (input: PendingControllerInput): Pen
     canResume: false,
     canStop: input.runtime === "busy",
     dockLocked: false,
-    showBlockedSteersRecovery: false,
     submitBlockedReason: undefined,
   }
 
@@ -328,9 +344,17 @@ export const derivePendingControllerState = (input: PendingControllerInput): Pen
   state.canCancelEdit = !getEditCancelBlockReason(input)
   state.canRunHistoryMutation = !getHistoryMutationBlockReason(input)
   state.canResume = !getResumeBlockReason(input)
+  const preferred = input.preferredFollowupLane ?? "steer"
+  const fallback = preferred === "steer" ? "queue" : "steer"
+  const canSubmitLane = (lane: PendingLane) => (lane === "steer" ? state.canSteerSubmit : state.canQueueSubmit)
   state.primaryFollowupLane =
-    input.runtime === "busy" ? (state.canSteerSubmit ? "steer" : state.canQueueSubmit ? "queue" : undefined) : undefined
-  state.showBlockedSteersRecovery = !stopProjectionActive(input) && !!input.pending?.blockedSteers
+    input.runtime === "busy"
+      ? canSubmitLane(preferred)
+        ? preferred
+        : canSubmitLane(fallback)
+          ? fallback
+          : undefined
+      : undefined
   state.dockLocked =
     (input.existingSession && input.pendingKnowledge === "unknown") ||
     state.networkAxis === "mutating" ||
@@ -380,7 +404,8 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
 
     const refreshVersion = nextVersion(refreshVersions, sessionID)
     const seenMutationVersion = mutationVersions.get(sessionID) ?? 0
-    bindings.setLoading(sessionID, true)
+    const showLoading = !opts?.background || !bindings.isKnown(sessionID, opts?.directory)
+    if (showLoading) bindings.setLoading(sessionID, true)
 
     let task: Promise<PendingRefreshResult>
     task = bindings
@@ -397,7 +422,7 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
         return "failed" as const
       })
       .finally(() => {
-        if ((refreshVersions.get(sessionID) ?? 0) === refreshVersion) {
+        if (showLoading && (refreshVersions.get(sessionID) ?? 0) === refreshVersion) {
           bindings.setLoading(sessionID, undefined)
         }
         if (refreshTasks.get(sessionID) === task) refreshTasks.delete(sessionID)

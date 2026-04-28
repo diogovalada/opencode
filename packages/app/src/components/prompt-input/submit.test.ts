@@ -19,6 +19,7 @@ const optimisticSeeded: boolean[] = []
 const storedSessions: Record<string, Array<{ id: string; title?: string }>> = {}
 const promoted: Array<{ directory: string; sessionID: string }> = []
 const sentShell: string[] = []
+const stoppedSessions: string[] = []
 const sentCommands: Array<{ directory: string; command: string; arguments: string }> = []
 const syncedDirectories: string[] = []
 const setModeCalls: string[] = []
@@ -72,6 +73,10 @@ const clientFor = (directory: string) => {
       command: async (input: { sessionID: string; command: string; arguments: string; parts: unknown[] }) => {
         sentCommands.push({ directory, command: input.command, arguments: input.arguments })
         if (commandHandler) return commandHandler(input)
+        return { data: undefined }
+      },
+      stop: async (input: { sessionID: string }) => {
+        stoppedSessions.push(input.sessionID)
         return { data: undefined }
       },
       abort: async () => ({ data: undefined }),
@@ -217,6 +222,9 @@ beforeAll(async () => {
 
   mock.module("@/context/global-sync", () => ({
     useGlobalSync: () => ({
+      todo: {
+        set: () => undefined,
+      },
       child: (directory: string) => {
         syncedDirectories.push(directory)
         storedSessions[directory] ??= []
@@ -263,6 +271,7 @@ beforeEach(() => {
   promoted.length = 0
   params = {}
   sentShell.length = 0
+  stoppedSessions.length = 0
   syncedDirectories.length = 0
   selected = "/repo/worktree-a"
   variant = undefined
@@ -435,7 +444,7 @@ describe("followup result handling", () => {
       setMode: (mode) => setModeCalls.push(mode),
       setPopover: (popover) => setPopoverCalls.push(popover),
       submitBlocked: () => false,
-      shouldQueue: () => true,
+      followupLane: () => "queue",
       followupPending: () => false,
       setFollowupPending: (pending) => followupPendingCalls.push(pending),
       onQueue: async () => {
@@ -474,8 +483,7 @@ describe("followup result handling", () => {
       setMode: (mode) => setModeCalls.push(mode),
       setPopover: (popover) => setPopoverCalls.push(popover),
       submitBlocked: () => true,
-      shouldQueue: () => false,
-      shouldSteer: () => true,
+      followupLane: () => "steer",
       followupPending: () => false,
       setFollowupPending: (pending) => followupPendingCalls.push(pending),
       onSteer: async () => {
@@ -513,7 +521,7 @@ describe("followup result handling", () => {
       setMode: (mode) => setModeCalls.push(mode),
       setPopover: (popover) => setPopoverCalls.push(popover),
       submitBlocked: () => false,
-      shouldQueue: () => true,
+      followupLane: () => "queue",
       followupPending: () => false,
       setFollowupPending: (pending) => followupPendingCalls.push(pending),
       onQueue: async () =>
@@ -553,7 +561,7 @@ describe("followup result handling", () => {
       setMode: (mode) => setModeCalls.push(mode),
       setPopover: (popover) => setPopoverCalls.push(popover),
       submitBlocked: () => true,
-      shouldQueue: () => false,
+      followupLane: () => undefined,
       followupPending: () => false,
       setFollowupPending: (pending) => followupPendingCalls.push(pending),
       onQueue: async () => {
@@ -567,6 +575,88 @@ describe("followup result handling", () => {
 
     expect(queueCalls).toBe(0)
     expect(followupPendingCalls).toHaveLength(0)
+    expect(promptResetCalls).toBe(0)
+  })
+
+  test("does not abort a running session when an edit draft is empty", async () => {
+    params = { id: "session-1" }
+    promptValue = [{ type: "text", content: "", start: 0, end: 0 }]
+    let editSubmitCalls = 0
+    let abortCalls = 0
+
+    const submit = createPromptSubmit({
+      info: () => ({ id: "session-1" }),
+      edit: () => ({ id: "pending-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: (mode) => setModeCalls.push(mode),
+      setPopover: (popover) => setPopoverCalls.push(popover),
+      followupPending: () => false,
+      setFollowupPending: (pending) => followupPendingCalls.push(pending),
+      onEditSubmit: async () => {
+        editSubmitCalls += 1
+        return { kind: "applied", state: { canSteer: false, paused: false, blockedSteers: false, steer: [], queue: [] } }
+      },
+      onAbort: () => {
+        abortCalls += 1
+      },
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    expect(editSubmitCalls).toBe(0)
+    expect(abortCalls).toBe(0)
+    expect(stoppedSessions).toEqual([])
+    expect(followupPendingCalls).toHaveLength(0)
+    expect(promptResetCalls).toBe(0)
+  })
+
+  test("clears optimistic abort projection after remote stop succeeds", async () => {
+    params = { id: "session-1" }
+    promptValue = [{ type: "text", content: "", start: 0, end: 0 }]
+    let abortCalls = 0
+    let rollbackCalls = 0
+
+    const submit = createPromptSubmit({
+      info: () => ({ id: "session-1" }),
+      edit: () => undefined,
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: (mode) => setModeCalls.push(mode),
+      setPopover: (popover) => setPopoverCalls.push(popover),
+      onAbort: () => {
+        abortCalls += 1
+        return () => {
+          rollbackCalls += 1
+        }
+      },
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(stoppedSessions).toEqual(["session-1"])
+    expect(abortCalls).toBe(1)
+    expect(rollbackCalls).toBe(1)
     expect(promptResetCalls).toBe(0)
   })
 
@@ -590,8 +680,7 @@ describe("followup result handling", () => {
       setMode: (mode) => setModeCalls.push(mode),
       setPopover: (popover) => setPopoverCalls.push(popover),
       submitBlocked: () => true,
-      shouldQueue: () => true,
-      shouldSteer: () => false,
+      followupLane: () => "queue",
       followupPending: () => false,
       setFollowupPending: (pending) => followupPendingCalls.push(pending),
       onQueue: async () => {
@@ -631,8 +720,7 @@ describe("followup result handling", () => {
       setMode: (mode) => setModeCalls.push(mode),
       setPopover: (popover) => setPopoverCalls.push(popover),
       submitBlocked: () => true,
-      shouldQueue: () => false,
-      shouldSteer: () => true,
+      followupLane: () => "steer",
       followupPending: () => false,
       setFollowupPending: (pending) => followupPendingCalls.push(pending),
       onSteer: async () => {

@@ -1362,9 +1362,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         return yield* createUserMessage(input)
       })
 
+      const foregroundBlockedByPending = (pendingInfo: SessionPending.Info) =>
+        pendingInfo.blockedSteers || pendingInfo.steer.length > 0 || (pendingInfo.queue.length > 0 && !pendingInfo.paused)
+
+      const foregroundShouldResumePausedQueue = (pendingInfo: SessionPending.Info) =>
+        pendingInfo.paused && !pendingInfo.blockedSteers && pendingInfo.steer.length === 0 && pendingInfo.queue.length > 0
+
       const ensureDeliveryOpen = Effect.fn("SessionPrompt.ensureDeliveryOpen")(function* (sessionID: SessionID) {
         const pendingInfo = yield* pending.get(sessionID)
-        if (pendingInfo.blockedSteers || pendingInfo.steer.length > 0 || pendingInfo.queue.length > 0) {
+        if (foregroundBlockedByPending(pendingInfo)) {
           throw new SessionPending.ConflictError({
             sessionID,
             message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
@@ -1382,7 +1388,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           })
         }
         const pendingInfo = yield* pending.get(sessionID)
-        if (pendingInfo.blockedSteers || pendingInfo.steer.length > 0 || pendingInfo.queue.length > 0) {
+        if (foregroundBlockedByPending(pendingInfo)) {
           throw new SessionPending.ConflictError({
             sessionID,
             message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
@@ -1697,7 +1703,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
 
         const pendingInfo = yield* pending.get(sessionID)
-        if (pendingInfo.blockedSteers || pendingInfo.steer.length > 0 || pendingInfo.queue.length > 0) {
+        if (foregroundBlockedByPending(pendingInfo)) {
           throw new SessionPending.ConflictError({
             sessionID,
             message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
@@ -1736,6 +1742,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const accepted = yield* Deferred.make<void, unknown>()
         const result = yield* Deferred.make<MessageV2.WithParts, unknown>()
         let submitted = false
+        let resumePausedQueueAfterResult = false
         const reservation = options?.reservation ?? beginForegroundStartupReservation(input.sessionID)
 
         yield* state
@@ -1747,26 +1754,36 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 input.sessionID,
                 Effect.gen(function* () {
                   if (foregroundStarting.get(input.sessionID) !== reservation) {
-                    return false
+                    return { started: false, resumePausedQueue: false }
                   }
                   if (foregroundStartupCancelled.has(reservation)) {
-                    return false
+                    return { started: false, resumePausedQueue: false }
                   }
+                  const pendingInfo = yield* pending.get(input.sessionID)
+                  const resumePausedQueue = foregroundShouldResumePausedQueue(pendingInfo)
                   yield* ensureForegroundStartupOpen(input.sessionID)
                   if (foregroundStartupCancelled.has(reservation)) {
-                    return false
+                    return { started: false, resumePausedQueue: false }
                   }
                   yield* submitPromptInput(input)
-                  return true
+                  return { started: true, resumePausedQueue }
                 }),
               )
-              if (!started) {
+              if (!started.started) {
                 return yield* foregroundFallback(input)
               }
               submitted = true
+              resumePausedQueueAfterResult = started.resumePausedQueue
+              if (resumePausedQueueAfterResult) {
+                yield* pending.resume(input.sessionID).pipe(Effect.ignore)
+                resumePausedQueueAfterResult = false
+              }
               yield* Deferred.succeed(accepted, undefined)
               clearForegroundStartupReservation(input.sessionID, reservation)
-              return yield* runLoop(input.sessionID)
+              const result = yield* runLoop(input.sessionID)
+              const latestPending = yield* pending.get(input.sessionID)
+              resumePausedQueueAfterResult ||= foregroundShouldResumePausedQueue(latestPending)
+              return result
             }).pipe(
               Effect.onExit((exit) =>
                 Effect.gen(function* () {
@@ -1788,6 +1805,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 if (!submitted) {
                   yield* state.setPromptRunning(input.sessionID, false)
                   yield* pending.refresh(input.sessionID)
+                }
+                if (submitted && Exit.isSuccess(exit)) {
+                  yield* Effect.gen(function* () {
+                    const latestPending = yield* pending.get(input.sessionID)
+                    if (resumePausedQueueAfterResult || foregroundShouldResumePausedQueue(latestPending)) {
+                      yield* pending.resume(input.sessionID)
+                    }
+                  }).pipe(Effect.ignore)
                 }
                 yield* Deferred.done(result, exit)
               }).pipe(Effect.ignore),
@@ -1820,13 +1845,20 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       ) {
         yield* ensureSubscriptions()
         if (input.noReply === true) {
-          return yield* pending.withLock(
+          const submitted = yield* pending.withLock(
             input.sessionID,
             Effect.gen(function* () {
+              const pendingInfo = yield* pending.get(input.sessionID)
+              const resumePausedQueue = foregroundShouldResumePausedQueue(pendingInfo)
               yield* ensureForegroundPromptAvailable(input.sessionID)
-              return yield* submitPromptInput(input)
+              const message = yield* submitPromptInput(input)
+              return { message, resumePausedQueue }
             }),
           )
+          if (submitted.resumePausedQueue) {
+            yield* pending.resume(input.sessionID)
+          }
+          return submitted.message
         }
         const foregroundRun = yield* pending.withLock(
           input.sessionID,
@@ -1853,10 +1885,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         if (input.noReply === true) {
           const resolved = yield* resolvePromptIdentity(input)
           const nextTurnDraft = buildPendingPromptDraft(input, resolved)
-          yield* pending.withLock(
+          const resumePausedQueue = yield* pending.withLock(
             input.sessionID,
             Effect.gen(function* () {
               const pendingInfo = yield* pending.get(input.sessionID)
+              const resumePausedQueue = foregroundShouldResumePausedQueue(pendingInfo)
               const stopRequested = yield* state.isStopRequested(input.sessionID)
               if (stopRequested) {
                 throw new SessionPending.ConflictError({
@@ -1864,7 +1897,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
                 })
               }
-              if (pendingInfo.blockedSteers || pendingInfo.steer.length > 0 || pendingInfo.queue.length > 0) {
+              if (foregroundBlockedByPending(pendingInfo)) {
                 throw new SessionPending.ConflictError({
                   sessionID: input.sessionID,
                   message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
@@ -1872,11 +1905,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               }
               if (foregroundStarting.has(input.sessionID) || (yield* state.busyKind(input.sessionID)) !== "idle") {
                 yield* addBusyPendingItemWithinLock(input.sessionID, pendingInfo, nextTurnDraft, { noReply: true })
-                return
+                return false
               }
               yield* submitPromptInput(input)
+              return resumePausedQueue
             }),
           )
+          if (resumePausedQueue) {
+            yield* pending.resume(input.sessionID)
+          }
           return
         }
         const resolved = yield* resolvePromptIdentity(input)
@@ -1894,7 +1931,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
                 })
               }
-              if (pendingInfo.blockedSteers || pendingInfo.steer.length > 0 || pendingInfo.queue.length > 0) {
+              if (foregroundBlockedByPending(pendingInfo)) {
                 throw new SessionPending.ConflictError({
                   sessionID: input.sessionID,
                   message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
@@ -1917,7 +1954,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
                 })
               }
-              if (pendingInfo.blockedSteers || pendingInfo.steer.length > 0 || pendingInfo.queue.length > 0) {
+              if (foregroundBlockedByPending(pendingInfo)) {
                 throw new SessionPending.ConflictError({
                   sessionID: input.sessionID,
                   message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
@@ -2712,9 +2749,18 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
             if (item.draft.kind === "prompt") {
+              const latestAssistant = (yield* sessions.messages({ sessionID })).findLast(
+                (message) => message.info.role === "assistant",
+              )
+              const draftMessageID = item.draft.request.messageID
+              const messageID =
+                draftMessageID && (!latestAssistant || latestAssistant.info.id < draftMessageID)
+                  ? draftMessageID
+                  : MessageID.ascending()
               yield* submitPromptInput({
                 ...item.draft.request,
                 sessionID,
+                messageID,
               })
               return undefined
             }
@@ -2895,7 +2941,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   if (evt.properties.status.type !== "idle") return
                   const info = yield* pending.get(evt.properties.sessionID)
                   if (!info.blockedSteers && info.steer.length > 0) {
-                    yield* pending.markSteersBlocked(evt.properties.sessionID)
+                    yield* pending.promoteSteersToQueue(evt.properties.sessionID)
                     return
                   }
                   yield* pumpWithErrorHandling(evt.properties.sessionID)

@@ -322,6 +322,28 @@ export namespace SessionPending {
     return promptRunning && !stopRequested && !entry.info.paused && !entry.blockedSteers
   }
 
+  function promoteSteersToQueue(entry: Entry) {
+    if (entry.info.steer.length === 0) return
+    const now = Date.now()
+    const promoted = entry.info.steer.splice(0)
+    for (const item of promoted) {
+      item.lane = "queue"
+      item.time.updated = now
+    }
+    entry.info.queue.unshift(...promoted)
+    entry.blockedSteers = false
+    entry.info.blockedSteers = false
+  }
+
+  function normalizeBlockedSteers(entry: Entry) {
+    if (!entry.blockedSteers && !entry.info.blockedSteers) return false
+    entry.info.paused = true
+    if (entry.info.steer.length > 0) promoteSteersToQueue(entry)
+    entry.blockedSteers = false
+    entry.info.blockedSteers = false
+    return true
+  }
+
   export interface Interface {
     readonly withLock: <T, E, R>(sessionID: SessionID, effect: Effect.Effect<T, E, R>) => Effect.Effect<T, E, R>
     readonly get: (sessionID: SessionID) => Effect.Effect<Info>
@@ -362,7 +384,7 @@ export namespace SessionPending {
     ) => Effect.Effect<Option.Option<T>, E, R>
     readonly beginDispatch: (sessionID: SessionID, item: Item) => Effect.Effect<boolean>
     readonly restore: (sessionID: SessionID, item: Item) => Effect.Effect<Info>
-    readonly markSteersBlocked: (sessionID: SessionID) => Effect.Effect<Info>
+    readonly promoteSteersToQueue: (sessionID: SessionID) => Effect.Effect<Info>
   }
 
   export class Service extends Context.Service<Service, Interface>()("@opencode/SessionPending") {}
@@ -411,6 +433,9 @@ export namespace SessionPending {
 
       const current = Effect.fn("SessionPending.current")(function* (sessionID: SessionID) {
         const entry = yield* currentEntry(sessionID)
+        if (normalizeBlockedSteers(entry)) {
+          yield* persist(sessionID, entry)
+        }
         const info = cloneInfo(entry.info)
         const stopRequested = entry.stopRequested || (yield* runState.isStopRequested(sessionID))
         info.stopRequested = stopRequested
@@ -510,19 +535,23 @@ export namespace SessionPending {
         if (stopRequestedAfter) {
           next.info.paused = true
         }
-        if (input.lane === "steer" && !steerAllowed(next, promptRunningAfter, stopRequestedAfter)) {
+        const steerUnavailable = input.lane === "steer" && !steerAllowed(next, promptRunningAfter, stopRequestedAfter)
+        if (steerUnavailable) {
           next.info.paused = true
-          next.blockedSteers = true
         }
-        laneList(next.info, input.lane).push({
+        const lane = steerUnavailable ? "queue" : input.lane
+        const now = Date.now()
+        const item = {
           id: ulid(),
-          lane: input.lane,
+          lane,
           draft: structuredClone(input.draft),
           time: {
-            created: Date.now(),
-            updated: Date.now(),
+            created: now,
+            updated: now,
           },
-        })
+        }
+        if (steerUnavailable) laneList(next.info, lane).unshift(item)
+        else laneList(next.info, lane).push(item)
         return yield* persist(input.sessionID, next)
       })
 
@@ -649,7 +678,7 @@ export namespace SessionPending {
       ) {
         return yield* mutate(sessionID, (draft) => {
           draft.info.paused = true
-          if (options?.blockSteers && draft.info.steer.length > 0) draft.blockedSteers = true
+          if (options?.blockSteers) promoteSteersToQueue(draft)
         })
       })
 
@@ -660,7 +689,7 @@ export namespace SessionPending {
         return yield* mutate(sessionID, (draft) => {
           draft.stopRequested = true
           draft.info.paused = true
-          if (options?.blockSteers && draft.info.steer.length > 0) draft.blockedSteers = true
+          if (options?.blockSteers) promoteSteersToQueue(draft)
         })
       })
 
@@ -674,8 +703,7 @@ export namespace SessionPending {
       })
 
       const resume = Effect.fn("SessionPending.resume")(function* (sessionID: SessionID) {
-        let blockedBySteers = false
-        const info = yield* withLock(
+        return yield* withLock(
           sessionID,
           Effect.gen(function* () {
             const next = yield* currentEntry(sessionID)
@@ -685,20 +713,16 @@ export namespace SessionPending {
             const canSteer = yield* runState.isPromptRunning(sessionID)
             next.info.canSteer = canSteer
             next.info.blockedSteers = next.blockedSteers
+            normalizeBlockedSteers(next)
             if (next.info.steer.length > 0 && !canSteer) {
-              next.info.paused = true
-              next.blockedSteers = true
-              next.info.blockedSteers = true
-              blockedBySteers = true
-              return yield* persist(sessionID, next)
+              promoteSteersToQueue(next)
             }
-            if (next.blockedSteers) throw conflict(sessionID, "Resolve steer items before resuming")
+            next.blockedSteers = false
+            next.info.blockedSteers = false
             next.info.paused = false
             return yield* persist(sessionID, next)
           }),
         )
-        if (blockedBySteers) throw conflict(sessionID, "Resolve steer items before resuming")
-        return info
       })
 
       const takeSteer = Effect.fn("SessionPending.takeSteer")(function* (sessionID: SessionID) {
@@ -790,11 +814,13 @@ export namespace SessionPending {
         })
       })
 
-      const markSteersBlocked = Effect.fn("SessionPending.markSteersBlocked")(function* (sessionID: SessionID) {
+      const promotePendingSteersToQueue = Effect.fn("SessionPending.promoteSteersToQueue")(function* (
+        sessionID: SessionID,
+      ) {
         return yield* mutate(sessionID, (draft) => {
           if (draft.info.steer.length === 0) return
           draft.info.paused = true
-          draft.blockedSteers = true
+          promoteSteersToQueue(draft)
         })
       })
 
@@ -823,7 +849,7 @@ export namespace SessionPending {
         dispatchClaimed,
         beginDispatch,
         restore,
-        markSteersBlocked,
+        promoteSteersToQueue: promotePendingSteersToQueue,
       })
     }),
   )

@@ -42,6 +42,9 @@ const withCategory = (category: string) => {
   })
 }
 
+const isPendingConflictError = (error: unknown) =>
+  typeof error === "object" && error !== null && "name" in error && error.name === "SessionPendingConflictError"
+
 export const useSessionCommands = (actions: SessionCommandContext) => {
   const command = useCommand()
   const dialog = useDialog()
@@ -309,7 +312,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
 
         const result = await sdk.client.session.revert({ sessionID, messageID: message.id })
         if (result.error) {
-          if (result.error.name === "SessionPendingConflictError") {
+          if (isPendingConflictError(result.error)) {
             await actions.invalidatePending?.(sessionID)
           }
           throw result.error
@@ -350,7 +353,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         if (!next) {
           const result = await sdk.client.session.unrevert({ sessionID })
           if (result.error) {
-            if (result.error.name === "SessionPendingConflictError") {
+            if (isPendingConflictError(result.error)) {
               await actions.invalidatePending?.(sessionID)
             }
             throw result.error
@@ -367,7 +370,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
 
         const result = await sdk.client.session.revert({ sessionID, messageID: next.id })
         if (result.error) {
-          if (result.error.name === "SessionPendingConflictError") {
+          if (isPendingConflictError(result.error)) {
             await actions.invalidatePending?.(sessionID)
           }
           throw result.error

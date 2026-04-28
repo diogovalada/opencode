@@ -717,7 +717,7 @@ export const SessionRoutes = lazy(() =>
       describeRoute({
         summary: "Stop session",
         description:
-          "Stop an active session and pause pending follow-ups, requiring explicit resolution or resume afterwards.",
+          "Stop an active session, promote steer follow-ups to queued work, and pause pending follow-ups until explicit resume.",
         operationId: "session.stop",
         responses: {
           200: {
@@ -748,7 +748,6 @@ export const SessionRoutes = lazy(() =>
           pendingInfo.steer.length > 0 ||
           pendingInfo.queue.length > 0
         if (!shouldStop && !shouldPauseScheduler) {
-          await SessionPrompt.cancel(sessionID)
           await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.finishStop(sessionID)))
           await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.refresh(sessionID)))
           return c.json(true)
@@ -759,7 +758,7 @@ export const SessionRoutes = lazy(() =>
             SessionPending.Service.use((svc) => svc.beginStop(sessionID, { blockSteers: true })),
           )
           beganStop = true
-          await SessionPrompt.cancel(sessionID)
+          if (shouldStop) await SessionPrompt.cancel(sessionID)
         } finally {
           if (beganStop) {
             await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.finishStop(sessionID))).catch(() => {})

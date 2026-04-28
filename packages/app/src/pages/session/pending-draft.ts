@@ -12,7 +12,8 @@ import { readCommentMetadata } from "@/utils/comment-note"
 import { batch } from "solid-js"
 
 const draftText = (prompt: Prompt) => prompt.map((part) => ("content" in part ? part.content : "")).join("")
-const draftImages = (prompt: Prompt) => prompt.filter((part): part is Extract<Prompt[number], { type: "image" }> => part.type === "image")
+const draftImages = (prompt: Prompt) =>
+  prompt.filter((part): part is Extract<Prompt[number], { type: "image" }> => part.type === "image")
 
 export function pendingDraftPreview(prompt: Prompt, attachmentName: string) {
   const text = prompt
@@ -105,10 +106,85 @@ const pendingPromptPartKey = (part: Prompt[number]) =>
     }),
   )
 
-const promptContextFromPendingParts = (
-  parts: Part[],
-  options?: { includeFileParts?: boolean; directory?: string },
-) => {
+type PendingPromptPart = SessionPendingDraft["composer"]["prompt"][number]
+type PendingContextItem = SessionPendingDraft["composer"]["context"][number]
+
+const cloneSelection = (selection?: Pick<FileSelection, "startLine" | "startChar" | "endLine" | "endChar">) => {
+  if (!selection) return undefined
+  return {
+    startLine: selection.startLine,
+    startChar: selection.startChar,
+    endLine: selection.endLine,
+    endChar: selection.endChar,
+  }
+}
+
+const clonePromptPart = (part: Prompt[number] | PendingPromptPart): Prompt[number] => {
+  switch (part.type) {
+    case "text":
+      return {
+        type: "text",
+        content: part.content,
+        start: part.start,
+        end: part.end,
+      }
+    case "image":
+      return {
+        type: "image",
+        id: part.id,
+        filename: part.filename,
+        mime: part.mime,
+        dataUrl: part.dataUrl,
+      }
+    case "agent":
+      return {
+        type: "agent",
+        content: part.content,
+        start: part.start,
+        end: part.end,
+        name: part.name,
+      }
+    case "file": {
+      const next: Extract<Prompt[number], { type: "file" }> = {
+        type: "file",
+        content: part.content,
+        start: part.start,
+        end: part.end,
+        path: part.path,
+      }
+      if (part.selection) next.selection = cloneSelection(part.selection)
+      return next
+    }
+  }
+  throw new Error(`Unsupported prompt part type: ${(part as { type?: string }).type ?? "unknown"}`)
+}
+
+const clonePrompt = (prompt: readonly (Prompt[number] | PendingPromptPart)[]) => prompt.map(clonePromptPart)
+
+const cloneContextItemValue = (
+  item: (ContextItem & { key?: string }) | PendingContextItem,
+): Omit<ContextItem & { key: string }, "key"> => {
+  const next: Omit<ContextItem & { key: string }, "key"> = {
+    type: "file",
+    path: item.path,
+  }
+  if (item.selection) next.selection = cloneSelection(item.selection)
+  if (item.comment !== undefined) next.comment = item.comment
+  if (item.commentID !== undefined) next.commentID = item.commentID
+  if (item.commentOrigin !== undefined) next.commentOrigin = item.commentOrigin
+  if (item.preview !== undefined) next.preview = item.preview
+  return next
+}
+
+const cloneContextItem = (item: (ContextItem & { key: string }) | PendingContextItem) => ({
+  key: item.key,
+  ...cloneContextItemValue(item),
+})
+
+const cloneContextItems = (items: readonly ((ContextItem & { key: string }) | PendingContextItem)[]) =>
+  items.map(cloneContextItem)
+
+const promptContextFromPendingParts = (parts: Part[], options?: { includeFileParts?: boolean; directory?: string }) => {
   const items = new Map<string, FileContextItem & { key: string }>()
   const commentFileSelections = new Set<string>()
   const commentMentionPaths = new Set<string>()
@@ -142,9 +218,7 @@ const promptContextFromPendingParts = (
     if (part.type === "text") {
       const meta = readCommentMetadata(part.metadata)
       if (!meta) continue
-      commentFileSelections.add(
-        pendingContextKey(pendingAbsolutePath(options?.directory, meta.path), meta.selection),
-      )
+      commentFileSelections.add(pendingContextKey(pendingAbsolutePath(options?.directory, meta.path), meta.selection))
       for (const mentionPath of pendingCommentMentionPaths(meta.comment)) {
         commentMentionPaths.add(pendingAbsolutePath(options?.directory, mentionPath))
       }
@@ -175,7 +249,9 @@ const pendingRequestPrompt = (parts: unknown[] | undefined, directory: string, a
   extractPromptFromParts((parts ?? []) as Part[], {
     directory,
     attachmentName,
-  }).filter((part, _index, list) => !(part.type === "text" && !part.content && list.some((item) => item.type !== "text")))
+  }).filter(
+    (part, _index, list) => !(part.type === "text" && !part.content && list.some((item) => item.type !== "text")),
+  )
 
 const historyCommentsFromContext = (
   context: ReturnType<typeof promptContextFromPendingParts>,
@@ -192,11 +268,10 @@ const historyCommentsFromContext = (
       {
         id: item.commentID ?? item.key,
         file: item.path,
-        selection:
-          existing?.selection ?? {
-            start: Math.min(selection.startLine, selection.endLine),
-            end: Math.max(selection.startLine, selection.endLine),
-          },
+        selection: existing?.selection ?? {
+          start: Math.min(selection.startLine, selection.endLine),
+          end: Math.max(selection.startLine, selection.endLine),
+        },
         comment,
         time: existing?.time ?? Date.now() + index,
       } satisfies LineComment,
@@ -220,10 +295,7 @@ export function fromRequestParts(input: {
 
 type RestoredComposerState = ReturnType<typeof fromRequestParts>
 
-export function clearPromptContextItems(
-  items: readonly Pick<ContextItem, "key">[],
-  remove: (key: string) => void,
-) {
+export function clearPromptContextItems(items: readonly { key: string }[], remove: (key: string) => void) {
   for (const item of items) {
     remove(item.key)
   }
@@ -234,15 +306,7 @@ export function restorePromptContextItems(
   add: (item: Omit<RestoredComposerState["context"][number], "key">) => void,
 ) {
   for (const item of items) {
-    add({
-      type: item.type,
-      path: item.path,
-      selection: item.selection,
-      comment: item.comment,
-      commentID: item.commentID,
-      commentOrigin: item.commentOrigin,
-      preview: item.preview,
-    })
+    add(cloneContextItemValue(item))
   }
 }
 
@@ -251,7 +315,7 @@ export function restoreComposerFromRequestParts(input: {
   directory: string
   attachmentName: string
   existingComments?: readonly Pick<LineComment, "id" | "file" | "selection" | "time">[]
-  currentContextItems: () => readonly Pick<ContextItem, "key">[]
+  currentContextItems: () => readonly { key: string }[]
   removeContext: (key: string) => void
   addContext: (item: Omit<RestoredComposerState["context"][number], "key">) => void
   replaceComments: (comments: RestoredComposerState["comments"]) => void
@@ -283,8 +347,8 @@ export function toPendingDraft(input: {
   const images = draftImages(draft.prompt)
   const preview = pendingDraftPreview(draft.prompt, attachmentName)
   const composerState = {
-    prompt: structuredClone(draft.prompt),
-    context: structuredClone(draft.context),
+    prompt: clonePrompt(draft.prompt),
+    context: cloneContextItems(draft.context),
   }
 
   if (text.startsWith("/")) {
@@ -340,19 +404,16 @@ export function toPendingDraft(input: {
   } satisfies SessionPendingDraft
 }
 
-export function fromPendingDraft(input: {
-  draft: SessionPendingDraft
-  directory: string
-  attachmentName: string
-}) {
+export function fromPendingDraft(input: { draft: SessionPendingDraft; directory: string; attachmentName: string }) {
   const { draft, directory, attachmentName } = input
-  const requestAgent = draft.kind === "command" ? draft.request.agent ?? draft.request.resolved?.agent : draft.request.agent
+  const requestAgent =
+    draft.kind === "command" ? (draft.request.agent ?? draft.request.resolved?.agent) : draft.request.agent
   const requestModel =
     draft.kind === "command"
-      ? pendingModelKey(draft.request.model) ?? draft.request.resolved?.model
+      ? (pendingModelKey(draft.request.model) ?? draft.request.resolved?.model)
       : pendingModelKey(draft.request.model)
   const requestVariant =
-    draft.kind === "command" ? draft.request.variant ?? draft.request.resolved?.variant : draft.request.variant
+    draft.kind === "command" ? (draft.request.variant ?? draft.request.resolved?.variant) : draft.request.variant
 
   if (draft.kind === "prompt" && draft.composer.context.length === 0) {
     const restored = fromRequestParts({
@@ -370,13 +431,13 @@ export function fromPendingDraft(input: {
   }
 
   if (draft.kind === "command" && (draft.request.parts?.length ?? 0) > 0) {
-    const prompt = structuredClone(draft.composer.prompt) as Prompt
+    const prompt = clonePrompt(draft.composer.prompt)
     const recoveredPrompt = pendingRequestPrompt(draft.request.parts, directory, attachmentName).filter(
       (part): part is Exclude<Prompt[number], { type: "text" }> => part.type !== "text",
     )
     const seenPromptParts = new Set(prompt.map((part) => pendingPromptPartKey(part)))
     const missingPromptParts = recoveredPrompt.filter((part) => !seenPromptParts.has(pendingPromptPartKey(part)))
-    const context = structuredClone(draft.composer.context) as (ContextItem & { key: string })[]
+    const context = cloneContextItems(draft.composer.context)
     const seenContext = new Set(
       context.map((item) => pendingContextKey(item.path, item.selection, item.comment, item.commentID)),
     )
@@ -399,8 +460,8 @@ export function fromPendingDraft(input: {
   }
 
   return {
-    prompt: structuredClone(draft.composer.prompt) as Prompt,
-    context: structuredClone(draft.composer.context) as (ContextItem & { key: string })[],
+    prompt: clonePrompt(draft.composer.prompt),
+    context: cloneContextItems(draft.composer.context),
     agent: requestAgent,
     model: requestModel,
     variant: requestVariant,

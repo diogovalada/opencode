@@ -438,7 +438,7 @@ describe("applyDirectoryEvent", () => {
     expect(store.part[messageID]).toBeUndefined()
   })
 
-  test("ignores session.pending.updated events because pending freshness is page-owned", () => {
+  test("applies session.pending.updated events so pending docks do not stay stale", () => {
     const [store, setStore] = createStore(baseState())
     const nextPending: SessionPending = {
       canSteer: true,
@@ -460,7 +460,7 @@ describe("applyDirectoryEvent", () => {
       loadLsp() {},
     })
 
-    expect(store.session_pending.ses_1).toBeUndefined()
+    expect(store.session_pending.ses_1).toEqual(nextPending)
   })
 
   test("tracks permission and question request lifecycles", () => {

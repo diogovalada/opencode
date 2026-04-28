@@ -77,8 +77,7 @@ interface PromptInputProps {
   editSubmitBlockedReason?: string
   editCancelBlockedReason?: string
   followupEnabled?: boolean
-  shouldQueue?: (event: Event) => boolean
-  shouldSteer?: () => boolean
+  followupLane?: (event: Event) => "queue" | "steer" | undefined
   onQueue?: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
   onSteer?: (draft: FollowupDraft) => Promise<FollowupActionResult> | FollowupActionResult
   onAbort?: () => void | (() => void)
@@ -315,16 +314,27 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return text.trim().length === 0 && imageAttachments().length === 0 && commentCount() === 0
   })
   const editing = createMemo(() => !!props.editingID)
-  const stopping = createMemo(() => working() && blank())
+  const emptyEdit = createMemo(() => editing() && blank())
+  const stopping = createMemo(() => working() && blank() && !editing())
   const stopEditingRun = createMemo(() => working() && editing())
   const sendBlocked = createMemo(() => !!props.submitBlockedReason && !props.editingID && !props.followupEnabled)
   const editSubmitBlocked = createMemo(() => !!props.editingID && !!props.editSubmitBlockedReason)
   const editCancelBlocked = createMemo(() => !!props.editingID && !!props.editCancelBlockedReason)
+  const submitIcon = createMemo(() => {
+    if (stopping() && !editing()) return "stop"
+    if (editing()) return "edit"
+    return "arrow-up"
+  })
+  const submitLabel = createMemo(() => {
+    if (stopping() && !editing()) return language.t("prompt.action.stop")
+    if (editing()) return language.t("common.save")
+    return language.t("prompt.action.send")
+  })
   const tip = () => {
-    if (stopping()) {
+    if (stopping() && !editing()) {
       return (
         <div class="flex items-center gap-2">
-          <span>{language.t("prompt.action.stop")}</span>
+          <span>{submitLabel()}</span>
           <span class="text-icon-base text-12-medium text-[10px]!">{language.t("common.key.esc")}</span>
         </div>
       )
@@ -335,7 +345,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
     return (
       <div class="flex items-center gap-2">
-        <span>{language.t("prompt.action.send")}</span>
+        <span>{submitLabel()}</span>
         <Icon name="enter" size="small" class="text-icon-base" />
       </div>
     )
@@ -1083,13 +1093,17 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     )
   }
 
+  let hydratedEditID: string | undefined
+
   createEffect(
     on(
       () => props.edit?.id,
-      (id, prev) => {
+      (id) => {
         const edit = props.edit
         if (!id) {
-          if (prev) {
+          const wasEditing = !!hydratedEditID
+          hydratedEditID = undefined
+          if (wasEditing) {
             const restoreSelection = editSelection()
             if (restoreSelection && !hasComposerDraft()) {
               local.agent.set(restoreSelection.agent)
@@ -1105,8 +1119,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           return
         }
         if (!id || !edit) return
+        if (hydratedEditID === id) return
 
-        if (!prev) {
+        const previousEditID = hydratedEditID
+        hydratedEditID = id
+
+        if (!previousEditID) {
           setRestoreEditSelectionWhenDraftClears(false)
           const model = local.model.current()
           setEditSelection({
@@ -1231,8 +1249,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     newSessionWorktree: () => props.newSessionWorktree,
     onNewSessionWorktreeReset: props.onNewSessionWorktreeReset,
     submitBlocked: sendBlocked,
-    shouldQueue: props.shouldQueue,
-    shouldSteer: props.shouldSteer,
+    followupLane: props.followupLane,
     followupPending,
     setFollowupPending,
     onQueue: props.onQueue,
@@ -1389,6 +1406,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       event.preventDefault()
       if (event.repeat) return
       if (followupPending()) return
+      if (emptyEdit()) return
       if ((sendBlocked() || editSubmitBlocked()) && !stopping()) return
       if (
         working() &&
@@ -1573,15 +1591,16 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   disabled={
                     store.mode !== "normal" ||
                     followupPending() ||
+                    emptyEdit() ||
                     (blank() && !working()) ||
                     (!stopping() && (sendBlocked() || editSubmitBlocked()))
                   }
                   tabIndex={store.mode === "normal" ? undefined : -1}
-                  icon={stopping() ? "stop" : "arrow-up"}
+                  icon={submitIcon()}
                   variant="primary"
                   class="size-8"
                   style={buttons()}
-                  aria-label={stopping() ? language.t("prompt.action.stop") : language.t("prompt.action.send")}
+                  aria-label={submitLabel()}
                 />
               </Tooltip>
             </div>

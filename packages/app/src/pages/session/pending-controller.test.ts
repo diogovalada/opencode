@@ -10,7 +10,6 @@ import {
   getPendingItemActionBlockReason,
   getPendingMoveLaneBlockReason,
   getQueueSubmitBlockReason,
-  getResolveBlockedSteersBlockReason,
   getResumeBlockReason,
   getStartEditBlockReason,
   getSteerSubmitBlockReason,
@@ -80,6 +79,20 @@ describe("pending controller", () => {
         }),
       ),
     ).toBeUndefined()
+  })
+
+  test("busy session can queue a follow-up while pending freshness is unknown", () => {
+    const state = derivePendingControllerState(
+      base({
+        runtime: "busy",
+        pendingKnowledge: "unknown",
+        preferredFollowupLane: "steer",
+      }),
+    )
+    expect(state.canForegroundSubmit).toBe(false)
+    expect(state.canQueueSubmit).toBe(true)
+    expect(state.canSteerSubmit).toBe(false)
+    expect(state.primaryFollowupLane).toBe("queue")
   })
 
   test("T5 refreshing does not block edit save for an active local edit", () => {
@@ -180,30 +193,43 @@ describe("pending controller", () => {
     ).toBeUndefined()
   })
 
-  test("T10 busy can steer enables both queue and steer submits", () => {
-    const state = derivePendingControllerState(
-      base({
-        runtime: "busy",
-        pending: pending({ canSteer: true }),
-      }),
-    )
-    expect(state.mode).toBe("busyCanSteer")
-    expect(state.canQueueSubmit).toBe(true)
-    expect(state.canSteerSubmit).toBe(true)
-    expect(state.primaryFollowupLane).toBe("steer")
-  })
-
-  test("T11 busy without steer capability blocks steer explicitly", () => {
+  test("T10 busy enables both queue and steer submits without trusting canSteer", () => {
     const state = derivePendingControllerState(
       base({
         runtime: "busy",
         pending: pending({ canSteer: false }),
       }),
     )
-    expect(getSteerSubmitBlockReason(base({ runtime: "busy", pending: pending({ canSteer: false }) }))).toBe(
-      "cannot_steer_now",
+    expect(state.mode).toBe("busy")
+    expect(state.canQueueSubmit).toBe(true)
+    expect(state.canSteerSubmit).toBe(true)
+    expect(state.primaryFollowupLane).toBe("steer")
+  })
+
+  test("busy can steer honors queue as preferred follow-up lane", () => {
+    const state = derivePendingControllerState(
+      base({
+        runtime: "busy",
+        preferredFollowupLane: "queue",
+        pending: pending({ canSteer: false }),
+      }),
     )
+    expect(state.canQueueSubmit).toBe(true)
+    expect(state.canSteerSubmit).toBe(true)
     expect(state.primaryFollowupLane).toBe("queue")
+  })
+
+  test("T11 server stop request blocks steer explicitly", () => {
+    const state = derivePendingControllerState(
+      base({
+        runtime: "busy",
+        pending: pending({ stopRequested: true }),
+      }),
+    )
+    expect(getSteerSubmitBlockReason(base({ runtime: "busy", pending: pending({ stopRequested: true }) }))).toBe(
+      "blocked_by_pending",
+    )
+    expect(state.primaryFollowupLane).toBeUndefined()
   })
 
   test("T12 idle with queued items blocks foreground submit", () => {
@@ -216,18 +242,35 @@ describe("pending controller", () => {
     ).toBe("blocked_by_pending")
   })
 
-  test("T13 idle with blocked steers blocks resume", () => {
+  test("paused queue-only state allows foreground submit to bypass the queue", () => {
     expect(
-      getResumeBlockReason(
+      getForegroundSubmitBlockReason(
         base({
           pending: pending({
             paused: true,
-            blockedSteers: true,
-            steer: [{ id: "s1" } as SessionPending["steer"][number]],
+            queue: [{ id: "q1" } as SessionPending["queue"][number]],
           }),
         }),
       ),
-    ).toBe("blocked_by_pending")
+    ).toBeUndefined()
+  })
+
+  test("T13 legacy blocked steers are presented as paused queue work", () => {
+    const state = derivePendingControllerState(
+      base({
+        pending: pending({
+          paused: true,
+          blockedSteers: true,
+          steer: [{ id: "s1" } as SessionPending["steer"][number]],
+        }),
+      }),
+    )
+
+    expect(state.pendingShape).toBe("queueOnly")
+    expect(state.effectivePending?.blockedSteers).toBe(false)
+    expect(state.effectivePending?.steer).toEqual([])
+    expect(state.effectivePending?.queue.map((item) => item.id)).toEqual(["s1"])
+    expect(state.canResume).toBe(true)
   })
 
   test("T14 paused idle queue-only state enables resume", () => {
@@ -243,6 +286,68 @@ describe("pending controller", () => {
     ).toBeUndefined()
   })
 
+  test("busy paused queue-only state does not show resume during an active turn", () => {
+    expect(
+      getResumeBlockReason(
+        base({
+          runtime: "busy",
+          pending: pending({
+            paused: true,
+            queue: [{ id: "q1" } as SessionPending["queue"][number]],
+          }),
+        }),
+      ),
+    ).toBe("blocked_by_pending")
+  })
+
+  test("busy paused queue-only state does not allow moving queued items to steer", () => {
+    expect(
+      getPendingMoveLaneBlockReason(
+        base({
+          runtime: "busy",
+          pending: pending({
+            paused: true,
+            queue: [{ id: "q1" } as SessionPending["queue"][number]],
+          }),
+        }),
+        "q1",
+        "steer",
+      ),
+    ).toBe("cannot_steer_now")
+  })
+
+  test("server-confirmed paused pending clears stale local stop projection without showing busy resume", () => {
+    const state = derivePendingControllerState(
+      base({
+        runtime: "busy",
+        stopProjectionActive: true,
+        pending: pending({
+          paused: true,
+          queue: [{ id: "q1" } as SessionPending["queue"][number]],
+        }),
+      }),
+    )
+
+    expect(state.projectionAxis).toBe("none")
+    expect(state.canResume).toBe(false)
+  })
+
+  test("server stop request keeps stop projection active until stop finishes", () => {
+    const state = derivePendingControllerState(
+      base({
+        runtime: "busy",
+        stopProjectionActive: true,
+        pending: pending({
+          paused: true,
+          stopRequested: true,
+          queue: [{ id: "q1" } as SessionPending["queue"][number]],
+        }),
+      }),
+    )
+
+    expect(state.projectionAxis).toBe("stopProjected")
+  })
+
   test("resume is blocked while a local edit is active", () => {
     expect(
       getResumeBlockReason(
@@ -255,20 +360,6 @@ describe("pending controller", () => {
         }),
       ),
     ).toBe("editing_in_progress")
-  })
-
-  test("paused idle blocked-steer state enables move-all-steers-to-queue", () => {
-    expect(
-      getResolveBlockedSteersBlockReason(
-        base({
-          pending: pending({
-            paused: true,
-            blockedSteers: true,
-            steer: [{ id: "s1" } as SessionPending["steer"][number]],
-          }),
-        }),
-      ),
-    ).toBeUndefined()
   })
 
   test("T15 queue submit is blocked while another followup mutation is in flight", () => {
@@ -345,7 +436,7 @@ describe("pending controller", () => {
     ).toBeUndefined()
   })
 
-  test("stop projection does not surface blocked-steers recovery UI", () => {
+  test("stop projection presents steer items as paused queue work", () => {
     const state = derivePendingControllerState(
       base({
         runtime: "busy",
@@ -357,30 +448,34 @@ describe("pending controller", () => {
         }),
       }),
     )
-    expect(state.pendingShape).toBe("blockedSteers")
-    expect(state.showBlockedSteersRecovery).toBe(false)
+    expect(state.pendingShape).toBe("queueOnly")
+    expect(state.effectivePending?.steer).toEqual([])
+    expect(state.effectivePending?.queue.map((item) => item.id)).toEqual(["s1"])
+    expect(state.effectivePending?.paused).toBe(true)
   })
 
-  test("server-confirmed stop request blocks follow-up and row actions", () => {
+  test("server-confirmed stop request blocks new follow-ups but still allows row resolution", () => {
     const input = base({
       runtime: "busy",
       pending: pending({ stopRequested: true, queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
     })
     expect(getQueueSubmitBlockReason(input)).toBe("blocked_by_pending")
-    expect(getPendingItemActionBlockReason(input)).toBe("blocked_by_pending")
-    expect(getStartEditBlockReason(input)).toBe("blocked_by_pending")
+    expect(getPendingItemActionBlockReason(input)).toBeUndefined()
+    expect(getStartEditBlockReason(input)).toBeUndefined()
   })
 
-  test("projected stop request blocks starting edit", () => {
+  test("projected stop request still allows row resolution", () => {
+    const input = base({
+      runtime: "busy",
+      stopProjectionActive: true,
+      pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
+    })
+    expect(getPendingItemActionBlockReason(input)).toBeUndefined()
     expect(
       getStartEditBlockReason(
-        base({
-          runtime: "busy",
-          stopProjectionActive: true,
-          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
-        }),
+        input,
       ),
-    ).toBe("blocked_by_pending")
+    ).toBeUndefined()
   })
 
   test("starting edit requires an empty composer", () => {
@@ -416,12 +511,25 @@ describe("pending controller", () => {
     ).toBeUndefined()
   })
 
-  test("moving an item to steer is blocked when steering is unavailable", () => {
+  test("moving an item to steer ignores stale canSteer false while busy", () => {
     expect(
       getPendingMoveLaneBlockReason(
         base({
           runtime: "busy",
           pending: pending({ canSteer: false }),
+        }),
+        "item-1",
+        "steer",
+      ),
+    ).toBeUndefined()
+  })
+
+  test("moving an item to steer is blocked while stop is requested", () => {
+    expect(
+      getPendingMoveLaneBlockReason(
+        base({
+          runtime: "busy",
+          pending: pending({ stopRequested: true }),
         }),
         "item-1",
         "steer",
@@ -541,6 +649,42 @@ describe("pending snapshot coordinator", () => {
     refreshResult.resolve(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] }))
     await inflightRefresh
 
+    expect(state.current.queue.map((item) => item.id)).toEqual(["after"])
+  })
+
+  test("background refresh with a known snapshot does not mark the dock loading", async () => {
+    const refreshResult = deferred<SessionPending | undefined>()
+    const state = {
+      current: pending({ queue: [{ id: "before" } as SessionPending["queue"][number]] }),
+      loading: false,
+      mutating: false,
+      known: true,
+    }
+    const coordinator = createPendingSnapshotCoordinator({
+      emptyState: pending(),
+      isKnown: () => state.known,
+      read: () => state.current,
+      write: (_sessionID, next) => {
+        state.current = next
+      },
+      isLoading: () => state.loading,
+      setLoading: (_sessionID, next) => {
+        state.loading = !!next
+      },
+      isMutating: () => state.mutating,
+      setMutating: (_sessionID, next) => {
+        state.mutating = !!next
+      },
+      fetch: async () => refreshResult.promise,
+      onError: () => undefined,
+    })
+
+    const inflightRefresh = coordinator.refresh("s1", { force: true, background: true })
+    expect(state.loading).toBe(false)
+
+    refreshResult.resolve(pending({ queue: [{ id: "after" } as SessionPending["queue"][number]] }))
+    expect(await inflightRefresh).toBe("applied")
+    expect(state.loading).toBe(false)
     expect(state.current.queue.map((item) => item.id)).toEqual(["after"])
   })
 
