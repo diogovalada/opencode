@@ -260,8 +260,13 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       .stop({
         sessionID,
       })
-      .catch(() => undefined)
-      .finally(rollback)
+      .then(
+        () => undefined,
+        () => {
+          rollback()
+          return undefined
+        },
+      )
   }
 
   const restoreCommentItems = (items: CommentItem[]) => {

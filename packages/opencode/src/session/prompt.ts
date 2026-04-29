@@ -70,6 +70,7 @@ const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested struc
 
   export interface Interface {
     readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
+    readonly isForegroundStarting: (sessionID: SessionID) => Effect.Effect<boolean>
     readonly prompt: (input: PromptInput) => Effect.Effect<MessageV2.WithParts, unknown>
     readonly promptAsync: (input: PromptInput) => Effect.Effect<void, unknown>
     readonly enqueuePrompt: (input: PromptInput) => Effect.Effect<void, unknown>
@@ -130,36 +131,25 @@ const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested struc
       const queuePumpRunning = new Set<SessionID>()
       const foregroundStarting = new Map<SessionID, ForegroundStartupReservation>()
       const foregroundStartupCancelled = new Set<ForegroundStartupReservation>()
-      type BusyPendingWaiterState = "pending" | "running-queue" | "running-steer"
-      type BusyPendingDelivery = "reply" | "no-reply"
-      const busyPendingWaiters = new Map<
+      type NoReplyPendingState = "pending" | "running-queue" | "running-steer"
+      const noReplyPendingItems = new Map<
         string,
         {
           sessionID: SessionID
-          delivery: BusyPendingDelivery
-          waiter?: Deferred.Deferred<MessageV2.WithParts, unknown>
-          state: BusyPendingWaiterState
+          state: NoReplyPendingState
         }
       >()
 
-      const completeBusyPendingWaiter = Effect.fn("SessionPrompt.completeBusyPendingWaiter")(function* (
-        itemID: string,
-        exit: Exit.Exit<MessageV2.WithParts, unknown>,
-      ) {
-        const waiter = busyPendingWaiters.get(itemID)
-        if (!waiter) return
-        busyPendingWaiters.delete(itemID)
-        if (!waiter.waiter) return
-        yield* Deferred.done(waiter.waiter, exit)
+      const clearNoReplyPendingItem = Effect.fn("SessionPrompt.clearNoReplyPendingItem")(function* (itemID: string) {
+        noReplyPendingItems.delete(itemID)
       })
 
-      const settleRunningSteerWaiters = Effect.fn("SessionPrompt.settleRunningSteerWaiters")(function* (
+      const clearRunningNoReplySteers = Effect.fn("SessionPrompt.clearRunningNoReplySteers")(function* (
         sessionID: SessionID,
-        exit: Exit.Exit<MessageV2.WithParts, unknown>,
       ) {
-        for (const [itemID, waiter] of busyPendingWaiters.entries()) {
-          if (waiter.sessionID !== sessionID || waiter.state !== "running-steer") continue
-          yield* completeBusyPendingWaiter(itemID, exit)
+        for (const [itemID, item] of noReplyPendingItems.entries()) {
+          if (item.sessionID !== sessionID || item.state !== "running-steer") continue
+          yield* clearNoReplyPendingItem(itemID)
         }
       })
 
@@ -169,6 +159,10 @@ const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested struc
         if (reservation) foregroundStartupCancelled.add(reservation)
         yield* state.cancel(sessionID)
         yield* pending.refresh(sessionID)
+      })
+
+      const isForegroundStarting = Effect.fn("SessionPrompt.isForegroundStarting")(function* (sessionID: SessionID) {
+        return foregroundStarting.has(sessionID)
       })
 
       const resolvePromptParts = Effect.fn("SessionPrompt.resolvePromptParts")(function* (template: string) {
@@ -1363,20 +1357,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       })
 
       const foregroundBlockedByPending = (pendingInfo: SessionPending.Info) =>
-        pendingInfo.blockedSteers || pendingInfo.steer.length > 0 || (pendingInfo.queue.length > 0 && !pendingInfo.paused)
+        pendingInfo.steer.length > 0 || (pendingInfo.queue.length > 0 && !pendingInfo.paused)
 
       const foregroundShouldResumePausedQueue = (pendingInfo: SessionPending.Info) =>
-        pendingInfo.paused && !pendingInfo.blockedSteers && pendingInfo.steer.length === 0 && pendingInfo.queue.length > 0
-
-      const ensureDeliveryOpen = Effect.fn("SessionPrompt.ensureDeliveryOpen")(function* (sessionID: SessionID) {
-        const pendingInfo = yield* pending.get(sessionID)
-        if (foregroundBlockedByPending(pendingInfo)) {
-          throw new SessionPending.ConflictError({
-            sessionID,
-            message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
-          })
-        }
-      })
+        pendingInfo.paused && pendingInfo.steer.length === 0 && pendingInfo.queue.length > 0
 
       const ensureForegroundStartupOpen = Effect.fn("SessionPrompt.ensureForegroundStartupOpen")(function* (
         sessionID: SessionID,
@@ -1394,16 +1378,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             message: "Session is paused or has pending follow-ups; resolve or resume them before sending a new prompt",
           })
         }
-      })
-
-      const submitPromptInputGated = Effect.fn("SessionPrompt.submitPromptInputGated")(function* (input: PromptInput) {
-        return yield* pending.withLock(
-          input.sessionID,
-          Effect.gen(function* () {
-            yield* ensureDeliveryOpen(input.sessionID)
-            return yield* submitPromptInput(input)
-          }),
-        )
       })
 
       const promptComposerFromParts = (parts: PromptInput["parts"]): SessionPending.Composer["prompt"] => {
@@ -1575,91 +1549,26 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         } satisfies SessionPending.Draft
       })
 
-      const enqueueBusyPendingItem = Effect.fn("SessionPrompt.enqueueBusyPendingItem")(function* (
-        sessionID: SessionID,
-        draft: SessionPending.Draft,
-      ) {
-        const itemID = ulid()
-        const waiter = yield* Deferred.make<MessageV2.WithParts, unknown>()
-        busyPendingWaiters.set(itemID, { sessionID, delivery: "reply", waiter, state: "pending" })
-        const desiredLane: SessionPending.Lane = (yield* state.isPromptRunning(sessionID)) ? "steer" : "queue"
-        const pendingItem = yield* Effect.gen(function* () {
-          if (desiredLane === "steer") {
-            return yield* pending.addItem({ sessionID, id: itemID, lane: "steer", draft }).pipe(
-              Effect.map(({ item }) => ({ lane: "steer" as const, item })),
-              Effect.catchIf(
-                SessionPending.SteerUnavailableError.isInstance,
-                () =>
-                  pending.addItem({ sessionID, id: itemID, lane: "queue", draft }).pipe(
-                    Effect.map(({ item }) => ({ lane: "queue" as const, item })),
-                  ),
-              ),
-            )
-          }
-          return yield* pending
-            .addItem({ sessionID, id: itemID, lane: "queue", draft })
-            .pipe(Effect.map(({ item }) => ({ lane: "queue" as const, item })))
-        }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.sync(() => {
-              busyPendingWaiters.delete(itemID)
-            }).pipe(Effect.andThen(Effect.failCause(cause))),
-          ),
-        )
-        if (pendingItem.lane === "queue") {
-          if ((yield* state.busyKind(sessionID)) === "runner") {
-            yield* waitUntilIdle(sessionID)
-          }
-          const scheduled = yield* state
-            .ensureRunning(sessionID, lastAssistant(sessionID), runNextQueuedPendingItem(sessionID))
-            .pipe(Effect.exit)
-          if (Exit.isFailure(scheduled)) {
-            busyPendingWaiters.delete(itemID)
-            return yield* Effect.failCause(scheduled.cause)
-          }
-          return yield* Deferred.await(waiter).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                busyPendingWaiters.delete(itemID)
-              }),
-            ),
-          )
-        }
-        const result = yield* loop({ sessionID }).pipe(Effect.exit)
-        if (Exit.isFailure(result)) {
-          busyPendingWaiters.delete(itemID)
-          return yield* Effect.failCause(result.cause)
-        }
-        const injected = yield* Deferred.await(waiter).pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
-              busyPendingWaiters.delete(itemID)
-            }),
-          ),
-        )
-        return injected
-      })
-
       const addBusyPendingItemWithinLock = Effect.fn("SessionPrompt.addBusyPendingItemWithinLock")(function* (
         sessionID: SessionID,
-        pendingInfo: SessionPending.Info,
         draft: SessionPending.Draft,
         options?: { noReply?: boolean },
       ) {
-        const lane: SessionPending.Lane = pendingInfo.canSteer ? "steer" : "queue"
+        const lane: SessionPending.Lane = (yield* state.isPromptRunning(sessionID)) ? "steer" : "queue"
+        const itemID = options?.noReply === true ? ulid() : undefined
         const next = yield* pending.addPreparedWithinLock({
           sessionID,
           lane,
           draft,
+          id: itemID,
         })
         if (options?.noReply !== true) return
-        const item = lane === "steer" ? next.steer.at(-1) : next.queue.at(-1)
+        const item = [...next.steer, ...next.queue].find((entry) => entry.id === itemID)
         if (!item) {
-          throw new Error(`Failed to find pending ${lane} item after enqueue`)
+          throw new Error(`Failed to find pending item ${itemID} after enqueue`)
         }
-        busyPendingWaiters.set(item.id, {
+        noReplyPendingItems.set(item.id, {
           sessionID,
-          delivery: "no-reply",
           state: "pending",
         })
       })
@@ -1904,7 +1813,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 })
               }
               if (foregroundStarting.has(input.sessionID) || (yield* state.busyKind(input.sessionID)) !== "idle") {
-                yield* addBusyPendingItemWithinLock(input.sessionID, pendingInfo, nextTurnDraft, { noReply: true })
+                yield* addBusyPendingItemWithinLock(input.sessionID, nextTurnDraft, { noReply: true })
                 return false
               }
               yield* submitPromptInput(input)
@@ -2216,8 +2125,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   Effect.gen(function* () {
                     const steer = yield* pending.takeSteer(sessionID)
                     if (!steer) return undefined
-                    const steerWaiter = busyPendingWaiters.get(steer.id)
-                    if (steerWaiter) steerWaiter.state = "running-steer"
+                    const noReplySteer = noReplyPendingItems.get(steer.id)
+                    if (noReplySteer) noReplySteer.state = "running-steer"
                     const dispatch = yield* restore(
                       pending.dispatchClaimed(
                         sessionID,
@@ -2226,7 +2135,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                       ).pipe(
                         Effect.onInterrupt(() =>
                           Effect.gen(function* () {
-                            if (steerWaiter) steerWaiter.state = "pending"
+                            if (noReplySteer) noReplySteer.state = "pending"
                             yield* pending.restore(sessionID, steer)
                           }),
                         ),
@@ -2234,15 +2143,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     )
                     return {
                       steer,
-                      steerWaiter,
+                      noReplySteer,
                       dispatch,
                     }
                   }),
                 )
                 if (!claimedSteer) break
-                const { steer, steerWaiter, dispatch } = claimedSteer
+                const { steer, noReplySteer, dispatch } = claimedSteer
                 if (Option.isNone(dispatch)) {
-                  if (steerWaiter) steerWaiter.state = "pending"
+                  if (noReplySteer) noReplySteer.state = "pending"
                   break
                 }
                 if (steer.draft.kind === "command") {
@@ -2254,9 +2163,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 const result = dispatch.value
                 if (Exit.isFailure(result)) {
                   yield* pending.restore(sessionID, steer)
-                  yield* pending.pause(sessionID)
-                  if (steerWaiter) {
-                    yield* completeBusyPendingWaiter(steer.id, Exit.failCause(result.cause))
+                  yield* pending.pause(sessionID, { promoteSteers: true })
+                  if (noReplySteer) {
+                    yield* clearNoReplyPendingItem(steer.id)
                   }
                   return yield* Effect.failCause(result.cause)
                 }
@@ -2507,7 +2416,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             }
             return assistant
           }).pipe(
-            Effect.onExit((exit) => settleRunningSteerWaiters(sessionID, exit)),
+            Effect.onExit(() => clearRunningNoReplySteers(sessionID)),
             Effect.ensuring(state.setPromptRunning(sessionID, false).pipe(Effect.andThen(pending.refresh(sessionID)))),
           )
       })
@@ -2776,12 +2685,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         )
       })
 
-      const waitUntilIdle = Effect.fn("SessionPrompt.waitUntilIdle")(function* (sessionID: SessionID) {
-        while ((yield* status.get(sessionID)).type !== "idle") {
-          yield* Effect.sleep("50 millis")
-        }
-      })
-
       const runNextQueuedPendingItem: (sessionID: SessionID) => PromptResultEffect = Effect.fn(
         "SessionPrompt.runNextQueuedPendingItem",
       )(function* (sessionID: SessionID) {
@@ -2789,8 +2692,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           Effect.gen(function* () {
             const item = yield* pending.takeQueueClaimed(sessionID)
             if (!item) return undefined
-            const waiter = busyPendingWaiters.get(item.id)
-            if (waiter) waiter.state = "running-queue"
+            const noReplyQueue = noReplyPendingItems.get(item.id)
+            if (noReplyQueue) noReplyQueue.state = "running-queue"
             const dispatch = yield* restore(
               pending.dispatchClaimed(
                 sessionID,
@@ -2799,7 +2702,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               ).pipe(
                 Effect.onInterrupt(() =>
                   Effect.gen(function* () {
-                    if (waiter) waiter.state = "pending"
+                    if (noReplyQueue) noReplyQueue.state = "pending"
                     yield* pending.restore(sessionID, item)
                   }),
                 ),
@@ -2807,16 +2710,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             )
             return {
               item,
-              waiter,
+              noReplyQueue,
               dispatch,
             }
           }),
         )
         if (!claimedQueue) return yield* fallbackMessage(sessionID)
 
-        const { item, waiter, dispatch } = claimedQueue
+        const { item, noReplyQueue, dispatch } = claimedQueue
         if (Option.isNone(dispatch)) {
-          if (waiter) waiter.state = "pending"
+          if (noReplyQueue) noReplyQueue.state = "pending"
           yield* status.set(sessionID, { type: "idle" })
           yield* pending.refresh(sessionID)
           return yield* fallbackMessage(sessionID)
@@ -2826,11 +2729,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           yield* pending.refresh(sessionID)
           yield* pending.restore(sessionID, item)
           yield* pending.pause(sessionID)
-          yield* completeBusyPendingWaiter(item.id, Exit.failCause(dispatch.value.cause))
+          yield* clearNoReplyPendingItem(item.id)
           return yield* Effect.failCause(dispatch.value.cause)
         }
-        if (waiter?.delivery === "no-reply") {
-          busyPendingWaiters.delete(item.id)
+        if (noReplyQueue) {
+          yield* clearNoReplyPendingItem(item.id)
           yield* status.set(sessionID, { type: "idle" })
           yield* pending.refresh(sessionID)
           return yield* fallbackMessage(sessionID)
@@ -2839,7 +2742,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const result = yield* runLoop(sessionID).pipe(Effect.exit)
         if (Exit.isFailure(result)) {
           yield* pending.pause(sessionID)
-          yield* completeBusyPendingWaiter(item.id, result)
+          yield* clearNoReplyPendingItem(item.id)
           return yield* Effect.failCause(result.cause)
         }
 
@@ -2858,7 +2761,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           }
         }
 
-        yield* completeBusyPendingWaiter(item.id, Exit.succeed(result.value))
+        yield* clearNoReplyPendingItem(item.id)
         return result.value
       })
 
@@ -2869,6 +2772,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         queuePumpRunning.add(sessionID)
         try {
           if (yield* state.isStopRequested(sessionID)) return
+          if (foregroundStarting.has(sessionID)) return
           const info = yield* pending.get(sessionID)
           if (info.paused || info.steer.length > 0 || info.queue.length === 0) return
           const currentStatus = yield* status.get(sessionID)
@@ -2880,6 +2784,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           const currentStatus = yield* status.get(sessionID)
           if (
             !(yield* state.isStopRequested(sessionID)) &&
+            !foregroundStarting.has(sessionID) &&
             !info.paused &&
             info.steer.length === 0 &&
             info.queue.length > 0 &&
@@ -2940,7 +2845,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 Effect.gen(function* () {
                   if (evt.properties.status.type !== "idle") return
                   const info = yield* pending.get(evt.properties.sessionID)
-                  if (!info.blockedSteers && info.steer.length > 0) {
+                  if (info.steer.length > 0) {
                     yield* pending.promoteSteersToQueue(evt.properties.sessionID)
                     return
                   }
@@ -2955,38 +2860,21 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             InstanceState.bind((evt) => {
               run.fork(
                 Effect.gen(function* () {
-                  for (const [itemID, waiter] of busyPendingWaiters.entries()) {
-                    if (waiter.sessionID !== evt.properties.sessionID || waiter.state !== "pending") continue
+                  for (const [itemID, item] of noReplyPendingItems.entries()) {
+                    if (item.sessionID !== evt.properties.sessionID || item.state !== "pending") continue
                     const steer = evt.properties.pending.steer.some((item) => item.id === itemID)
                     const queue = evt.properties.pending.queue.some((item) => item.id === itemID)
                     if (steer || queue) {
                       if (
-                        (steer && !evt.properties.pending.paused && !evt.properties.pending.blockedSteers) ||
+                        (steer && !evt.properties.pending.paused) ||
                         (queue && !evt.properties.pending.paused)
                       ) {
                         continue
                       }
-                      yield* completeBusyPendingWaiter(
-                        itemID,
-                        Exit.fail(
-                          new SessionPending.ConflictError({
-                            sessionID: evt.properties.sessionID,
-                            message:
-                              "Pending request was accepted and remains pending, but execution is paused before it can run",
-                          }),
-                        ),
-                      )
+                      yield* clearNoReplyPendingItem(itemID)
                       continue
                     }
-                    yield* completeBusyPendingWaiter(
-                      itemID,
-                      Exit.fail(
-                        new SessionPending.ConflictError({
-                          sessionID: evt.properties.sessionID,
-                          message: "Pending request was removed before it could run",
-                        }),
-                      ),
-                    )
+                    yield* clearNoReplyPendingItem(itemID)
                   }
                   if (evt.properties.pending.paused || evt.properties.pending.steer.length > 0) return
                   const current = yield* status.get(evt.properties.sessionID)
@@ -3013,6 +2901,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
       return Service.of({
         cancel,
+        isForegroundStarting,
         prompt,
         promptAsync,
         enqueuePrompt,
@@ -3148,6 +3037,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
   export async function cancel(sessionID: SessionID) {
     return runPromise((svc) => svc.cancel(SessionID.zod.parse(sessionID)))
+  }
+
+  export async function isForegroundStarting(sessionID: SessionID) {
+    return runPromise((svc) => svc.isForegroundStarting(SessionID.zod.parse(sessionID)))
   }
 
   export const LoopInput = z.object({

@@ -37,6 +37,7 @@ import { useToast } from "../../ui/toast"
 import { useKV } from "../../context/kv"
 import { useTextareaKeybindings } from "../textarea-keybindings"
 import { DialogSkill } from "../dialog-skill"
+import { FormatError, FormatUnknownError } from "@/cli/error"
 
 export type PromptProps = {
   sessionID?: string
@@ -62,6 +63,23 @@ export type PromptRef = {
   blur(): void
   focus(): void
   submit(): void
+}
+
+function submitErrorMessage(error: unknown) {
+  const formatted = FormatError(error)
+  if (formatted !== undefined) return formatted
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "data" in error &&
+    typeof error.data === "object" &&
+    error.data !== null &&
+    "message" in error.data &&
+    typeof error.data.message === "string"
+  ) {
+    return error.data.message
+  }
+  return error instanceof Error ? error.message : FormatUnknownError(error)
 }
 
 const money = new Intl.NumberFormat("en-US", {
@@ -723,7 +741,7 @@ export function Prompt(props: PromptProps) {
 
     if (submitError) {
       toast.show({
-        message: submitError instanceof Error ? submitError.message : "Failed to submit prompt",
+        message: submitErrorMessage(submitError),
         variant: "error",
       })
       return

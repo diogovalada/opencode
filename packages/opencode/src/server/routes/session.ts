@@ -28,7 +28,7 @@ import { lazy } from "../../util/lazy"
 const log = Log.create({ service: "server" })
 
 const ensureHistoryMutationAllowed = (pending: SessionPending.Info, sessionID: SessionID) => {
-  if (!pending.blockedSteers && pending.steer.length === 0 && pending.queue.length === 0) return
+  if (pending.steer.length === 0 && pending.queue.length === 0) return
   throw new SessionPending.ConflictError({
     sessionID,
     message: "Resolve or resume pending follow-ups before mutating history",
@@ -51,7 +51,10 @@ const runHistoryMutationWithPendingLock = async <T>(sessionID: SessionID, task: 
                   })
                 }
                 ensureHistoryMutationAllowed(pending, sessionID)
-                return Effect.tryPromise(task)
+                return Effect.tryPromise({
+                  try: task,
+                  catch: (error) => error,
+                })
               }),
             )
           }),
@@ -409,17 +412,10 @@ export const SessionRoutes = lazy(() =>
         const params = c.req.valid("param")
         const body = c.req.valid("json")
         await Session.get(params.sessionID)
-        const [pending, movedFromLane] = await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) =>
-            Effect.gen(function* () {
-              const before = yield* svc.get(params.sessionID)
-              const previousLane = [...before.steer, ...before.queue].find((item) => item.id === params.itemID)?.lane
-              const next = yield* svc.moveLane({ ...params, lane: body.lane })
-              return [next, previousLane] as const
-            }),
-          ),
+        const pending = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) => svc.moveLane({ ...params, lane: body.lane })),
         )
-        if (body.lane === "queue" && movedFromLane !== "queue") {
+        if (body.lane === "queue" && pending.queue.some((item) => item.id === params.itemID)) {
           await SessionPrompt.activatePending(params.sessionID)
         }
         return c.json(pending)
@@ -470,7 +466,7 @@ export const SessionRoutes = lazy(() =>
       "/:sessionID/pending/resume",
       describeRoute({
         summary: "Resume pending follow-ups",
-        description: "Resume automatic pending delivery when the scheduler is unblocked.",
+        description: "Explicitly resume paused pending follow-ups.",
         operationId: "session.pending_resume",
         responses: {
           200: {
@@ -717,7 +713,7 @@ export const SessionRoutes = lazy(() =>
       describeRoute({
         summary: "Stop session",
         description:
-          "Stop an active session, promote steer follow-ups to queued work, and pause pending follow-ups until explicit resume.",
+          "Stop an active session, promote steer follow-ups to queued work, and pause pending follow-ups until resumed.",
         operationId: "session.stop",
         responses: {
           200: {
@@ -741,13 +737,13 @@ export const SessionRoutes = lazy(() =>
         const sessionID = c.req.valid("param").sessionID
         await Session.get(sessionID)
         const shouldStop = await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.requestStop(sessionID)))
+        const foregroundStarting = await SessionPrompt.isForegroundStarting(sessionID)
         const pendingInfo = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(sessionID)))
         const shouldPauseScheduler =
           pendingInfo.paused ||
-          pendingInfo.blockedSteers ||
           pendingInfo.steer.length > 0 ||
           pendingInfo.queue.length > 0
-        if (!shouldStop && !shouldPauseScheduler) {
+        if (!shouldStop && !foregroundStarting && !shouldPauseScheduler) {
           await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.finishStop(sessionID)))
           await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.refresh(sessionID)))
           return c.json(true)
@@ -755,10 +751,10 @@ export const SessionRoutes = lazy(() =>
         let beganStop = false
         try {
           await AppRuntime.runPromise(
-            SessionPending.Service.use((svc) => svc.beginStop(sessionID, { blockSteers: true })),
+            SessionPending.Service.use((svc) => svc.beginStop(sessionID)),
           )
           beganStop = true
-          if (shouldStop) await SessionPrompt.cancel(sessionID)
+          if (shouldStop || foregroundStarting) await SessionPrompt.cancel(sessionID)
         } finally {
           if (beganStop) {
             await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.finishStop(sessionID))).catch(() => {})

@@ -6,7 +6,6 @@ import { NamedError } from "@opencode-ai/util/error"
 import { MessageV2 } from "./message-v2"
 import { SessionRunState } from "./run-state"
 import { MessageID, SessionID } from "./schema"
-import { SessionStatus } from "./status"
 import { Context, Effect, Layer, Option, Semaphore } from "effect"
 import z from "zod"
 import { ulid } from "ulid"
@@ -208,10 +207,8 @@ export namespace SessionPending {
 
   export const Info = z
     .object({
-      canSteer: z.boolean(),
       paused: z.boolean(),
       stopRequested: z.boolean().optional(),
-      blockedSteers: z.boolean(),
       steer: z.array(Item),
       queue: z.array(Item),
     })
@@ -224,6 +221,7 @@ export namespace SessionPending {
     draft: Draft,
   })
   type AddItemInput = z.infer<typeof AddInput> & { id?: string }
+  type PreparedInput = AddItemInput
 
   export const ItemInput = z.object({
     sessionID: SessionID.zod,
@@ -252,7 +250,6 @@ export namespace SessionPending {
 
   type Entry = {
     info: Info
-    blockedSteers: boolean
     stopRequested: boolean
   }
 
@@ -271,10 +268,8 @@ export namespace SessionPending {
 
   function cloneInfo(info: Info): Info {
     return {
-      canSteer: info.canSteer,
       paused: info.paused,
       stopRequested: info.stopRequested,
-      blockedSteers: info.blockedSteers,
       steer: info.steer.map(cloneItem),
       queue: info.queue.map(cloneItem),
     }
@@ -282,9 +277,7 @@ export namespace SessionPending {
 
   function cloneEntry(entry: Entry): Entry {
     const info = cloneInfo(entry.info)
-    info.blockedSteers = entry.blockedSteers
     return {
-      blockedSteers: entry.blockedSteers,
       stopRequested: entry.stopRequested,
       info,
     }
@@ -292,9 +285,7 @@ export namespace SessionPending {
 
   function empty(): Info {
     return {
-      canSteer: false,
       paused: false,
-      blockedSteers: false,
       steer: [],
       queue: [],
     }
@@ -314,12 +305,16 @@ export namespace SessionPending {
     return
   }
 
+  function hasItem(info: Info, itemID: string) {
+    return info.steer.some((item) => item.id === itemID) || info.queue.some((item) => item.id === itemID)
+  }
+
   function conflict(sessionID: SessionID, message: string) {
     return new ConflictError({ sessionID, message })
   }
 
   function steerAllowed(entry: Entry, promptRunning: boolean, stopRequested = entry.stopRequested) {
-    return promptRunning && !stopRequested && !entry.info.paused && !entry.blockedSteers
+    return promptRunning && !stopRequested && !entry.info.paused
   }
 
   function promoteSteersToQueue(entry: Entry) {
@@ -331,17 +326,20 @@ export namespace SessionPending {
       item.time.updated = now
     }
     entry.info.queue.unshift(...promoted)
-    entry.blockedSteers = false
-    entry.info.blockedSteers = false
   }
 
-  function normalizeBlockedSteers(entry: Entry) {
-    if (!entry.blockedSteers && !entry.info.blockedSteers) return false
-    entry.info.paused = true
-    if (entry.info.steer.length > 0) promoteSteersToQueue(entry)
-    entry.blockedSteers = false
-    entry.info.blockedSteers = false
-    return true
+  function restoreClaimed(entry: Entry, item: Item, promptRunning: boolean, stopRequested: boolean) {
+    if (hasItem(entry.info, item.id)) return
+    const restored = cloneItem(item)
+    if (item.lane === "steer" && !steerAllowed(entry, promptRunning, stopRequested)) {
+      entry.info.paused = true
+      promoteSteersToQueue(entry)
+      restored.lane = "queue"
+      restored.time.updated = Date.now()
+      entry.info.queue.unshift(restored)
+      return
+    }
+    laneList(entry.info, item.lane).unshift(restored)
   }
 
   export interface Interface {
@@ -349,8 +347,8 @@ export namespace SessionPending {
     readonly get: (sessionID: SessionID) => Effect.Effect<Info>
     readonly refresh: (sessionID: SessionID) => Effect.Effect<Info>
     readonly add: (input: z.infer<typeof AddInput>) => Effect.Effect<Info>
-    readonly addPrepared: (input: { sessionID: SessionID; lane: Lane; draft: Draft }) => Effect.Effect<Info>
-    readonly addPreparedWithinLock: (input: { sessionID: SessionID; lane: Lane; draft: Draft }) => Effect.Effect<
+    readonly addPrepared: (input: PreparedInput) => Effect.Effect<Info>
+    readonly addPreparedWithinLock: (input: PreparedInput) => Effect.Effect<
       Info,
       InstanceType<typeof SteerUnavailableError>
     >
@@ -370,12 +368,11 @@ export namespace SessionPending {
       itemID: string
       resolveDraft: Effect.Effect<Draft, E, R>
     }) => Effect.Effect<Info, E | InstanceType<typeof ConflictError>, R>
-    readonly pause: (sessionID: SessionID, options?: { blockSteers?: boolean }) => Effect.Effect<Info>
-    readonly beginStop: (sessionID: SessionID, options?: { blockSteers?: boolean }) => Effect.Effect<Info>
+    readonly pause: (sessionID: SessionID, options?: { promoteSteers?: boolean }) => Effect.Effect<Info>
+    readonly beginStop: (sessionID: SessionID) => Effect.Effect<Info>
     readonly finishStop: (sessionID: SessionID) => Effect.Effect<Info>
     readonly resume: (sessionID: SessionID) => Effect.Effect<Info>
     readonly takeSteer: (sessionID: SessionID) => Effect.Effect<Item | undefined>
-    readonly takeQueue: (sessionID: SessionID) => Effect.Effect<Item | undefined>
     readonly takeQueueClaimed: (sessionID: SessionID) => Effect.Effect<Item | undefined>
     readonly dispatchClaimed: <T, E, R>(
       sessionID: SessionID,
@@ -393,7 +390,6 @@ export namespace SessionPending {
     Service,
     Effect.gen(function* () {
       const bus = yield* Bus.Service
-      const status = yield* SessionStatus.Service
       const runState = yield* SessionRunState.Service
       const state = yield* InstanceState.make<State>(
         Effect.fn("SessionPending.state")(() =>
@@ -426,21 +422,15 @@ export namespace SessionPending {
         if (existing) return cloneEntry(existing)
         return {
           info: empty(),
-          blockedSteers: false,
           stopRequested: false,
         } satisfies Entry
       })
 
       const current = Effect.fn("SessionPending.current")(function* (sessionID: SessionID) {
         const entry = yield* currentEntry(sessionID)
-        if (normalizeBlockedSteers(entry)) {
-          yield* persist(sessionID, entry)
-        }
         const info = cloneInfo(entry.info)
         const stopRequested = entry.stopRequested || (yield* runState.isStopRequested(sessionID))
         info.stopRequested = stopRequested
-        info.canSteer = steerAllowed(entry, yield* runState.isPromptRunning(sessionID), stopRequested)
-        info.blockedSteers = entry.blockedSteers
         return info
       })
 
@@ -452,19 +442,16 @@ export namespace SessionPending {
         const data = yield* InstanceState.get(state)
         const promptRunning = yield* runState.isPromptRunning(sessionID)
         const stopRequested = next.stopRequested || (yield* runState.isStopRequested(sessionID))
-        if (options?.requireSteerAvailable && !steerAllowed(next, promptRunning, stopRequested)) {
-          throw new SteerUnavailableError({
-            sessionID,
-            message: "Cannot move to steer unless the current run can still accept steer messages",
-          })
-        }
+            if (options?.requireSteerAvailable && !steerAllowed(next, promptRunning, stopRequested)) {
+              throw new SteerUnavailableError({
+                sessionID,
+                message: "Cannot use steer unless the current run can still accept steer messages",
+              })
+            }
         next.info.stopRequested = stopRequested
-        next.info.canSteer = steerAllowed(next, promptRunning, stopRequested)
-        next.info.blockedSteers = next.blockedSteers
         const snapshot = cloneEntry(next)
         if (
           !snapshot.stopRequested &&
-          !snapshot.blockedSteers &&
           !snapshot.info.paused &&
           snapshot.info.steer.length === 0 &&
           snapshot.info.queue.length === 0
@@ -488,10 +475,8 @@ export namespace SessionPending {
             const next = yield* currentEntry(sessionID)
             const before = JSON.stringify(next)
             fn(next)
-            if (next.info.steer.length === 0) next.blockedSteers = false
             const stopRequested = next.stopRequested || (yield* runState.isStopRequested(sessionID))
-            next.info.canSteer = steerAllowed(next, yield* runState.isPromptRunning(sessionID), stopRequested)
-            next.info.blockedSteers = next.blockedSteers
+            next.info.stopRequested = stopRequested
             if (before === JSON.stringify(next)) return cloneInfo(next.info)
             return yield* persist(sessionID, next, options)
           }),
@@ -524,11 +509,27 @@ export namespace SessionPending {
         return (yield* addItem(input)).info
       })
 
-      const addPreparedWithinLock = Effect.fn("SessionPending.addPreparedWithinLock")(function* (input: {
-        sessionID: SessionID
-        lane: Lane
-        draft: Draft
-      }) {
+      const ensureSteerAcceptable = Effect.fn("SessionPending.ensureSteerAcceptable")(function* (
+        sessionID: SessionID,
+        lane: Lane,
+      ) {
+        if (lane !== "steer") return
+        yield* withLock(
+          sessionID,
+          Effect.gen(function* () {
+            const next = yield* currentEntry(sessionID)
+            const promptRunning = yield* runState.isPromptRunning(sessionID)
+            const stopRequested = next.stopRequested || (yield* runState.isStopRequested(sessionID))
+            if (steerAllowed(next, promptRunning, stopRequested)) return
+            throw new SteerUnavailableError({
+              sessionID,
+              message: "Cannot use steer unless the current run can still accept steer messages",
+            })
+          }),
+        )
+      })
+
+      const addPreparedWithinLock = Effect.fn("SessionPending.addPreparedWithinLock")(function* (input: PreparedInput) {
         const next = yield* currentEntry(input.sessionID)
         const promptRunningAfter = yield* runState.isPromptRunning(input.sessionID)
         const stopRequestedAfter = next.stopRequested || (yield* runState.isStopRequested(input.sessionID))
@@ -542,7 +543,7 @@ export namespace SessionPending {
         const lane = steerUnavailable ? "queue" : input.lane
         const now = Date.now()
         const item = {
-          id: ulid(),
+          id: input.id ?? ulid(),
           lane,
           draft: structuredClone(input.draft),
           time: {
@@ -555,11 +556,7 @@ export namespace SessionPending {
         return yield* persist(input.sessionID, next)
       })
 
-      const addPrepared = Effect.fn("SessionPending.addPrepared")(function* (input: {
-        sessionID: SessionID
-        lane: Lane
-        draft: Draft
-      }) {
+      const addPrepared = Effect.fn("SessionPending.addPrepared")(function* (input: PreparedInput) {
         return yield* withLock(input.sessionID, addPreparedWithinLock(input))
       })
 
@@ -568,26 +565,13 @@ export namespace SessionPending {
         lane: Lane
         resolveDraft: Effect.Effect<Draft, E, R>
       }) {
-        return yield* withLock(
-          input.sessionID,
-          Effect.gen(function* () {
-            const next = yield* currentEntry(input.sessionID)
-            const promptRunning = yield* runState.isPromptRunning(input.sessionID)
-            const stopRequested = next.stopRequested || (yield* runState.isStopRequested(input.sessionID))
-            if (input.lane === "steer" && !steerAllowed(next, promptRunning, stopRequested)) {
-              throw new SteerUnavailableError({
-                sessionID: input.sessionID,
-                message: "Cannot move to steer unless the current run can still accept steer messages",
-              })
-            }
-            const resolvedDraft = yield* input.resolveDraft
-            return yield* addPreparedWithinLock({
-              sessionID: input.sessionID,
-              lane: input.lane,
-              draft: resolvedDraft,
-            })
-          }),
-        )
+        yield* ensureSteerAcceptable(input.sessionID, input.lane)
+        const resolvedDraft = yield* input.resolveDraft
+        return yield* addPrepared({
+          sessionID: input.sessionID,
+          lane: input.lane,
+          draft: resolvedDraft,
+        })
       })
 
       const refresh = Effect.fn("SessionPending.refresh")(function* (sessionID: SessionID) {
@@ -674,29 +658,26 @@ export namespace SessionPending {
 
       const pause = Effect.fn("SessionPending.pause")(function* (
         sessionID: SessionID,
-        options?: { blockSteers?: boolean },
+        options?: { promoteSteers?: boolean },
       ) {
         return yield* mutate(sessionID, (draft) => {
           draft.info.paused = true
-          if (options?.blockSteers) promoteSteersToQueue(draft)
+          if (options?.promoteSteers) promoteSteersToQueue(draft)
         })
       })
 
-      const beginStop = Effect.fn("SessionPending.beginStop")(function* (
-        sessionID: SessionID,
-        options?: { blockSteers?: boolean },
-      ) {
+      const beginStop = Effect.fn("SessionPending.beginStop")(function* (sessionID: SessionID) {
         return yield* mutate(sessionID, (draft) => {
           draft.stopRequested = true
           draft.info.paused = true
-          if (options?.blockSteers) promoteSteersToQueue(draft)
+          promoteSteersToQueue(draft)
         })
       })
 
       const finishStop = Effect.fn("SessionPending.finishStop")(function* (sessionID: SessionID) {
         return yield* mutate(sessionID, (draft) => {
           draft.stopRequested = false
-          if (!draft.blockedSteers && draft.info.steer.length === 0 && draft.info.queue.length === 0) {
+          if (draft.info.steer.length === 0 && draft.info.queue.length === 0) {
             draft.info.paused = false
           }
         })
@@ -710,15 +691,10 @@ export namespace SessionPending {
             if (next.stopRequested || (yield* runState.isStopRequested(sessionID))) {
               throw conflict(sessionID, "Stop is still in progress")
             }
-            const canSteer = yield* runState.isPromptRunning(sessionID)
-            next.info.canSteer = canSteer
-            next.info.blockedSteers = next.blockedSteers
-            normalizeBlockedSteers(next)
-            if (next.info.steer.length > 0 && !canSteer) {
+            const promptRunning = yield* runState.isPromptRunning(sessionID)
+            if (next.info.steer.length > 0 && !promptRunning) {
               promoteSteersToQueue(next)
             }
-            next.blockedSteers = false
-            next.info.blockedSteers = false
             next.info.paused = false
             return yield* persist(sessionID, next)
           }),
@@ -731,23 +707,6 @@ export namespace SessionPending {
           if (draft.info.paused || draft.info.steer.length === 0) return
           item = draft.info.steer.shift()
         })
-        return item ? cloneItem(item) : undefined
-      })
-
-      const takeQueue = Effect.fn("SessionPending.takeQueue")(function* (sessionID: SessionID) {
-        const currentStatus = yield* status.get(sessionID)
-        if (currentStatus.type !== "idle") return undefined
-        let item: Item | undefined
-        yield* mutate(sessionID, (draft) => {
-          if (draft.info.paused || draft.info.queue.length === 0) return
-          if (draft.info.steer.length > 0) return
-          item = draft.info.queue.shift()
-        })
-        if (!item) return undefined
-        if ((yield* status.get(sessionID)).type !== "idle") {
-          yield* restore(sessionID, item)
-          return undefined
-        }
         return item ? cloneItem(item) : undefined
       })
 
@@ -768,13 +727,12 @@ export namespace SessionPending {
           Effect.gen(function* () {
             const next = yield* currentEntry(sessionID)
             const queueBlocked = item.lane === "queue" && next.info.steer.length > 0
-            const steerBlocked = item.lane === "steer" && next.blockedSteers
-            if (!next.info.paused && !queueBlocked && !steerBlocked) return
+            const promptRunning = yield* runState.isPromptRunning(sessionID)
+            const stopRequested = next.stopRequested || (yield* runState.isStopRequested(sessionID))
+            const steerBlocked = item.lane === "steer" && !steerAllowed(next, promptRunning, stopRequested)
+            if (!stopRequested && !next.info.paused && !queueBlocked && !steerBlocked) return
             allowed = false
-            const list = laneList(next.info, item.lane)
-            if (!list.some((entry) => entry.id === item.id)) {
-              list.unshift(cloneItem(item))
-            }
+            restoreClaimed(next, item, promptRunning, stopRequested)
             yield* persist(sessionID, next)
           }),
         )
@@ -786,32 +744,22 @@ export namespace SessionPending {
         item: Item,
         effect: Effect.Effect<T, E, R>,
       ) {
+        const allowed = yield* beginDispatch(sessionID, item)
+        if (!allowed) return Option.none<T>()
+        return Option.some(yield* effect)
+      })
+
+      const restore = Effect.fn("SessionPending.restore")(function* (sessionID: SessionID, item: Item) {
         return yield* withLock(
           sessionID,
           Effect.gen(function* () {
             const next = yield* currentEntry(sessionID)
+            const promptRunning = yield* runState.isPromptRunning(sessionID)
             const stopRequested = next.stopRequested || (yield* runState.isStopRequested(sessionID))
-            const queueBlocked = item.lane === "queue" && next.info.steer.length > 0
-            const steerBlocked = item.lane === "steer" && next.blockedSteers
-            if (stopRequested || next.info.paused || queueBlocked || steerBlocked) {
-              const list = laneList(next.info, item.lane)
-              if (!list.some((entry) => entry.id === item.id)) {
-                list.unshift(cloneItem(item))
-              }
-              yield* persist(sessionID, next)
-              return Option.none<T>()
-            }
-            return Option.some(yield* effect)
+            restoreClaimed(next, item, promptRunning, stopRequested)
+            return yield* persist(sessionID, next)
           }),
         )
-      })
-
-      const restore = Effect.fn("SessionPending.restore")(function* (sessionID: SessionID, item: Item) {
-        return yield* mutate(sessionID, (draft) => {
-          const list = laneList(draft.info, item.lane)
-          if (list.some((entry) => entry.id === item.id)) return
-          list.unshift(cloneItem(item))
-        })
       })
 
       const promotePendingSteersToQueue = Effect.fn("SessionPending.promoteSteersToQueue")(function* (
@@ -844,7 +792,6 @@ export namespace SessionPending {
         finishStop,
         resume,
         takeSteer,
-        takeQueue,
         takeQueueClaimed,
         dispatchClaimed,
         beginDispatch,
@@ -856,7 +803,6 @@ export namespace SessionPending {
 
   export const defaultLayer = layer.pipe(
     Layer.provideMerge(SessionRunState.defaultLayer),
-    Layer.provideMerge(SessionStatus.defaultLayer),
     Layer.provide(Bus.layer),
   )
 }

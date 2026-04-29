@@ -92,7 +92,6 @@ export type PendingControllerState = {
   canRunHistoryMutation: boolean
   canResume: boolean
   canStop: boolean
-  dockLocked: boolean
   submitBlockedReason?: PendingBlockReason
 }
 
@@ -105,29 +104,14 @@ const stopProjectionActive = (input: PendingControllerInput) => {
   return input.pendingKnowledge !== "known" || !input.pending?.paused
 }
 
-const normalizePending = (pending: SessionPending): SessionPending => {
-  if (!pending.blockedSteers) return pending
-  const promotedSteers = pending.steer.map((item) => ({ ...item, lane: "queue" as const }))
-  return {
-    ...pending,
-    paused: true,
-    canSteer: false,
-    blockedSteers: false,
-    steer: [],
-    queue: [...promotedSteers, ...pending.queue],
-  }
-}
-
 const projectedPending = (input: PendingControllerInput) => {
   if (input.pendingKnowledge !== "known" || !input.pending) return undefined
-  const pending = normalizePending(input.pending)
+  const pending = input.pending
   if (!stopProjectionActive(input)) return pending
   const promotedSteers = pending.steer.map((item) => ({ ...item, lane: "queue" as const }))
   return {
     ...pending,
     paused: true,
-    canSteer: false,
-    blockedSteers: false,
     steer: [],
     queue: [...promotedSteers, ...pending.queue],
   } satisfies SessionPending
@@ -169,8 +153,7 @@ const canAttemptSteer = (input: PendingControllerInput, pending?: SessionPending
   input.pendingKnowledge === "known" &&
   !stopProjectionActive(input) &&
   !pending?.paused &&
-  !pending?.stopRequested &&
-  !pending?.blockedSteers
+  !pending?.stopRequested
 
 const controllerMode = (input: PendingControllerInput, effectivePending?: SessionPending): PendingControllerMode => {
   const net = networkAxis(input)
@@ -195,7 +178,6 @@ export const getForegroundSubmitBlockReason = (input: PendingControllerInput): P
     input.pendingKnowledge === "known" &&
     input.runtime === "idle" &&
     !!effectivePending?.paused &&
-    !effectivePending.blockedSteers &&
     shape === "queueOnly"
 
   if (net === "historyMutating") return "history_mutation_in_flight"
@@ -218,8 +200,8 @@ export const getQueueSubmitBlockReason = (input: PendingControllerInput): Pendin
   if (net === "mutating") return "mutation_in_flight"
   if (edit === "editingSelf") return "editing_in_progress"
   if (stopProjectionActive(input)) return "blocked_by_pending"
+  if (input.pendingKnowledge === "unknown") return "pending_unknown"
   if (input.runtime !== "busy") return "blocked_by_pending"
-  if (input.pendingKnowledge === "unknown") return undefined
   return undefined
 }
 
@@ -289,17 +271,19 @@ export const getResumeBlockReason = (input: PendingControllerInput): PendingBloc
 }
 
 export const getPendingItemActionBlockReason = (input: PendingControllerInput): PendingBlockReason | undefined => {
+  const effectivePending = projectedPending(input)
   const net = networkAxis(input)
+  const edit = editAxis(input, effectivePending)
 
   if (net === "historyMutating") return "history_mutation_in_flight"
   if (net === "mutating") return "mutation_in_flight"
   if (input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (edit === "editingSelf") return "editing_in_progress"
   return undefined
 }
 
 export const getPendingMoveLaneBlockReason = (
   input: PendingControllerInput,
-  itemID: string,
   lane: PendingLane,
 ): PendingBlockReason | undefined => {
   const reason = getPendingItemActionBlockReason(input)
@@ -308,6 +292,21 @@ export const getPendingMoveLaneBlockReason = (
   const effectivePending = projectedPending(input)
   if (!canAttemptSteer(input, effectivePending)) return "cannot_steer_now"
   return undefined
+}
+
+export const resolveFollowupLane = (input: {
+  primaryFollowupLane?: PendingLane
+  override: boolean
+  canQueueSubmit: boolean
+  canSteerSubmit: boolean
+}): PendingLane | undefined => {
+  const primary = input.primaryFollowupLane
+  if (!primary) return undefined
+
+  const canSubmit = (lane: PendingLane) => (lane === "queue" ? input.canQueueSubmit : input.canSteerSubmit)
+  const requested = input.override ? (primary === "queue" ? "steer" : "queue") : primary
+  if (canSubmit(requested)) return requested
+  return canSubmit(primary) ? primary : undefined
 }
 
 export const derivePendingControllerState = (input: PendingControllerInput): PendingControllerState => {
@@ -331,7 +330,6 @@ export const derivePendingControllerState = (input: PendingControllerInput): Pen
     canRunHistoryMutation: false,
     canResume: false,
     canStop: input.runtime === "busy",
-    dockLocked: false,
     submitBlockedReason: undefined,
   }
 
@@ -355,11 +353,6 @@ export const derivePendingControllerState = (input: PendingControllerInput): Pen
           ? fallback
           : undefined
       : undefined
-  state.dockLocked =
-    (input.existingSession && input.pendingKnowledge === "unknown") ||
-    state.networkAxis === "mutating" ||
-    state.networkAxis === "historyMutating"
-
   return state
 }
 
@@ -368,6 +361,8 @@ const nextVersion = (versions: Map<string, number>, sessionID: string) => {
   versions.set(sessionID, next)
   return next
 }
+
+const snapshotSignature = (pending: SessionPending | undefined) => (pending ? JSON.stringify(pending) : undefined)
 
 export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordinatorBindings) {
   const refreshVersions = new Map<string, number>()
@@ -404,6 +399,10 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
 
     const refreshVersion = nextVersion(refreshVersions, sessionID)
     const seenMutationVersion = mutationVersions.get(sessionID) ?? 0
+    const seenKnown = bindings.isKnown(sessionID, opts?.directory)
+    const seenSnapshotSignature = seenKnown
+      ? snapshotSignature(bindings.read(sessionID, opts?.directory))
+      : undefined
     const showLoading = !opts?.background || !bindings.isKnown(sessionID, opts?.directory)
     if (showLoading) bindings.setLoading(sessionID, true)
 
@@ -414,6 +413,14 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
         if (!pending) return "skipped" as const
         if ((refreshVersions.get(sessionID) ?? 0) !== refreshVersion) return "skipped" as const
         if ((mutationVersions.get(sessionID) ?? 0) !== seenMutationVersion) return "skipped" as const
+        const currentKnown = bindings.isKnown(sessionID, opts?.directory)
+        if (currentKnown !== seenKnown) return "skipped" as const
+        if (
+          currentKnown &&
+          snapshotSignature(bindings.read(sessionID, opts?.directory)) !== seenSnapshotSignature
+        ) {
+          return "skipped" as const
+        }
         bindings.write(sessionID, pending, opts?.directory)
         return "applied" as const
       })

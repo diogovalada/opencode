@@ -40,6 +40,7 @@ let commandHandler:
 let promptAsyncHandler:
   | ((input: { sessionID: string; messageID: string; parts: unknown[] }) => Promise<{ data: undefined }>)
   | undefined
+let stopHandler: ((input: { sessionID: string }) => Promise<{ data: undefined }>) | undefined
 
 let promptValue: Prompt = [{ type: "text", content: "ls", start: 0, end: 2 }]
 let promptResetCalls = 0
@@ -77,6 +78,7 @@ const clientFor = (directory: string) => {
       },
       stop: async (input: { sessionID: string }) => {
         stoppedSessions.push(input.sessionID)
+        if (stopHandler) return stopHandler(input)
         return { data: undefined }
       },
       abort: async () => ({ data: undefined }),
@@ -290,6 +292,7 @@ beforeEach(() => {
   commentItems = []
   commandHandler = undefined
   promptAsyncHandler = undefined
+  stopHandler = undefined
   rejectCommand = undefined
   rejectPromptAsync = undefined
 })
@@ -527,7 +530,7 @@ describe("followup result handling", () => {
       onQueue: async () =>
         ({
           kind: "applied",
-          state: { canSteer: false, paused: false, blockedSteers: false, steer: [], queue: [] },
+          state: { paused: false, steer: [], queue: [] },
         }) as const,
       onSubmit: () => undefined,
     })
@@ -566,7 +569,7 @@ describe("followup result handling", () => {
       setFollowupPending: (pending) => followupPendingCalls.push(pending),
       onQueue: async () => {
         queueCalls += 1
-        return { kind: "applied", state: { canSteer: false, paused: false, blockedSteers: false, steer: [], queue: [] } }
+        return { kind: "applied", state: { paused: false, steer: [], queue: [] } }
       },
       onSubmit: () => undefined,
     })
@@ -603,7 +606,7 @@ describe("followup result handling", () => {
       setFollowupPending: (pending) => followupPendingCalls.push(pending),
       onEditSubmit: async () => {
         editSubmitCalls += 1
-        return { kind: "applied", state: { canSteer: false, paused: false, blockedSteers: false, steer: [], queue: [] } }
+        return { kind: "applied", state: { paused: false, steer: [], queue: [] } }
       },
       onAbort: () => {
         abortCalls += 1
@@ -620,11 +623,54 @@ describe("followup result handling", () => {
     expect(promptResetCalls).toBe(0)
   })
 
-  test("clears optimistic abort projection after remote stop succeeds", async () => {
+  test("preserves optimistic abort projection after remote stop succeeds", async () => {
     params = { id: "session-1" }
     promptValue = [{ type: "text", content: "", start: 0, end: 0 }]
     let abortCalls = 0
     let rollbackCalls = 0
+
+    const submit = createPromptSubmit({
+      info: () => ({ id: "session-1" }),
+      edit: () => undefined,
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: (mode) => setModeCalls.push(mode),
+      setPopover: (popover) => setPopoverCalls.push(popover),
+      onAbort: () => {
+        abortCalls += 1
+        return () => {
+          rollbackCalls += 1
+        }
+      },
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(stoppedSessions).toEqual(["session-1"])
+    expect(abortCalls).toBe(1)
+    expect(rollbackCalls).toBe(0)
+    expect(promptResetCalls).toBe(0)
+  })
+
+  test("rolls back optimistic abort projection when remote stop fails", async () => {
+    params = { id: "session-1" }
+    promptValue = [{ type: "text", content: "", start: 0, end: 0 }]
+    let abortCalls = 0
+    let rollbackCalls = 0
+    stopHandler = async () => {
+      throw new Error("stop failed")
+    }
 
     const submit = createPromptSubmit({
       info: () => ({ id: "session-1" }),
@@ -687,7 +733,7 @@ describe("followup result handling", () => {
         queueCalls += 1
         return {
           kind: "applied",
-          state: { canSteer: false, paused: false, blockedSteers: false, steer: [], queue: [] },
+          state: { paused: false, steer: [], queue: [] },
         } as const
       },
       onSubmit: () => undefined,
@@ -727,7 +773,7 @@ describe("followup result handling", () => {
         steerCalls += 1
         return {
           kind: "applied",
-          state: { canSteer: false, paused: false, blockedSteers: false, steer: [], queue: [] },
+          state: { paused: false, steer: [], queue: [] },
         } as const
       },
       onSubmit: () => undefined,

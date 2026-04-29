@@ -700,10 +700,8 @@ export type SessionPendingItem = {
 }
 
 export type SessionPending = {
-  canSteer: boolean
   paused: boolean
   stopRequested?: boolean
-  blockedSteers: boolean
   steer: Array<SessionPendingItem>
   queue: Array<SessionPendingItem>
 }

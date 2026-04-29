@@ -16,13 +16,13 @@ function View(props: { api: TuiPluginApi; session_id: string }) {
   })
   const total = createMemo(() => counts().steer + counts().queue)
   const status = createMemo(() => {
-    if (pending()?.blockedSteers) return "  Blocked steers"
-    if (pending()?.paused && ((pending()?.blockedSteers ?? false) || total() > 0)) return "  Paused"
+    const snapshot = pending()
+    if (snapshot?.paused && total() > 0) return "  Paused"
     return ""
   })
 
   return (
-    <Show when={pendingKnown() && (total() > 0 || !!pending()?.blockedSteers)}>
+    <Show when={pendingKnown() && total() > 0}>
       <box>
         <text fg={theme().text}>
           <b>Pending</b>
@@ -37,6 +37,44 @@ function View(props: { api: TuiPluginApi; session_id: string }) {
 }
 
 const tui: TuiPlugin = async (api) => {
+  api.command.register(() => {
+    const current = api.route.current
+    const sessionID =
+      current.name === "session" && typeof current.params?.sessionID === "string"
+        ? current.params.sessionID
+        : undefined
+    const snapshot = sessionID ? api.state.session.pending(sessionID) : undefined
+    const canResume = !!sessionID && !!snapshot?.paused && snapshot.steer.length === 0 && snapshot.queue.length > 0
+    return [
+      {
+        title: "Resume pending follow-ups",
+        value: "session.pending.resume",
+        category: "Session",
+        hidden: !canResume,
+        async onSelect() {
+          if (!sessionID) return
+          const result = await api.client.session.pendingResume({ sessionID })
+          if (result.error) {
+            const errorData = "data" in result.error ? result.error.data : undefined
+            const message =
+              typeof errorData === "object" &&
+              errorData !== null &&
+              "message" in errorData &&
+              typeof errorData.message === "string"
+                ? errorData.message
+                : "Failed to resume pending follow-ups"
+            api.ui.toast({
+              variant: "error",
+              message,
+            })
+            return
+          }
+          api.ui.dialog.clear()
+        },
+      },
+    ]
+  })
+
   api.slots.register({
     order: 410,
     slots: {

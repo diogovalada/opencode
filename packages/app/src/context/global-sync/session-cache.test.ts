@@ -31,9 +31,7 @@ const part = (id: string, sessionID: string, messageID: string) =>
   }) as Part
 
 const pending = (): SessionPending => ({
-  canSteer: false,
   paused: false,
-  blockedSteers: false,
   steer: [],
   queue: [],
 })

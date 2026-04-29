@@ -86,9 +86,7 @@ const baseState = (input: Partial<State> = {}) =>
     }) as State
 
 const pendingState = (): SessionPending => ({
-  canSteer: false,
   paused: false,
-  blockedSteers: false,
   steer: [],
   queue: [],
 })
@@ -441,9 +439,7 @@ describe("applyDirectoryEvent", () => {
   test("applies session.pending.updated events so pending docks do not stay stale", () => {
     const [store, setStore] = createStore(baseState())
     const nextPending: SessionPending = {
-      canSteer: true,
       paused: true,
-      blockedSteers: false,
       steer: [],
       queue: [],
     }

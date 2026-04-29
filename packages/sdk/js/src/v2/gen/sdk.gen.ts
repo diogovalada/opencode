@@ -2121,7 +2121,7 @@ export class Session2 extends HeyApiClient {
   /**
    * Resume pending follow-ups
    *
-   * Resume automatic pending delivery when the scheduler is unblocked.
+   * Explicitly resume paused pending follow-ups.
    */
   public pendingResume<ThrowOnError extends boolean = false>(
     parameters: {
@@ -2271,7 +2271,7 @@ export class Session2 extends HeyApiClient {
   /**
    * Stop session
    *
-   * Stop an active session and pause pending follow-ups, requiring explicit resolution or resume afterwards.
+   * Stop an active session, promote steer follow-ups to queued work, and pause pending follow-ups until resumed.
    */
   public stop<ThrowOnError extends boolean = false>(
     parameters: {

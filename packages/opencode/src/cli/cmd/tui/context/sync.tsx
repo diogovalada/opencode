@@ -33,9 +33,7 @@ import { Log } from "@/util/log"
 import { ConsoleState, emptyConsoleState, type ConsoleState as ConsoleStateType } from "@/config/console-state"
 
 const emptyPendingState = {
-  canSteer: false,
   paused: false,
-  blockedSteers: false,
   steer: [],
   queue: [],
 } satisfies SessionPending

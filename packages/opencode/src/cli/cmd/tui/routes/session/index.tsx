@@ -31,6 +31,7 @@ import type {
   UserMessage,
   TextPart,
   ReasoningPart,
+  SessionPending,
 } from "@opencode-ai/sdk/v2"
 import { useLocal } from "@tui/context/local"
 import { Locale } from "@/util/locale"
@@ -114,6 +115,14 @@ function use() {
   return ctx
 }
 
+function blocksForegroundSubmit(pending: SessionPending) {
+  return (
+    !!pending.stopRequested ||
+    pending.steer.length > 0 ||
+    (!pending.paused && pending.queue.length > 0)
+  )
+}
+
 export function Session() {
   const route = useRouteData("session")
   const { navigate } = useRoute()
@@ -144,7 +153,6 @@ export function Session() {
     const pending = await sdk.client.session.pending({ sessionID: route.sessionID })
     if (
       pending.data?.paused &&
-      !pending.data.blockedSteers &&
       pending.data.steer.length === 0 &&
       pending.data.queue.length === 0
     ) {
@@ -159,7 +167,7 @@ export function Session() {
   const historyMutationBlocked = createMemo(() => {
     if (!pendingKnown()) return true
     const pending = pendingState()
-    return !!pending.stopRequested || pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
+    return !!pending.stopRequested || pending.steer.length > 0 || pending.queue.length > 0
   })
   const questions = createMemo(() => {
     if (session()?.parentID) return []
@@ -168,8 +176,7 @@ export function Session() {
   const visible = createMemo(() => !session()?.parentID && permissions().length === 0 && questions().length === 0)
   const foregroundSubmitBlocked = createMemo(() => {
     if (!pendingKnown()) return true
-    const pending = pendingState()
-    return !!pending.stopRequested || pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
+    return blocksForegroundSubmit(pendingState())
   })
   const disabled = createMemo(() => permissions().length > 0 || questions().length > 0 || foregroundSubmitBlocked())
 

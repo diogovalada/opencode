@@ -36,6 +36,7 @@ export function SessionFollowupDock(props: {
 }) {
   const language = useLanguage()
   const status = createMemo(() => {
+    if (props.loading && !props.ready) return language.t("common.loading")
     if (props.editing) return language.t("session.followupDock.editingBlocked")
     if (props.stopProjected || props.paused) return language.t("session.followupDock.paused")
     return undefined
@@ -79,7 +80,6 @@ export function SessionFollowupDock(props: {
               title={language.t("settings.general.row.followup.option.steer")}
               icon="arrow-right"
               items={props.steer}
-              loading={props.loading}
               moveLabel={language.t("settings.general.row.followup.option.queue")}
               onMoveUp={props.onMoveUp}
               onMoveDown={props.onMoveDown}
@@ -93,7 +93,6 @@ export function SessionFollowupDock(props: {
               title={language.t("settings.general.row.followup.option.queue")}
               icon="arrow-down-to-line"
               items={props.queue}
-              loading={props.loading}
               moveLabel={language.t("settings.general.row.followup.option.steer")}
               onMoveUp={props.onMoveUp}
               onMoveDown={props.onMoveDown}
@@ -112,7 +111,6 @@ function Lane(props: {
   title: string
   icon: string
   items: PendingRow[]
-  loading: boolean
   moveLabel: string
   onMoveUp: (id: string) => void
   onMoveDown: (id: string) => void

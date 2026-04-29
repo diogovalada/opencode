@@ -27,7 +27,7 @@ export function DialogMessage(props: {
   const historyMutationBlocked = createMemo(() => {
     if (!sync.session.pendingKnown(props.sessionID)) return true
     const pending = sync.session.pending(props.sessionID)
-    return !!pending.stopRequested || pending.blockedSteers || pending.steer.length > 0 || pending.queue.length > 0
+    return !!pending.stopRequested || pending.steer.length > 0 || pending.queue.length > 0
   })
   const prepareHistoryMutation = async () => {
     if (!busy()) return
@@ -35,7 +35,6 @@ export function DialogMessage(props: {
     const pending = await sdk.client.session.pending({ sessionID: props.sessionID })
     if (
       pending.data?.paused &&
-      !pending.data.blockedSteers &&
       pending.data.steer.length === 0 &&
       pending.data.queue.length === 0
     ) {

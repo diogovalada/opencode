@@ -38,6 +38,21 @@ async function user(sessionID: SessionID, text: string) {
   return msg
 }
 
+function commandDraft(preview: string): SessionPending.Draft {
+  return {
+    kind: "command",
+    preview,
+    composer: {
+      prompt: [],
+      context: [],
+    },
+    request: {
+      command: preview,
+      arguments: "",
+    },
+  }
+}
+
 describe("session action routes", () => {
   test("abort route calls SessionPrompt.cancel", async () => {
     await using tmp = await tmpdir({ git: true })
@@ -60,7 +75,6 @@ describe("session action routes", () => {
           await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(session.id))),
         ).toMatchObject({
           paused: false,
-          blockedSteers: false,
         })
 
         await Session.remove(session.id)
@@ -94,14 +108,11 @@ describe("session action routes", () => {
             }),
           ),
         )
-        await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) => svc.beginStop(session.id, { blockSteers: true })),
-        )
+        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.beginStop(session.id)))
         expect(
           await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(session.id))),
         ).toMatchObject({
           paused: true,
-          blockedSteers: false,
           queue: [
             {
               draft: {
@@ -149,15 +160,12 @@ describe("session action routes", () => {
           )
         }
 
-        await AppRuntime.runPromise(
-          SessionPending.Service.use((svc) => svc.beginStop(session.id, { blockSteers: true })),
-        )
+        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.beginStop(session.id)))
 
         expect(
           await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(session.id))),
         ).toMatchObject({
           paused: true,
-          blockedSteers: false,
           steer: [],
         })
         expect(
@@ -185,7 +193,6 @@ describe("session action routes", () => {
           await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(session.id))),
         ).toMatchObject({
           paused: false,
-          blockedSteers: false,
           steer: [],
           queue: [],
         })
@@ -353,10 +360,58 @@ describe("session action routes", () => {
 
         await expect(add).resolves.toMatchObject({
           paused: true,
-          blockedSteers: false,
           steer: [],
           queue: [
             {
+              draft: {
+                preview: "pwd",
+              },
+            },
+          ],
+        })
+
+        await Session.remove(session.id)
+      },
+    })
+  })
+
+  test("prepared steer demotion preserves the stable item id for no-reply tracking", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await Session.create({})
+        const itemID = "stable-no-reply-id"
+
+        await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.setPromptRunning(session.id, true)))
+        const result = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) =>
+            svc.withLock(
+              session.id,
+              Effect.gen(function* () {
+                const promptRunning = yield* SessionRunState.Service.use((runState) =>
+                  runState.isPromptRunning(session.id),
+                )
+                expect(promptRunning).toBe(true)
+                yield* SessionRunState.Service.use((runState) => runState.setPromptRunning(session.id, false))
+                return yield* svc.addPreparedWithinLock({
+                  sessionID: session.id,
+                  lane: "steer",
+                  id: itemID,
+                  draft: commandDraft("pwd"),
+                })
+              }),
+            ),
+          ),
+        )
+
+        expect(result).toMatchObject({
+          paused: true,
+          steer: [],
+          queue: [
+            {
+              id: itemID,
+              lane: "queue",
               draft: {
                 preview: "pwd",
               },
@@ -400,7 +455,6 @@ describe("session action routes", () => {
           ),
         ).resolves.toMatchObject({
           paused: true,
-          blockedSteers: false,
           queue: [
             {
               draft: {
@@ -458,7 +512,113 @@ describe("session action routes", () => {
           await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(session.id))),
         ).toMatchObject({
           paused: false,
-          blockedSteers: false,
+          queue: [],
+          steer: [],
+        })
+
+        await Session.remove(session.id)
+      },
+    })
+  })
+
+  test("stop route promotes steer items to the front of the queue", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await Session.create({})
+        const app = Server.Default().app
+        const qs = `?directory=${encodeURIComponent(tmp.path)}`
+
+        await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.setPromptRunning(session.id, true)))
+        for (const [lane, preview] of [
+          ["steer", "steer1"],
+          ["steer", "steer2"],
+          ["queue", "queue1"],
+        ] as const) {
+          await AppRuntime.runPromise(
+            SessionPending.Service.use((svc) =>
+              svc.add({
+                sessionID: session.id,
+                lane,
+                draft: commandDraft(preview),
+              }),
+            ),
+          )
+        }
+
+        const res = await app.request(`/session/${session.id}/stop${qs}`, {
+          method: "POST",
+        })
+
+        expect(res.status).toBe(200)
+        expect(await res.json()).toBe(true)
+        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(session.id)))
+        expect(pending).toMatchObject({ paused: true, steer: [] })
+        expect(pending.queue.map((item) => item.draft.preview)).toEqual(["steer1", "steer2", "queue1"])
+
+        await Session.remove(session.id)
+      },
+    })
+  })
+
+  test("pending resume route resumes and activates queued work", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await Session.create({})
+        const app = Server.Default().app
+        const qs = `?directory=${encodeURIComponent(tmp.path)}`
+        const activate = spyOn(SessionPrompt, "activatePending").mockResolvedValue()
+
+        await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) =>
+            svc.add({
+              sessionID: session.id,
+              lane: "queue",
+              draft: commandDraft("queue1"),
+            }),
+          ),
+        )
+        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.pause(session.id)))
+
+        const res = await app.request(`/session/${session.id}/pending/resume${qs}`, {
+          method: "POST",
+        })
+
+        expect(res.status).toBe(200)
+        expect(await res.json()).toMatchObject({ paused: false })
+        expect(activate).toHaveBeenCalledWith(session.id)
+
+        await Session.remove(session.id)
+      },
+    })
+  })
+
+  test("stop route cancels a foreground startup reservation", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await Session.create({})
+        const isForegroundStarting = spyOn(SessionPrompt, "isForegroundStarting").mockResolvedValue(true)
+        const cancel = spyOn(SessionPrompt, "cancel").mockResolvedValue()
+        const app = Server.Default().app
+        const qs = `?directory=${encodeURIComponent(tmp.path)}`
+
+        const res = await app.request(`/session/${session.id}/stop${qs}`, {
+          method: "POST",
+        })
+
+        expect(res.status).toBe(200)
+        expect(await res.json()).toBe(true)
+        expect(isForegroundStarting).toHaveBeenCalledWith(session.id)
+        expect(cancel).toHaveBeenCalledWith(session.id)
+        expect(
+          await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(session.id))),
+        ).toMatchObject({
+          paused: false,
           queue: [],
           steer: [],
         })
@@ -509,7 +669,6 @@ describe("session action routes", () => {
           await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(session.id))),
         ).toMatchObject({
           paused: true,
-          blockedSteers: false,
           queue: [
             {
               draft: {
@@ -558,7 +717,6 @@ describe("session action routes", () => {
 
         expect(result).toMatchObject({
           paused: false,
-          blockedSteers: false,
           steer: [],
           queue: [
             {
@@ -630,6 +788,109 @@ describe("session action routes", () => {
         })
 
         await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.finishStop(session.id)))
+        await Session.remove(session.id)
+      },
+    })
+  })
+
+  test("stop request restores a claimed steer as paused queue work", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await Session.create({})
+        await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.setPromptRunning(session.id, true)))
+        for (const [lane, preview] of [
+          ["steer", "steer1"],
+          ["steer", "steer2"],
+          ["queue", "queue1"],
+        ] as const) {
+          await AppRuntime.runPromise(
+            SessionPending.Service.use((svc) =>
+              svc.add({
+                sessionID: session.id,
+                lane,
+                draft: commandDraft(preview),
+              }),
+            ),
+          )
+        }
+
+        const claimed = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.takeSteer(session.id)))
+        expect(claimed?.draft.preview).toBe("steer1")
+        if (!claimed) throw new Error("expected claimed steer item")
+        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.beginStop(session.id)))
+
+        const dispatch = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) =>
+            svc.dispatchClaimed(session.id, claimed, Effect.succeed("started")),
+          ),
+        )
+
+        expect(Option.isNone(dispatch)).toBe(true)
+        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(session.id)))
+        expect(pending).toMatchObject({
+          paused: true,
+          steer: [],
+        })
+        expect(pending.queue.map((item) => item.draft.preview)).toEqual(["steer1", "steer2", "queue1"])
+        const restored = pending.queue[0]
+        if (!restored) throw new Error("expected restored queue item")
+        expect(restored.id).toBe(claimed.id)
+
+        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.finishStop(session.id)))
+        await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.setPromptRunning(session.id, false)))
+        await Session.remove(session.id)
+      },
+    })
+  })
+
+  test("pause restores a claimed steer ahead of later steers in the queue", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await Session.create({})
+        await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.setPromptRunning(session.id, true)))
+        for (const [lane, preview] of [
+          ["steer", "steer1"],
+          ["steer", "steer2"],
+          ["queue", "queue1"],
+        ] as const) {
+          await AppRuntime.runPromise(
+            SessionPending.Service.use((svc) =>
+              svc.add({
+                sessionID: session.id,
+                lane,
+                draft: commandDraft(preview),
+              }),
+            ),
+          )
+        }
+
+        const claimed = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.takeSteer(session.id)))
+        expect(claimed?.draft.preview).toBe("steer1")
+        if (!claimed) throw new Error("expected claimed steer item")
+        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.pause(session.id)))
+
+        const dispatch = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) =>
+            svc.dispatchClaimed(session.id, claimed, Effect.succeed("started")),
+          ),
+        )
+
+        expect(Option.isNone(dispatch)).toBe(true)
+        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(session.id)))
+        expect(pending).toMatchObject({
+          paused: true,
+          steer: [],
+        })
+        expect(pending.queue.map((item) => item.draft.preview)).toEqual(["steer1", "steer2", "queue1"])
+        const restored = pending.queue[0]
+        if (!restored) throw new Error("expected restored queue item")
+        expect(restored.id).toBe(claimed.id)
+
+        await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.setPromptRunning(session.id, false)))
         await Session.remove(session.id)
       },
     })

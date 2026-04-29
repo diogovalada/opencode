@@ -14,12 +14,11 @@ import {
   getStartEditBlockReason,
   getSteerSubmitBlockReason,
   getVisibleEditingItemID,
+  resolveFollowupLane,
 } from "./pending-controller"
 
 const pending = (input: Partial<SessionPending> = {}): SessionPending => ({
-  canSteer: false,
   paused: false,
-  blockedSteers: false,
   steer: [],
   queue: [],
   ...input,
@@ -50,17 +49,17 @@ const deferred = <T>() => {
 }
 
 describe("pending controller", () => {
-  test("T1 existing idle session with unknown pending blocks foreground submit", () => {
+  test("existing idle session with unknown pending blocks foreground submit", () => {
     expect(getForegroundSubmitBlockReason(base({ pendingKnowledge: "unknown" }))).toBe("pending_unknown")
   })
 
-  test("T2 hydrate resolves empty and enables foreground submit", () => {
+  test("hydrate resolves empty and enables foreground submit", () => {
     const state = derivePendingControllerState(base())
     expect(state.mode).toBe("idleClear")
     expect(state.canForegroundSubmit).toBe(true)
   })
 
-  test("T3 hydrate resolves queued items and blocks foreground submit", () => {
+  test("hydrate resolves queued items and blocks foreground submit", () => {
     expect(
       getForegroundSubmitBlockReason(
         base({
@@ -70,7 +69,7 @@ describe("pending controller", () => {
     ).toBe("blocked_by_pending")
   })
 
-  test("T4 refreshing does not block queue submit", () => {
+  test("refreshing does not block queue submit", () => {
     expect(
       getQueueSubmitBlockReason(
         base({
@@ -81,7 +80,7 @@ describe("pending controller", () => {
     ).toBeUndefined()
   })
 
-  test("busy session can queue a follow-up while pending freshness is unknown", () => {
+  test("busy session with unknown pending does not advertise queue submit", () => {
     const state = derivePendingControllerState(
       base({
         runtime: "busy",
@@ -90,12 +89,13 @@ describe("pending controller", () => {
       }),
     )
     expect(state.canForegroundSubmit).toBe(false)
-    expect(state.canQueueSubmit).toBe(true)
+    expect(getQueueSubmitBlockReason(base({ runtime: "busy", pendingKnowledge: "unknown" }))).toBe("pending_unknown")
+    expect(state.canQueueSubmit).toBe(false)
     expect(state.canSteerSubmit).toBe(false)
-    expect(state.primaryFollowupLane).toBe("queue")
+    expect(state.primaryFollowupLane).toBeUndefined()
   })
 
-  test("T5 refreshing does not block edit save for an active local edit", () => {
+  test("refreshing does not block edit save for an active local edit", () => {
     expect(
       getEditSaveBlockReason(
         base({
@@ -107,19 +107,30 @@ describe("pending controller", () => {
     ).toBeUndefined()
   })
 
-  test("T6 stale refresh cannot wedge controller into mutating mode", () => {
+  test("stale refresh cannot wedge controller into mutating mode", () => {
     const state = derivePendingControllerState(
       base({
         refreshInFlight: true,
       }),
     )
     expect(state.networkAxis).toBe("refreshing")
-    expect(state.dockLocked).toBe(false)
+    expect(state.mode).toBe("idleClear")
   })
 
-  test("T7 history mutation is blocked while editing self", () => {
+  test("history mutation is blocked while editing self", () => {
     expect(
       getHistoryMutationBlockReason(
+        base({
+          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
+          localEditID: "item-1",
+        }),
+      ),
+    ).toBe("editing_in_progress")
+  })
+
+  test("pending row actions are blocked while editing self", () => {
+    expect(
+      getPendingItemActionBlockReason(
         base({
           pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
           localEditID: "item-1",
@@ -148,7 +159,7 @@ describe("pending controller", () => {
     ).toBeUndefined()
   })
 
-  test("T8 stop remains available while editing self during busy runtime", () => {
+  test("stop remains available while editing self during busy runtime", () => {
     const state = derivePendingControllerState(
       base({
         runtime: "busy",
@@ -160,44 +171,10 @@ describe("pending controller", () => {
     expect(state.canStop).toBe(true)
   })
 
-  test("T9 deleting the currently edited item is allowed", () => {
-    expect(
-      getPendingItemActionBlockReason(
-        base({
-          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
-          localEditID: "item-1",
-        }),
-      ),
-    ).toBeUndefined()
-  })
-
-  test("deleting an unrelated item remains allowed during a local edit", () => {
-    expect(
-      getPendingItemActionBlockReason(
-        base({
-          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
-          localEditID: "item-1",
-        }),
-      ),
-    ).toBeUndefined()
-  })
-
-  test("deleting the edited item remains allowed when the edit is local", () => {
-    expect(
-      getPendingItemActionBlockReason(
-        base({
-          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
-          localEditID: "item-1",
-        }),
-      ),
-    ).toBeUndefined()
-  })
-
-  test("T10 busy enables both queue and steer submits without trusting canSteer", () => {
+  test("busy enables both queue and steer submits", () => {
     const state = derivePendingControllerState(
       base({
         runtime: "busy",
-        pending: pending({ canSteer: false }),
       }),
     )
     expect(state.mode).toBe("busy")
@@ -211,7 +188,6 @@ describe("pending controller", () => {
       base({
         runtime: "busy",
         preferredFollowupLane: "queue",
-        pending: pending({ canSteer: false }),
       }),
     )
     expect(state.canQueueSubmit).toBe(true)
@@ -219,7 +195,7 @@ describe("pending controller", () => {
     expect(state.primaryFollowupLane).toBe("queue")
   })
 
-  test("T11 server stop request blocks steer explicitly", () => {
+  test("server stop request blocks steer explicitly", () => {
     const state = derivePendingControllerState(
       base({
         runtime: "busy",
@@ -232,7 +208,7 @@ describe("pending controller", () => {
     expect(state.primaryFollowupLane).toBeUndefined()
   })
 
-  test("T12 idle with queued items blocks foreground submit", () => {
+  test("idle with queued items blocks foreground submit", () => {
     expect(
       getForegroundSubmitBlockReason(
         base({
@@ -255,25 +231,7 @@ describe("pending controller", () => {
     ).toBeUndefined()
   })
 
-  test("T13 legacy blocked steers are presented as paused queue work", () => {
-    const state = derivePendingControllerState(
-      base({
-        pending: pending({
-          paused: true,
-          blockedSteers: true,
-          steer: [{ id: "s1" } as SessionPending["steer"][number]],
-        }),
-      }),
-    )
-
-    expect(state.pendingShape).toBe("queueOnly")
-    expect(state.effectivePending?.blockedSteers).toBe(false)
-    expect(state.effectivePending?.steer).toEqual([])
-    expect(state.effectivePending?.queue.map((item) => item.id)).toEqual(["s1"])
-    expect(state.canResume).toBe(true)
-  })
-
-  test("T14 paused idle queue-only state enables resume", () => {
+  test("paused idle queue-only state enables resume", () => {
     expect(
       getResumeBlockReason(
         base({
@@ -310,7 +268,6 @@ describe("pending controller", () => {
             queue: [{ id: "q1" } as SessionPending["queue"][number]],
           }),
         }),
-        "q1",
         "steer",
       ),
     ).toBe("cannot_steer_now")
@@ -362,7 +319,7 @@ describe("pending controller", () => {
     ).toBe("editing_in_progress")
   })
 
-  test("T15 queue submit is blocked while another followup mutation is in flight", () => {
+  test("queue submit is blocked while another followup mutation is in flight", () => {
     expect(
       getQueueSubmitBlockReason(
         base({
@@ -373,7 +330,7 @@ describe("pending controller", () => {
     ).toBe("mutation_in_flight")
   })
 
-  test("T16 save-edit is blocked while another followup mutation is in flight", () => {
+  test("save-edit is blocked while another followup mutation is in flight", () => {
     expect(
       getEditSaveBlockReason(
         base({
@@ -385,7 +342,7 @@ describe("pending controller", () => {
     ).toBe("mutation_in_flight")
   })
 
-  test("T17 cancel-edit is blocked while another followup mutation is in flight", () => {
+  test("cancel-edit is blocked while another followup mutation is in flight", () => {
     expect(
       getEditCancelBlockReason(
         base({
@@ -397,9 +354,9 @@ describe("pending controller", () => {
     ).toBe("mutation_in_flight")
   })
 
-  test("existing session with unknown pending keeps dock locked", () => {
+  test("existing session with unknown pending hydrates before accepting input", () => {
     const state = derivePendingControllerState(base({ pendingKnowledge: "unknown" }))
-    expect(state.dockLocked).toBe(true)
+    expect(state.canForegroundSubmit).toBe(false)
     expect(state.mode).toBe("hydratingExisting")
   })
 
@@ -443,7 +400,6 @@ describe("pending controller", () => {
         stopProjectionActive: true,
         pending: pending({
           paused: false,
-          blockedSteers: false,
           steer: [{ id: "s1" } as SessionPending["steer"][number]],
         }),
       }),
@@ -489,36 +445,12 @@ describe("pending controller", () => {
     ).toBe("editing_requires_empty_composer")
   })
 
-  test("moving the currently edited item remains allowed", () => {
-    expect(
-      getPendingItemActionBlockReason(
-        base({
-          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
-          localEditID: "item-1",
-        }),
-      ),
-    ).toBeUndefined()
-  })
-
-  test("moving a different item also remains allowed while a local edit is active", () => {
-    expect(
-      getPendingItemActionBlockReason(
-        base({
-          pending: pending({ queue: [{ id: "item-1" } as SessionPending["queue"][number]] }),
-          localEditID: "item-1",
-        }),
-      ),
-    ).toBeUndefined()
-  })
-
-  test("moving an item to steer ignores stale canSteer false while busy", () => {
+  test("moving an item to steer is allowed while busy", () => {
     expect(
       getPendingMoveLaneBlockReason(
         base({
           runtime: "busy",
-          pending: pending({ canSteer: false }),
         }),
-        "item-1",
         "steer",
       ),
     ).toBeUndefined()
@@ -531,10 +463,39 @@ describe("pending controller", () => {
           runtime: "busy",
           pending: pending({ stopRequested: true }),
         }),
-        "item-1",
         "steer",
       ),
     ).toBe("cannot_steer_now")
+  })
+
+  test("modifier lane override falls back to the available primary lane", () => {
+    expect(
+      resolveFollowupLane({
+        primaryFollowupLane: "steer",
+        override: true,
+        canQueueSubmit: false,
+        canSteerSubmit: true,
+      }),
+    ).toBe("steer")
+    expect(
+      resolveFollowupLane({
+        primaryFollowupLane: "queue",
+        override: true,
+        canQueueSubmit: true,
+        canSteerSubmit: false,
+      }),
+    ).toBe("queue")
+  })
+
+  test("modifier lane override blocks when neither lane is available", () => {
+    expect(
+      resolveFollowupLane({
+        primaryFollowupLane: "steer",
+        override: true,
+        canQueueSubmit: false,
+        canSteerSubmit: false,
+      }),
+    ).toBeUndefined()
   })
 })
 
@@ -650,6 +611,80 @@ describe("pending snapshot coordinator", () => {
     await inflightRefresh
 
     expect(state.current.queue.map((item) => item.id)).toEqual(["after"])
+  })
+
+  test("refresh started before an external store write cannot overwrite the newer snapshot", async () => {
+    const refreshResult = deferred<SessionPending | undefined>()
+    const state = {
+      current: pending({ queue: [{ id: "before" } as SessionPending["queue"][number]] }),
+      loading: false,
+      mutating: false,
+      known: true,
+    }
+    const coordinator = createPendingSnapshotCoordinator({
+      emptyState: pending(),
+      isKnown: () => state.known,
+      read: () => state.current,
+      write: (_sessionID, next) => {
+        state.current = next
+      },
+      isLoading: () => state.loading,
+      setLoading: (_sessionID, next) => {
+        state.loading = !!next
+      },
+      isMutating: () => state.mutating,
+      setMutating: (_sessionID, next) => {
+        state.mutating = !!next
+      },
+      fetch: async () => refreshResult.promise,
+      onError: () => undefined,
+    })
+
+    const inflightRefresh = coordinator.refresh("s1", { force: true })
+    state.current = pending({ queue: [{ id: "event" } as SessionPending["queue"][number]] })
+
+    refreshResult.resolve(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] }))
+    await inflightRefresh
+
+    expect(state.current.queue.map((item) => item.id)).toEqual(["event"])
+  })
+
+  test("refresh started before an external hydration cannot overwrite the hydrated snapshot", async () => {
+    const refreshResult = deferred<SessionPending | undefined>()
+    const state = {
+      current: pending(),
+      loading: false,
+      mutating: false,
+      known: false,
+    }
+    const coordinator = createPendingSnapshotCoordinator({
+      emptyState: pending(),
+      isKnown: () => state.known,
+      read: () => state.current,
+      write: (_sessionID, next) => {
+        state.current = next
+        state.known = true
+      },
+      isLoading: () => state.loading,
+      setLoading: (_sessionID, next) => {
+        state.loading = !!next
+      },
+      isMutating: () => state.mutating,
+      setMutating: (_sessionID, next) => {
+        state.mutating = !!next
+      },
+      fetch: async () => refreshResult.promise,
+      onError: () => undefined,
+    })
+
+    const inflightRefresh = coordinator.refresh("s1", { force: true })
+    state.current = pending({ queue: [{ id: "event" } as SessionPending["queue"][number]] })
+    state.known = true
+
+    refreshResult.resolve(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] }))
+    await inflightRefresh
+
+    expect(state.current.queue.map((item) => item.id)).toEqual(["event"])
   })
 
   test("background refresh with a known snapshot does not mark the dock loading", async () => {

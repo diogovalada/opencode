@@ -282,10 +282,8 @@ export type TuiState = {
     pendingKnown: (sessionID: string) => boolean
     pending: (sessionID: string) =>
       | {
-          canSteer: boolean
           paused: boolean
           stopRequested?: SessionPending["stopRequested"]
-          blockedSteers: boolean
           steer: ReadonlyArray<SessionPending["steer"][number]>
           queue: ReadonlyArray<SessionPending["queue"][number]>
         }
