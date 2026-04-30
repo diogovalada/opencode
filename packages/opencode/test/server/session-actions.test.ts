@@ -202,6 +202,111 @@ describe("session action routes", () => {
     })
   })
 
+  test("removing the last paused pending follow-up clears paused state", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await Session.create({})
+        const pending = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) =>
+            svc.add({
+              sessionID: session.id,
+              lane: "queue",
+              draft: commandDraft("queue1"),
+            }),
+          ),
+        )
+        const itemID = pending.queue[0]?.id
+        expect(itemID).toBeTruthy()
+        if (!itemID) throw new Error("expected pending item")
+
+        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.pause(session.id)))
+        const result = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) => svc.remove({ sessionID: session.id, itemID })),
+        )
+
+        expect(result).toMatchObject({
+          paused: false,
+          steer: [],
+          queue: [],
+        })
+        expect(
+          await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.get(session.id))),
+        ).toMatchObject({
+          paused: false,
+          steer: [],
+          queue: [],
+        })
+
+        await Session.remove(session.id)
+      },
+    })
+  })
+
+  test("queue can be steered in a fresh active run after paused pending was emptied", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await Session.create({})
+        const firstPending = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) =>
+            svc.add({
+              sessionID: session.id,
+              lane: "queue",
+              draft: commandDraft("old-queue"),
+            }),
+          ),
+        )
+        const oldItemID = firstPending.queue[0]?.id
+        expect(oldItemID).toBeTruthy()
+        if (!oldItemID) throw new Error("expected old pending item")
+
+        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.pause(session.id)))
+        await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) => svc.remove({ sessionID: session.id, itemID: oldItemID })),
+        )
+        await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.setPromptRunning(session.id, true)))
+
+        const nextPending = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) =>
+            svc.add({
+              sessionID: session.id,
+              lane: "queue",
+              draft: commandDraft("new-queue"),
+            }),
+          ),
+        )
+        const newItemID = nextPending.queue[0]?.id
+        expect(newItemID).toBeTruthy()
+        if (!newItemID) throw new Error("expected new pending item")
+
+        const moved = await AppRuntime.runPromise(
+          SessionPending.Service.use((svc) =>
+            svc.moveLane({ sessionID: session.id, itemID: newItemID, lane: "steer" }),
+          ),
+        )
+
+        expect(moved).toMatchObject({
+          paused: false,
+          queue: [],
+          steer: [
+            {
+              id: newItemID,
+              draft: {
+                preview: "new-queue",
+              },
+            },
+          ],
+        })
+
+        await AppRuntime.runPromise(SessionRunState.Service.use((svc) => svc.setPromptRunning(session.id, false)))
+        await Session.remove(session.id)
+      },
+    })
+  })
+
   test("pending add resolves command drafts only after steer acceptance", async () => {
     await using tmp = await tmpdir({ git: true })
     await Instance.provide({

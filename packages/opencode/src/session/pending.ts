@@ -317,6 +317,13 @@ export namespace SessionPending {
     return promptRunning && !stopRequested && !entry.info.paused
   }
 
+  function normalizeInfo(info: Info, stopRequested: boolean) {
+    info.stopRequested = stopRequested
+    if (!stopRequested && info.steer.length === 0 && info.queue.length === 0) {
+      info.paused = false
+    }
+  }
+
   function promoteSteersToQueue(entry: Entry) {
     if (entry.info.steer.length === 0) return
     const now = Date.now()
@@ -442,16 +449,16 @@ export namespace SessionPending {
         const data = yield* InstanceState.get(state)
         const promptRunning = yield* runState.isPromptRunning(sessionID)
         const stopRequested = next.stopRequested || (yield* runState.isStopRequested(sessionID))
-            if (options?.requireSteerAvailable && !steerAllowed(next, promptRunning, stopRequested)) {
-              throw new SteerUnavailableError({
-                sessionID,
-                message: "Cannot use steer unless the current run can still accept steer messages",
-              })
-            }
-        next.info.stopRequested = stopRequested
+        if (options?.requireSteerAvailable && !steerAllowed(next, promptRunning, stopRequested)) {
+          throw new SteerUnavailableError({
+            sessionID,
+            message: "Cannot use steer unless the current run can still accept steer messages",
+          })
+        }
+        normalizeInfo(next.info, stopRequested)
         const snapshot = cloneEntry(next)
         if (
-          !snapshot.stopRequested &&
+          !stopRequested &&
           !snapshot.info.paused &&
           snapshot.info.steer.length === 0 &&
           snapshot.info.queue.length === 0
