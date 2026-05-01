@@ -166,14 +166,14 @@ function Lane(props: {
                 </Button>
                 <Tooltip placement="top" inactive={!item.editHint} value={item.editHint ?? ""}>
                   <div>
-                    <Button
+                    <IconButton
+                      icon="pencil-line"
                       size="small"
                       variant="ghost"
                       disabled={item.disableEdit}
                       onClick={() => props.onEdit(item.id)}
-                    >
-                      {language.t("session.followupDock.edit")}
-                    </Button>
+                      aria-label={language.t("session.followupDock.edit")}
+                    />
                   </div>
                 </Tooltip>
                 <IconButton
