@@ -148,6 +148,29 @@ const pendingShape = (pending?: SessionPending): PendingShape => {
   return "empty"
 }
 
+export const shouldClearLocalStopProjection = (input: {
+  projected: boolean | undefined
+  pending: SessionPending | undefined
+  runtime: PendingRuntime
+  projectedAtUserMessageID: string | null | undefined
+  latestUserMessageID: string | undefined
+}) => {
+  if (!input.projected || !input.pending) return false
+  if (input.pending.stopRequested) return false
+  if (input.pending.paused) return true
+
+  const marker = input.projectedAtUserMessageID
+  if (marker === undefined) return true
+
+  const latestUserMessageID = input.latestUserMessageID
+  const userMessageAdvanced =
+    marker === null ? latestUserMessageID !== undefined : latestUserMessageID !== undefined && latestUserMessageID !== marker
+  if (userMessageAdvanced) return true
+
+  const noPending = input.pending.steer.length === 0 && input.pending.queue.length === 0
+  return input.runtime === "idle" && noPending
+}
+
 const canAttemptSteer = (input: PendingControllerInput, pending?: SessionPending) =>
   input.runtime === "busy" &&
   input.pendingKnowledge === "known" &&

@@ -70,7 +70,7 @@ export function SessionFollowupDock(props: {
       <Show when={props.ready}>
         <div
           classList={{
-            "px-3 pb-7 flex flex-col gap-3 max-h-52 overflow-y-auto no-scrollbar": true,
+            "px-3 pb-7 flex flex-col gap-3 max-h-52 overflow-y-auto [scrollbar-gutter:stable]": true,
             "pt-3": showHeader(),
             "pt-4": !showHeader(),
           }}

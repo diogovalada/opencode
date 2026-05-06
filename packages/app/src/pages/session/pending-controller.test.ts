@@ -15,6 +15,7 @@ import {
   getSteerSubmitBlockReason,
   getVisibleEditingItemID,
   resolveFollowupLane,
+  shouldClearLocalStopProjection,
 } from "./pending-controller"
 
 const pending = (input: Partial<SessionPending> = {}): SessionPending => ({
@@ -496,6 +497,108 @@ describe("pending controller", () => {
         canSteerSubmit: false,
       }),
     ).toBeUndefined()
+  })
+})
+
+describe("local stop projection reconciliation", () => {
+  const projection = (input: Partial<Parameters<typeof shouldClearLocalStopProjection>[0]> = {}) => ({
+    projected: true,
+    pending: pending(),
+    runtime: "busy" as const,
+    projectedAtUserMessageID: "message_1",
+    latestUserMessageID: "message_1",
+    ...input,
+  })
+
+  test("keeps the immediate optimistic stop projection for the same user message", () => {
+    expect(shouldClearLocalStopProjection(projection())).toBe(false)
+  })
+
+  test("server stop request keeps the stop projection active", () => {
+    expect(
+      shouldClearLocalStopProjection(
+        projection({
+          pending: pending({ stopRequested: true }),
+          latestUserMessageID: "message_2",
+        }),
+      ),
+    ).toBe(false)
+  })
+
+  test("server-confirmed paused pending clears the local projection", () => {
+    expect(
+      shouldClearLocalStopProjection(
+        projection({
+          pending: pending({
+            paused: true,
+            queue: [{ id: "q1" } as SessionPending["queue"][number]],
+          }),
+        }),
+      ),
+    ).toBe(true)
+  })
+
+  test("a later user message clears stale stop projection", () => {
+    expect(
+      shouldClearLocalStopProjection(
+        projection({
+          latestUserMessageID: "message_2",
+        }),
+      ),
+    ).toBe(true)
+  })
+
+  test("a later user message clears stale projection even when new pending items exist", () => {
+    expect(
+      shouldClearLocalStopProjection(
+        projection({
+          pending: pending({
+            queue: [{ id: "q1" } as SessionPending["queue"][number]],
+          }),
+          latestUserMessageID: "message_2",
+        }),
+      ),
+    ).toBe(true)
+  })
+
+  test("null marker waits until the first user message is visible", () => {
+    expect(
+      shouldClearLocalStopProjection(
+        projection({
+          projectedAtUserMessageID: null,
+          latestUserMessageID: undefined,
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      shouldClearLocalStopProjection(
+        projection({
+          projectedAtUserMessageID: null,
+          latestUserMessageID: "message_1",
+        }),
+      ),
+    ).toBe(true)
+  })
+
+  test("unscoped legacy projection clears once server no longer requests stop", () => {
+    expect(
+      shouldClearLocalStopProjection(
+        projection({
+          projectedAtUserMessageID: undefined,
+          latestUserMessageID: undefined,
+        }),
+      ),
+    ).toBe(true)
+  })
+
+  test("idle empty session clears the local stop projection", () => {
+    expect(
+      shouldClearLocalStopProjection(
+        projection({
+          runtime: "idle",
+        }),
+      ),
+    ).toBe(true)
   })
 })
 

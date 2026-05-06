@@ -1,5 +1,5 @@
 import type { Project, UserMessage, VcsFileDiff } from "@opencode-ai/sdk/v2"
-import type { SessionPending, SessionPendingItem, SessionStatus } from "@opencode-ai/sdk/v2/client"
+import type { Message, SessionPending, SessionPendingItem, SessionStatus } from "@opencode-ai/sdk/v2/client"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useMutation } from "@tanstack/solid-query"
 import {
@@ -68,6 +68,7 @@ import {
   getSteerSubmitBlockReason,
   getVisibleEditingItemID,
   resolveFollowupLane,
+  shouldClearLocalStopProjection,
 } from "@/pages/session/pending-controller"
 import {
   clearPromptContextItems,
@@ -93,6 +94,7 @@ import { formatServerError } from "@/utils/server-errors"
 
 const emptyUserMessages: UserMessage[] = []
 const emptyPending: SessionPending = { paused: false, steer: [], queue: [] }
+const STALE_INCOMPLETE_ASSISTANT_SYNC_GRACE_MS = 4_000
 
 type ChangeMode = "git" | "branch" | "turn"
 type VcsMode = "git" | "branch"
@@ -572,6 +574,7 @@ export default function Page() {
     historyMutating: {} as Record<string, boolean | undefined>,
     localEdit: {} as Record<string, string | undefined>,
     stopProjected: {} as Record<string, boolean | undefined>,
+    stopProjectedAtUserMessage: {} as Record<string, string | null | undefined>,
   })
 
   createComputed((prev) => {
@@ -1730,10 +1733,16 @@ export default function Page() {
       return out
     })
 
-  const hasIncompleteAssistant = (sessionID: string) =>
-    (sync.data.message[sessionID] ?? []).some(
+  const latestIncompleteAssistant = (sessionID: string) =>
+    findLast(
+      sync.data.message[sessionID] ?? [],
       (item) => item.role === "assistant" && typeof item.time.completed !== "number",
     )
+
+  const hasIncompleteAssistant = (sessionID: string) => !!latestIncompleteAssistant(sessionID)
+
+  const latestUserMessageID = (sessionID: string) =>
+    findLast(sync.data.message[sessionID] ?? [], (item) => item.role === "user")?.id
 
   const busy = (sessionID: string) => {
     if ((sync.data.session_status[sessionID] ?? { type: "idle" as const }).type !== "idle") return true
@@ -1871,6 +1880,25 @@ export default function Page() {
     return task
   }
 
+  const completeLocalAssistantIfRemoteCompleted = async (sessionID: string, messageID: string) => {
+    const messages = await retry(() => sdk.client.session.messages({ sessionID, limit: 80 }))
+    const message = (messages.data ?? []).find((item) => item.info?.id === messageID)?.info
+    if (message?.role !== "assistant" || typeof message.time.completed !== "number") return false
+    if (params.id !== sessionID) return false
+
+    let updated = false
+    sync.set("message", sessionID, (current: Message[] | undefined) => {
+      if (!current) return current
+      const index = current.findIndex((item) => item.id === messageID)
+      if (index === -1 || current[index]?.role !== "assistant") return current
+      const next = current.slice()
+      next[index] = message
+      updated = true
+      return next
+    })
+    return updated
+  }
+
   const invalidatePending = (sessionID: string, opts?: { directory?: string }) => {
     setPendingUI("fresh", sessionID, false)
     setPendingUI("loading", sessionID, true)
@@ -1971,6 +1999,8 @@ export default function Page() {
     ),
   )
 
+  const incompleteAssistantStatusMissingSince = new Map<string, number>()
+
   createEffect(
     on(
       () => params.id,
@@ -1978,17 +2008,45 @@ export default function Page() {
         if (!sessionID) return
 
         const reconcile = () => {
-          if (!busy(sessionID)) return
-          void refreshSessionStatus().then((statuses) => {
+          if (!busy(sessionID)) {
+            incompleteAssistantStatusMissingSince.delete(sessionID)
+            return
+          }
+          if (sync.data.session_status[sessionID]) {
+            incompleteAssistantStatusMissingSince.delete(sessionID)
+            return
+          }
+
+          void refreshSessionStatus().then(async (statuses) => {
             if (params.id !== sessionID || !statuses) return
-            if (statuses[sessionID] || !hasIncompleteAssistant(sessionID)) return
-            void sync.session.sync(sessionID, { force: true })
+            const incompleteAssistant = latestIncompleteAssistant(sessionID)
+            if (statuses[sessionID] || !incompleteAssistant) {
+              incompleteAssistantStatusMissingSince.delete(sessionID)
+              return
+            }
+
+            const now = Date.now()
+            const missingSince = incompleteAssistantStatusMissingSince.get(sessionID) ?? now
+            incompleteAssistantStatusMissingSince.set(sessionID, missingSince)
+            if (now - missingSince < STALE_INCOMPLETE_ASSISTANT_SYNC_GRACE_MS) return
+
+            if (latestIncompleteAssistant(sessionID)?.id !== incompleteAssistant.id) {
+              incompleteAssistantStatusMissingSince.delete(sessionID)
+              return
+            }
+            const completed = await completeLocalAssistantIfRemoteCompleted(sessionID, incompleteAssistant.id).catch(
+              () => false,
+            )
+            if (completed) incompleteAssistantStatusMissingSince.delete(sessionID)
           })
         }
 
         reconcile()
         const timer = window.setInterval(reconcile, 1000)
-        onCleanup(() => window.clearInterval(timer))
+        onCleanup(() => {
+          window.clearInterval(timer)
+          incompleteAssistantStatusMissingSince.delete(sessionID)
+        })
       },
     ),
   )
@@ -2010,13 +2068,29 @@ export default function Page() {
     on(
       () => {
         const sessionID = params.id
-        return [sessionID, sessionID ? pendingUI.stopProjected[sessionID] : undefined, sync.data.session_pending[sessionID ?? ""]] as const
+        return [
+          sessionID,
+          sessionID ? pendingUI.stopProjected[sessionID] : undefined,
+          sessionID ? pendingUI.stopProjectedAtUserMessage[sessionID] : undefined,
+          sessionID ? latestUserMessageID(sessionID) : undefined,
+          sync.data.session_pending[sessionID ?? ""],
+        ] as const
       },
-      ([sessionID, projected, pending]) => {
+      ([sessionID, projected, projectedAtUserMessage, currentUserMessage, pending]) => {
         if (!sessionID || !projected || !pending) return
-        const noPending = pending.steer.length === 0 && pending.queue.length === 0
-        if (pending.paused || (!busy(sessionID) && noPending)) {
-          setPendingUI("stopProjected", sessionID, undefined)
+        if (
+          shouldClearLocalStopProjection({
+            projected,
+            pending,
+            runtime: busy(sessionID) ? "busy" : "idle",
+            projectedAtUserMessageID: projectedAtUserMessage,
+            latestUserMessageID: currentUserMessage,
+          })
+        ) {
+          batch(() => {
+            setPendingUI("stopProjected", sessionID, undefined)
+            setPendingUI("stopProjectedAtUserMessage", sessionID, undefined)
+          })
         }
       },
       { defer: true },
@@ -2024,8 +2098,16 @@ export default function Page() {
   )
 
   const optimisticStopPending = (sessionID: string) => {
-    setPendingUI("stopProjected", sessionID, true)
-    return () => setPendingUI("stopProjected", sessionID, undefined)
+    batch(() => {
+      setPendingUI("stopProjectedAtUserMessage", sessionID, latestUserMessageID(sessionID) ?? null)
+      setPendingUI("stopProjected", sessionID, true)
+    })
+    return () => {
+      batch(() => {
+        setPendingUI("stopProjected", sessionID, undefined)
+        setPendingUI("stopProjectedAtUserMessage", sessionID, undefined)
+      })
+    }
   }
 
   const beginOptimisticStop = (sessionID: string) => {
