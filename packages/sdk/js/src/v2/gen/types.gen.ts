@@ -1863,22 +1863,6 @@ export type NotFoundError = {
   }
 }
 
-export type ConflictError = {
-  name: "SessionPendingConflictError"
-  data: {
-    message: string
-    sessionID: string
-  }
-}
-
-export type SteerUnavailableError = {
-  name: "SessionSteerUnavailableError"
-  data: {
-    message: string
-    sessionID: string
-  }
-}
-
 export type Model = {
   id: string
   providerID: string
@@ -2052,6 +2036,22 @@ export type McpResource = {
   description?: string
   mimeType?: string
   client: string
+}
+
+export type SteerUnavailableError = {
+  name: "SessionSteerUnavailableError"
+  data: {
+    message: string
+    sessionID: string
+  }
+}
+
+export type ConflictError = {
+  name: "SessionPendingConflictError"
+  data: {
+    message: string
+    sessionID: string
+  }
 }
 
 export type TextPartInput = {
@@ -3626,9 +3626,9 @@ export type SessionPendingAddData = {
 
 export type SessionPendingAddErrors = {
   /**
-   * Bad request
+   * Steer unavailable
    */
-  400: BadRequestError | SteerUnavailableError
+  400: SteerUnavailableError
   /**
    * Not found
    */
@@ -3784,9 +3784,9 @@ export type SessionPendingMoveLaneData = {
 
 export type SessionPendingMoveLaneErrors = {
   /**
-   * Bad request
+   * Steer unavailable
    */
-  400: BadRequestError | SteerUnavailableError
+  400: SteerUnavailableError
   /**
    * Not found
    */

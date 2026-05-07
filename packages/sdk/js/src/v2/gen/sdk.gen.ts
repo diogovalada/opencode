@@ -1883,8 +1883,8 @@ export class Session2 extends HeyApiClient {
       sessionID: string
       directory?: string
       workspace?: string
-      lane: SessionPendingLane
-      draft: SessionPendingDraft
+      lane?: SessionPendingLane
+      draft?: SessionPendingDraft
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2039,7 +2039,7 @@ export class Session2 extends HeyApiClient {
       itemID: string
       directory?: string
       workspace?: string
-      lane: SessionPendingLane
+      lane?: SessionPendingLane
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2084,7 +2084,7 @@ export class Session2 extends HeyApiClient {
       itemID: string
       directory?: string
       workspace?: string
-      draft: SessionPendingDraft
+      draft?: SessionPendingDraft
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2500,7 +2500,7 @@ export class Session2 extends HeyApiClient {
       format?: OutputFormat
       system?: string
       variant?: string
-      parts: Array<TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput>
+      parts?: Array<TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput>
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2632,7 +2632,7 @@ export class Session2 extends HeyApiClient {
       format?: OutputFormat
       system?: string
       variant?: string
-      parts: Array<TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput>
+      parts?: Array<TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput>
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2682,8 +2682,8 @@ export class Session2 extends HeyApiClient {
       messageID?: string
       agent?: string
       model?: string
-      arguments: string
-      command: string
+      arguments?: string
+      command?: string
       variant?: string
       parts?: Array<{
         id?: string
@@ -2785,7 +2785,7 @@ export class Session2 extends HeyApiClient {
       sessionID: string
       directory?: string
       workspace?: string
-      messageID: string
+      messageID?: string
       partID?: string
     },
     options?: Options<never, ThrowOnError>,
