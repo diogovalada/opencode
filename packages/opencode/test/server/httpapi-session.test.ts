@@ -542,6 +542,10 @@ describe("session HttpApi", () => {
         expect(context.status).toBe(404)
         expect(yield* responseJson(context)).toEqual(expected)
 
+        const pending = yield* request(`/api/session/${missing}/pending`, { headers })
+        expect(pending.status).toBe(404)
+        expect(yield* responseJson(pending)).toEqual(expected)
+
         const compact = yield* request(`/api/session/${missing}/compact`, { method: "POST", headers })
         expect(compact.status).toBe(404)
         expect(yield* responseJson(compact)).toEqual(expected)
@@ -591,6 +595,12 @@ describe("session HttpApi", () => {
           headers,
         })
         expect(messages.data).toHaveLength(0)
+        const pending = yield* requestJson<{ data: PromptBody[] }>(`/api/session/${session.id}/pending`, {
+          headers,
+        })
+        expect(pending.data).toMatchObject([
+          { id: "msg_http_prompt", prompt: { text: "hello" }, delivery: "steer" },
+        ])
         const admitted = yield* Database.Service.use(({ db }) =>
           db
             .select()

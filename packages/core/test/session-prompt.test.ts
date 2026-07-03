@@ -162,6 +162,37 @@ describe("SessionV2.prompt", () => {
     }),
   )
 
+  it.effect("lists pending inbox inputs in admission order", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const { db } = yield* Database.Service
+      const events = yield* EventV2.Service
+      const session = yield* SessionV2.Service
+      const first = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "Steer first" }),
+        resume: false,
+      })
+      const second = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "Queue second" }),
+        delivery: "queue",
+        resume: false,
+      })
+
+      expect(yield* session.pending(sessionID)).toMatchObject([
+        { id: first.id, prompt: { text: "Steer first" }, delivery: "steer" },
+        { id: second.id, prompt: { text: "Queue second" }, delivery: "queue" },
+      ])
+
+      yield* SessionInput.promoteSteers(db, events, sessionID, Number.MAX_SAFE_INTEGER)
+
+      expect(yield* session.pending(sessionID)).toMatchObject([
+        { id: second.id, prompt: { text: "Queue second" }, delivery: "queue" },
+      ])
+    }),
+  )
+
   it.effect("resolves attachment MIME before admission", () =>
     Effect.gen(function* () {
       yield* setup
