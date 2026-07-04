@@ -31,6 +31,12 @@ import type {
   SessionsContextOutput,
   SessionsPendingInput,
   SessionsPendingOutput,
+  SessionsUpdateInput,
+  SessionsUpdateOutput,
+  SessionsRemoveInput,
+  SessionsRemoveOutput,
+  SessionsReorderInput,
+  SessionsReorderOutput,
   SessionsHistoryInput,
   SessionsHistoryOutput,
   SessionsEventsInput,
@@ -455,6 +461,41 @@ export function make(options: ClientOptions) {
             path: `/api/session/${encodeURIComponent(input.sessionID)}/pending`,
             successStatus: 200,
             declaredStatuses: [404, 400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      update: (input: SessionsUpdateInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: SessionsUpdateOutput }>(
+          {
+            method: "PATCH",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/pending/${encodeURIComponent(input.messageID)}`,
+            body: { prompt: input["prompt"], delivery: input["delivery"] },
+            successStatus: 200,
+            declaredStatuses: [404, 400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      remove: (input: SessionsRemoveInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: SessionsRemoveOutput }>(
+          {
+            method: "DELETE",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/pending/${encodeURIComponent(input.messageID)}`,
+            successStatus: 200,
+            declaredStatuses: [404, 400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      reorder: (input: SessionsReorderInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: SessionsReorderOutput }>(
+          {
+            method: "POST",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/pending/reorder`,
+            body: { ids: input["ids"] },
+            successStatus: 200,
+            declaredStatuses: [409, 404, 400, 401],
             empty: false,
           },
           requestOptions,

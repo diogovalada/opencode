@@ -148,7 +148,10 @@ export const SessionInputTable = sqliteTable(
     prompt: text({ mode: "json" }).notNull().$type<Prompt>(),
     delivery: text().$type<SessionInput.Delivery>().notNull(),
     admitted_seq: integer().notNull(),
+    revision_seq: integer().notNull(),
+    order_seq: integer().notNull(),
     promoted_seq: integer(),
+    discarded_seq: integer(),
     time_created: integer()
       .notNull()
       .$default(() => Date.now()),
@@ -157,8 +160,9 @@ export const SessionInputTable = sqliteTable(
     index("session_input_session_pending_delivery_seq_idx").on(
       table.session_id,
       table.promoted_seq,
+      table.discarded_seq,
       table.delivery,
-      table.admitted_seq,
+      table.order_seq,
     ),
     uniqueIndex("session_input_session_admitted_seq_idx").on(table.session_id, table.admitted_seq),
     uniqueIndex("session_input_session_promoted_seq_idx").on(table.session_id, table.promoted_seq),

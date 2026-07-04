@@ -647,6 +647,84 @@ describe("session HttpApi", () => {
   )
 
   it.instance(
+    "mutates v2 pending prompts through public session routes",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const headers = { "x-opencode-directory": test.directory }
+        const jsonHeaders = { ...headers, "content-type": "application/json" }
+        const session = yield* createSession({ title: "v2 pending mutations" })
+
+        const prompt = (id: string, text: string, delivery: "steer" | "queue" = "queue") =>
+          request(`/api/session/${session.id}/prompt`, {
+            method: "POST",
+            headers: jsonHeaders,
+            body: JSON.stringify({ id, prompt: { text }, delivery, resume: false }),
+          })
+        yield* prompt("msg_http_first", "first")
+        yield* prompt("msg_http_second", "second")
+
+        type PromptBody = { id: string; prompt: { text: string }; delivery: string }
+        const updated = yield* requestJson<{ data: PromptBody[] }>(
+          `/api/session/${session.id}/pending/msg_http_second`,
+          {
+            method: "PATCH",
+            headers: jsonHeaders,
+            body: JSON.stringify({ prompt: { text: "second edited" }, delivery: "steer" }),
+          },
+        )
+        expect(updated.data).toMatchObject([
+          { id: "msg_http_first", prompt: { text: "first" }, delivery: "queue" },
+          { id: "msg_http_second", prompt: { text: "second edited" }, delivery: "steer" },
+        ])
+
+        const reordered = yield* requestJson<{ data: PromptBody[] }>(
+          `/api/session/${session.id}/pending/reorder`,
+          {
+            method: "POST",
+            headers: jsonHeaders,
+            body: JSON.stringify({ ids: ["msg_http_second", "msg_http_first"] }),
+          },
+        )
+        expect(reordered.data.map((item) => item.id)).toEqual(["msg_http_second", "msg_http_first"])
+
+        const removed = yield* requestJson<{ data: PromptBody[] }>(
+          `/api/session/${session.id}/pending/msg_http_second`,
+          {
+            method: "DELETE",
+            headers,
+          },
+        )
+        expect(removed.data.map((item) => item.id)).toEqual(["msg_http_first"])
+
+        const missing = yield* request(`/api/session/${session.id}/pending/msg_http_second`, {
+          method: "DELETE",
+          headers,
+        })
+        expect(missing.status).toBe(404)
+        expect(yield* responseJson(missing)).toEqual({
+          _tag: "MessageNotFoundError",
+          sessionID: session.id,
+          messageID: "msg_http_second",
+          message: "Pending message not found: msg_http_second",
+        })
+
+        const conflict = yield* request(`/api/session/${session.id}/pending/reorder`, {
+          method: "POST",
+          headers: jsonHeaders,
+          body: JSON.stringify({ ids: ["msg_http_first", "msg_http_second"] }),
+        })
+        expect(conflict.status).toBe(409)
+        expect(yield* responseJson(conflict)).toEqual({
+          _tag: "ConflictError",
+          message: "Pending input order must contain each current pending message exactly once",
+          resource: session.id,
+        })
+      }),
+    { git: true, config: { formatter: false, lsp: false } },
+  )
+
+  it.instance(
     "returns v2 public unavailable errors for unfinished session mutations",
     () =>
       Effect.gen(function* () {

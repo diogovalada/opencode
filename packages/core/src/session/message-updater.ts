@@ -137,6 +137,9 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
         )
       },
       "session.next.prompt.admitted": () => Effect.void,
+      "session.next.prompt.updated": () => Effect.void,
+      "session.next.prompt.discarded": () => Effect.void,
+      "session.next.prompt.reordered": () => Effect.void,
       "session.next.context.updated": (event) =>
         adapter.appendMessage(
           SessionMessage.System.make({

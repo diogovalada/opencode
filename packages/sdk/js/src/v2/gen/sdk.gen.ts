@@ -356,7 +356,13 @@ import type {
   V2SessionMessagesErrors,
   V2SessionMessagesResponses,
   V2SessionPendingErrors,
+  V2SessionPendingRemoveErrors,
+  V2SessionPendingRemoveResponses,
+  V2SessionPendingReorderErrors,
+  V2SessionPendingReorderResponses,
   V2SessionPendingResponses,
+  V2SessionPendingUpdateErrors,
+  V2SessionPendingUpdateResponses,
   V2SessionPermissionCreateErrors,
   V2SessionPermissionCreateResponses,
   V2SessionPermissionGetErrors,
@@ -5170,6 +5176,124 @@ export class Revert extends HeyApiClient {
   }
 }
 
+export class Pending extends HeyApiClient {
+  /**
+   * Remove pending session input
+   *
+   * Discard one durable prompt that has not yet been promoted into visible history and return the updated pending snapshot.
+   */
+  public remove<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      messageID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "messageID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).delete<
+      V2SessionPendingRemoveResponses,
+      V2SessionPendingRemoveErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/pending/{messageID}",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Update pending session input
+   *
+   * Edit the text/attachments or delivery lane of one durable prompt that has not yet been promoted into visible history.
+   */
+  public update<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      messageID: string
+      prompt?: PromptInput
+      delivery?: "steer" | "queue"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "messageID" },
+            { in: "body", key: "prompt" },
+            { in: "body", key: "delivery" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).patch<
+      V2SessionPendingUpdateResponses,
+      V2SessionPendingUpdateErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/pending/{messageID}",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Reorder pending session inputs
+   *
+   * Replace the pending input order with the supplied complete ordered ID list and return the updated pending snapshot.
+   */
+  public reorder<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      ids?: Array<string>
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "body", key: "ids" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      V2SessionPendingReorderResponses,
+      V2SessionPendingReorderErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/pending/reorder",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class Permission2 extends HeyApiClient {
   /**
    * List session permission requests
@@ -5881,6 +6005,11 @@ export class Session3 extends HeyApiClient {
   private _revert?: Revert
   get revert(): Revert {
     return (this._revert ??= new Revert({ client: this.client }))
+  }
+
+  private _pending?: Pending
+  get pending2(): Pending {
+    return (this._pending ??= new Pending({ client: this.client }))
   }
 
   private _permission?: Permission2

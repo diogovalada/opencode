@@ -374,6 +374,34 @@ const layer = Layer.effectDiscard(
         })
       }),
     )
+    yield* events.project(SessionEvent.PromptUpdated, (event) =>
+      Effect.gen(function* () {
+        if (event.durable === undefined) return yield* Effect.die("Durable Session event is missing aggregate sequence")
+        yield* SessionInput.projectUpdated(db, {
+          revisionSeq: event.durable.seq,
+          id: event.data.messageID,
+          sessionID: event.data.sessionID,
+          prompt: event.data.prompt,
+          delivery: event.data.delivery,
+        })
+      }),
+    )
+    yield* events.project(SessionEvent.PromptDiscarded, (event) =>
+      Effect.gen(function* () {
+        if (event.durable === undefined) return yield* Effect.die("Durable Session event is missing aggregate sequence")
+        yield* SessionInput.projectDiscarded(db, {
+          discardedSeq: event.durable.seq,
+          id: event.data.messageID,
+          sessionID: event.data.sessionID,
+        })
+      }),
+    )
+    yield* events.project(SessionEvent.PromptReordered, (event) =>
+      SessionInput.projectReordered(db, {
+        sessionID: event.data.sessionID,
+        ids: event.data.messageIDs,
+      }),
+    )
     yield* events.project(SessionEvent.ContextUpdated, (event) => run(db, event))
     yield* events.project(SessionEvent.Synthetic, (event) => run(db, event))
     yield* events.project(SessionEvent.Shell.Started, (event) => run(db, event))
@@ -438,7 +466,12 @@ const layer = Layer.effectDiscard(
           .where(
             and(
               eq(SessionInputTable.session_id, event.data.sessionID),
-              or(gt(SessionInputTable.admitted_seq, boundary.seq), gt(SessionInputTable.promoted_seq, boundary.seq)),
+              or(
+                gt(SessionInputTable.admitted_seq, boundary.seq),
+                gt(SessionInputTable.revision_seq, boundary.seq),
+                gt(SessionInputTable.promoted_seq, boundary.seq),
+                gt(SessionInputTable.discarded_seq, boundary.seq),
+              ),
             ),
           )
           .run()
