@@ -21,6 +21,9 @@ export type Event =
   | EventSessionNextMoved
   | EventSessionNextPrompted
   | EventSessionNextPromptAdmitted
+  | EventSessionNextPromptUpdated
+  | EventSessionNextPromptDiscarded
+  | EventSessionNextPromptReordered
   | EventSessionNextContextUpdated
   | EventSessionNextSynthetic
   | EventSessionNextShellStarted
@@ -872,6 +875,35 @@ export type GlobalEvent = {
       }
     | {
         id: string
+        type: "session.next.prompt.updated"
+        properties: {
+          timestamp: number
+          sessionID: string
+          messageID: string
+          prompt: Prompt
+          delivery: "steer" | "queue"
+        }
+      }
+    | {
+        id: string
+        type: "session.next.prompt.discarded"
+        properties: {
+          timestamp: number
+          sessionID: string
+          messageID: string
+        }
+      }
+    | {
+        id: string
+        type: "session.next.prompt.reordered"
+        properties: {
+          timestamp: number
+          sessionID: string
+          messageIDs: Array<string>
+        }
+      }
+    | {
+        id: string
         type: "session.next.context.updated"
         properties: {
           timestamp: number
@@ -1613,6 +1645,9 @@ export type GlobalEvent = {
     | SyncEventSessionNextMoved
     | SyncEventSessionNextPrompted
     | SyncEventSessionNextPromptAdmitted
+    | SyncEventSessionNextPromptUpdated
+    | SyncEventSessionNextPromptDiscarded
+    | SyncEventSessionNextPromptReordered
     | SyncEventSessionNextContextUpdated
     | SyncEventSessionNextSynthetic
     | SyncEventSessionNextShellStarted
@@ -2737,6 +2772,9 @@ export type SessionDurableEvent =
   | SessionNextMoved
   | SessionNextPrompted
   | SessionNextPromptAdmitted
+  | SessionNextPromptUpdated
+  | SessionNextPromptDiscarded
+  | SessionNextPromptReordered
   | SessionNextContextUpdated
   | SessionNextSynthetic
   | SessionNextShellStarted
@@ -2864,6 +2902,9 @@ export type V2Event =
   | SessionNextMoved
   | SessionNextPrompted
   | SessionNextPromptAdmitted
+  | SessionNextPromptUpdated
+  | SessionNextPromptDiscarded
+  | SessionNextPromptReordered
   | SessionNextContextUpdated
   | SessionNextSynthetic
   | SessionNextShellStarted
@@ -3376,6 +3417,56 @@ export type SyncEventSessionNextPromptAdmitted = {
       messageID: string
       prompt: Prompt
       delivery: "steer" | "queue"
+    }
+  }
+}
+
+export type SyncEventSessionNextPromptUpdated = {
+  type: "sync"
+  id: string
+  syncEvent: {
+    type: "session.next.prompt.updated.1"
+    id: string
+    seq: number
+    aggregateID: string
+    data: {
+      timestamp: number
+      sessionID: string
+      messageID: string
+      prompt: Prompt
+      delivery: "steer" | "queue"
+    }
+  }
+}
+
+export type SyncEventSessionNextPromptDiscarded = {
+  type: "sync"
+  id: string
+  syncEvent: {
+    type: "session.next.prompt.discarded.1"
+    id: string
+    seq: number
+    aggregateID: string
+    data: {
+      timestamp: number
+      sessionID: string
+      messageID: string
+    }
+  }
+}
+
+export type SyncEventSessionNextPromptReordered = {
+  type: "sync"
+  id: string
+  syncEvent: {
+    type: "session.next.prompt.reordered.1"
+    id: string
+    seq: number
+    aggregateID: string
+    data: {
+      timestamp: number
+      sessionID: string
+      messageIDs: Array<string>
     }
   }
 }
@@ -3939,6 +4030,7 @@ export type SessionInputAdmitted = {
   delivery: "steer" | "queue"
   timeCreated: number
   promotedSeq?: number
+  revisionSeq?: number
 }
 
 export type SessionMessageAgentSwitched = {
@@ -4256,6 +4348,65 @@ export type SessionNextPromptAdmitted = {
     messageID: string
     prompt: Prompt
     delivery: "steer" | "queue"
+  }
+}
+
+export type SessionNextPromptUpdated = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.next.prompt.updated"
+  durable?: {
+    aggregateID: string
+    seq: number
+    version: number
+  }
+  location?: LocationRef
+  data: {
+    timestamp: number
+    sessionID: string
+    messageID: string
+    prompt: Prompt
+    delivery: "steer" | "queue"
+  }
+}
+
+export type SessionNextPromptDiscarded = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.next.prompt.discarded"
+  durable?: {
+    aggregateID: string
+    seq: number
+    version: number
+  }
+  location?: LocationRef
+  data: {
+    timestamp: number
+    sessionID: string
+    messageID: string
+  }
+}
+
+export type SessionNextPromptReordered = {
+  id: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.next.prompt.reordered"
+  durable?: {
+    aggregateID: string
+    seq: number
+    version: number
+  }
+  location?: LocationRef
+  data: {
+    timestamp: number
+    sessionID: string
+    messageIDs: Array<string>
   }
 }
 
@@ -6297,6 +6448,38 @@ export type EventSessionNextPromptAdmitted = {
     messageID: string
     prompt: Prompt
     delivery: "steer" | "queue"
+  }
+}
+
+export type EventSessionNextPromptUpdated = {
+  id: string
+  type: "session.next.prompt.updated"
+  properties: {
+    timestamp: number
+    sessionID: string
+    messageID: string
+    prompt: Prompt
+    delivery: "steer" | "queue"
+  }
+}
+
+export type EventSessionNextPromptDiscarded = {
+  id: string
+  type: "session.next.prompt.discarded"
+  properties: {
+    timestamp: number
+    sessionID: string
+    messageID: string
+  }
+}
+
+export type EventSessionNextPromptReordered = {
+  id: string
+  type: "session.next.prompt.reordered"
+  properties: {
+    timestamp: number
+    sessionID: string
+    messageIDs: Array<string>
   }
 }
 
@@ -11864,6 +12047,128 @@ export type V2SessionPendingResponses = {
 }
 
 export type V2SessionPendingResponse = V2SessionPendingResponses[keyof V2SessionPendingResponses]
+
+export type V2SessionPendingRemoveData = {
+  body?: never
+  path: {
+    sessionID: string
+    messageID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/pending/{messageID}"
+}
+
+export type V2SessionPendingRemoveErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError | MessageNotFoundError
+   */
+  404: MessageNotFoundError | SessionNotFoundError
+}
+
+export type V2SessionPendingRemoveError = V2SessionPendingRemoveErrors[keyof V2SessionPendingRemoveErrors]
+
+export type V2SessionPendingRemoveResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: Array<SessionInputAdmitted>
+  }
+}
+
+export type V2SessionPendingRemoveResponse = V2SessionPendingRemoveResponses[keyof V2SessionPendingRemoveResponses]
+
+export type V2SessionPendingUpdateData = {
+  body: {
+    prompt?: PromptInput
+    delivery?: "steer" | "queue"
+  }
+  path: {
+    sessionID: string
+    messageID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/pending/{messageID}"
+}
+
+export type V2SessionPendingUpdateErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError | MessageNotFoundError
+   */
+  404: MessageNotFoundError | SessionNotFoundError
+}
+
+export type V2SessionPendingUpdateError = V2SessionPendingUpdateErrors[keyof V2SessionPendingUpdateErrors]
+
+export type V2SessionPendingUpdateResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: Array<SessionInputAdmitted>
+  }
+}
+
+export type V2SessionPendingUpdateResponse = V2SessionPendingUpdateResponses[keyof V2SessionPendingUpdateResponses]
+
+export type V2SessionPendingReorderData = {
+  body: {
+    ids: Array<string>
+  }
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/pending/reorder"
+}
+
+export type V2SessionPendingReorderErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError
+   */
+  404: SessionNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type V2SessionPendingReorderError = V2SessionPendingReorderErrors[keyof V2SessionPendingReorderErrors]
+
+export type V2SessionPendingReorderResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: Array<SessionInputAdmitted>
+  }
+}
+
+export type V2SessionPendingReorderResponse = V2SessionPendingReorderResponses[keyof V2SessionPendingReorderResponses]
 
 export type V2SessionHistoryData = {
   body?: never

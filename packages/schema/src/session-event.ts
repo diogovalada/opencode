@@ -98,6 +98,33 @@ export const PromptAdmitted = Event.define({
 })
 export type PromptAdmitted = typeof PromptAdmitted.Type
 
+export const PromptUpdated = Event.define({
+  type: "session.next.prompt.updated",
+  ...options,
+  schema: PromptFields,
+})
+export type PromptUpdated = typeof PromptUpdated.Type
+
+export const PromptDiscarded = Event.define({
+  type: "session.next.prompt.discarded",
+  ...options,
+  schema: {
+    ...Base,
+    messageID: SessionMessage.ID,
+  },
+})
+export type PromptDiscarded = typeof PromptDiscarded.Type
+
+export const PromptReordered = Event.define({
+  type: "session.next.prompt.reordered",
+  ...options,
+  schema: {
+    ...Base,
+    messageIDs: Schema.Array(SessionMessage.ID),
+  },
+})
+export type PromptReordered = typeof PromptReordered.Type
+
 export const ContextUpdated = Event.define({
   type: "session.next.context.updated",
   ...options,
@@ -451,6 +478,9 @@ export const DurableDefinitions = Event.inventory(
   Moved,
   Prompted,
   PromptAdmitted,
+  PromptUpdated,
+  PromptDiscarded,
+  PromptReordered,
   ContextUpdated,
   Synthetic,
   Shell.Started,
@@ -482,6 +512,9 @@ export const Definitions = Event.inventory(
   Moved,
   Prompted,
   PromptAdmitted,
+  PromptUpdated,
+  PromptDiscarded,
+  PromptReordered,
   ContextUpdated,
   Synthetic,
   Shell.Started,

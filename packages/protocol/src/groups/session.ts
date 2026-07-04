@@ -320,6 +320,61 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         ),
     )
     .add(
+      HttpApiEndpoint.patch("session.pending.update", "/api/session/:sessionID/pending/:messageID", {
+        params: { sessionID: Session.ID, messageID: SessionMessage.ID },
+        payload: Schema.Struct({
+          prompt: PromptInput.Prompt.pipe(Schema.optional),
+          delivery: SessionInput.Delivery.pipe(Schema.optional),
+        }),
+        success: Schema.Struct({ data: Schema.Array(SessionInput.Admitted) }),
+        error: [SessionNotFoundError, MessageNotFoundError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.pending.update",
+            summary: "Update pending session input",
+            description:
+              "Edit the text/attachments or delivery lane of one durable prompt that has not yet been promoted into visible history.",
+          }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.delete("session.pending.remove", "/api/session/:sessionID/pending/:messageID", {
+        params: { sessionID: Session.ID, messageID: SessionMessage.ID },
+        success: Schema.Struct({ data: Schema.Array(SessionInput.Admitted) }),
+        error: [SessionNotFoundError, MessageNotFoundError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.pending.remove",
+            summary: "Remove pending session input",
+            description:
+              "Discard one durable prompt that has not yet been promoted into visible history and return the updated pending snapshot.",
+          }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.pending.reorder", "/api/session/:sessionID/pending/reorder", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({
+          ids: Schema.Array(SessionMessage.ID),
+        }),
+        success: Schema.Struct({ data: Schema.Array(SessionInput.Admitted) }),
+        error: [ConflictError, SessionNotFoundError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.pending.reorder",
+            summary: "Reorder pending session inputs",
+            description:
+              "Replace the pending input order with the supplied complete ordered ID list and return the updated pending snapshot.",
+          }),
+        ),
+    )
+    .add(
       HttpApiEndpoint.get("session.history", "/api/session/:sessionID/history", {
         params: { sessionID: Session.ID },
         query: SessionHistoryQuery,
