@@ -134,9 +134,11 @@ export function SessionComposerRegion(props: {
               <Show when={controller.followup()?.items.length}>
                 <SessionFollowupDock
                   items={controller.followup()!.items}
-                  sending={controller.followup()!.sending}
-                  onSend={controller.followup()!.onSend}
+                  mutating={controller.followup()!.mutating}
+                  onDelivery={controller.followup()!.onDelivery}
                   onEdit={controller.followup()!.onEdit}
+                  onDelete={controller.followup()!.onDelete}
+                  onReorder={controller.followup()!.onReorder}
                 />
               </Show>
               <Show

@@ -15,7 +15,7 @@ import { useSDK, type DirectorySDK } from "@/context/sdk"
 import { useSync, type DirectorySync } from "@/context/sync"
 import { Identifier } from "@/utils/id"
 import { Worktree as WorktreeState } from "@/utils/worktree"
-import { buildRequestParts } from "./build-request-parts"
+import { buildPromptInput, buildRequestParts } from "./build-request-parts"
 import { setCursorPosition } from "./editor-dom"
 import { formatServerError } from "@/utils/server-errors"
 import { ScopedKey } from "@/utils/server-scope"
@@ -36,6 +36,16 @@ export type FollowupDraft = {
   agent: string
   model: { providerID: string; modelID: string }
   variant?: string
+}
+
+export type FollowupDelivery = "steer" | "queue"
+
+const oppositeFollowupDelivery = (delivery: FollowupDelivery): FollowupDelivery =>
+  delivery === "steer" ? "queue" : "steer"
+
+const usesAlternateFollowupDelivery = (event: Event) => {
+  const keyboard = event as KeyboardEvent
+  return keyboard.key === "Enter" && !keyboard.shiftKey && !keyboard.altKey && (keyboard.ctrlKey || keyboard.metaKey)
 }
 
 type FollowupSendInput = {
@@ -187,8 +197,10 @@ type PromptSubmitInput = {
   setPopover: (popover: "at" | "slash" | null) => void
   newSessionWorktree?: Accessor<string | undefined>
   onNewSessionWorktreeReset?: () => void
-  shouldQueue?: Accessor<boolean>
-  onQueue?: (draft: FollowupDraft) => void
+  followupDelivery?: Accessor<FollowupDelivery | undefined>
+  onFollowup?: (draft: FollowupDraft, delivery: FollowupDelivery) => Promise<boolean> | boolean
+  edit?: Accessor<{ id: string } | undefined>
+  onEditSubmit?: (input: { id: string; draft: FollowupDraft }) => Promise<boolean> | boolean
   onAbort?: () => void
   onSubmit?: () => void
 }
@@ -294,6 +306,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const mode = input.mode()
 
     if (text.trim().length === 0 && images.length === 0 && input.commentCount() === 0) {
+      if (input.edit?.()) return
       if (input.working()) void abort()
       return
     }
@@ -429,10 +442,41 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return true
     }
 
-    if (!isNewSession && mode === "normal" && input.shouldQueue?.()) {
-      input.onQueue?.(draft)
+    const edit = input.edit?.()
+    if (!isNewSession && mode === "normal" && edit) {
       clearContext(submission.target())
       clearInput()
+      try {
+        const ok = await input.onEditSubmit?.({ id: edit.id, draft })
+        if (ok === false) restoreInput()
+      } catch (err) {
+        showToast({
+          title: language.t("prompt.toast.promptSendFailed.title"),
+          description: errorMessage(err),
+        })
+        restoreInput()
+      }
+      return
+    }
+
+    const preferredFollowupDelivery = input.followupDelivery?.()
+    const followupDelivery =
+      preferredFollowupDelivery && usesAlternateFollowupDelivery(event)
+        ? oppositeFollowupDelivery(preferredFollowupDelivery)
+        : preferredFollowupDelivery
+    if (!isNewSession && mode === "normal" && followupDelivery) {
+      clearContext(submission.target())
+      clearInput()
+      try {
+        const ok = await input.onFollowup?.(draft, followupDelivery)
+        if (ok === false) restoreInput()
+      } catch (err) {
+        showToast({
+          title: language.t("prompt.toast.promptSendFailed.title"),
+          description: errorMessage(err),
+        })
+        restoreInput()
+      }
       return
     }
 
@@ -588,4 +632,14 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     abort,
     handleSubmit,
   }
+}
+
+export function followupDraftToPromptInput(draft: FollowupDraft) {
+  return buildPromptInput({
+    prompt: draft.prompt,
+    context: draft.context,
+    images: draftImages(draft.prompt),
+    text: draftText(draft.prompt),
+    sessionDirectory: draft.sessionDirectory,
+  })
 }

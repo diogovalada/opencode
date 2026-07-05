@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { retry } from "@opencode-ai/core/util/retry"
-import type { Message, OpencodeClient, Part, Session } from "@opencode-ai/sdk/v2/client"
+import type { Message, OpencodeClient, Part, Prompt, Session } from "@opencode-ai/sdk/v2/client"
 import { createServerSession } from "./server-session"
 
 const session = (id: string, parentID?: string): Session => ({
@@ -38,6 +38,10 @@ const textPart = (messageID: string, input: Partial<TextPart> = {}): TextPart =>
   type: "text",
   text: "text",
   ...input,
+})
+
+const durablePrompt = (text: string): Prompt => ({
+  text,
 })
 
 const response = (data: MessageResponse["data"] = [], cursor?: string): MessageResponse => ({
@@ -104,6 +108,82 @@ function setup(sessions: Record<string, Session>) {
 }
 
 describe("server session", () => {
+  test("tracks server-owned pending inputs through session events", () => {
+    const store = createServerSession(messageClient())
+
+    store.pending.set("child", [
+      {
+        id: "queued",
+        sessionID: "child",
+        admittedSeq: 1,
+        timeCreated: 1,
+        delivery: "queue",
+        prompt: durablePrompt("queued"),
+      },
+    ])
+    expect(store.data.pending.child.map((item) => item.id)).toEqual(["queued"])
+
+    store.apply({
+      type: "session.next.prompt.admitted",
+      durable: { seq: 2 },
+      properties: {
+        timestamp: 2,
+        sessionID: "child",
+        messageID: "steer",
+        prompt: durablePrompt("steer"),
+        delivery: "steer",
+      },
+    })
+    expect(store.data.pending.child.map((item) => item.id)).toEqual(["queued", "steer"])
+
+    store.apply({
+      type: "session.next.prompt.updated",
+      durable: { seq: 3 },
+      properties: {
+        timestamp: 3,
+        sessionID: "child",
+        messageID: "queued",
+        prompt: durablePrompt("updated"),
+        delivery: "steer",
+      },
+    })
+    expect(store.data.pending.child.find((item) => item.id === "queued")).toMatchObject({
+      admittedSeq: 1,
+      delivery: "steer",
+      prompt: durablePrompt("updated"),
+      revisionSeq: 3,
+      timeCreated: 1,
+    })
+
+    store.apply({
+      type: "session.next.prompt.reordered",
+      properties: {
+        timestamp: 4,
+        sessionID: "child",
+        messageIDs: ["steer", "queued"],
+      },
+    })
+    expect(store.data.pending.child.map((item) => item.id)).toEqual(["steer", "queued"])
+
+    store.apply({
+      type: "session.next.prompt.discarded",
+      properties: { timestamp: 5, sessionID: "child", messageID: "queued" },
+    })
+    expect(store.data.pending.child.map((item) => item.id)).toEqual(["steer"])
+
+    store.apply({
+      type: "session.next.prompted",
+      properties: {
+        timestamp: 6,
+        sessionID: "child",
+        messageID: "steer",
+        prompt: durablePrompt("steer"),
+        delivery: "steer",
+      },
+    })
+    expect(store.data.pending.child).toEqual([])
+  })
+
   test("resolves lineage by session ID without directory", async () => {
     const ctx = setup({ child: session("child", "root"), root: session("root") })
 

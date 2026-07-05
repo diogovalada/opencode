@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, mock, test } from "bun:test"
 import type { Prompt } from "@/context/prompt"
+import type { FollowupDelivery, FollowupDraft } from "./submit"
 
 let createPromptSubmit: typeof import("./submit").createPromptSubmit
 
@@ -21,6 +22,8 @@ const promoted: Array<{ directory: string; sessionID: string }> = []
 const sentShell: string[] = []
 const syncedDirectories: string[] = []
 const promotedDrafts: Array<{ draftID: string; server: string; sessionId: string }> = []
+const followupSubmissions: Array<{ draft: FollowupDraft; delivery: FollowupDelivery }> = []
+const editSubmissions: Array<{ id: string; draft: FollowupDraft }> = []
 
 let params: { id?: string } = {}
 let search: { draftId?: string } = {}
@@ -246,6 +249,8 @@ beforeEach(() => {
   syncedDirectories.length = 0
   selected = "/repo/worktree-a"
   variant = undefined
+  followupSubmissions.length = 0
+  editSubmissions.length = 0
   for (const key of Object.keys(storedSessions)) delete storedSessions[key]
 })
 
@@ -341,6 +346,112 @@ describe("prompt submit worktree selection", () => {
     await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
 
     expect(promotedDrafts).toEqual([{ draftID: "draft-1", server: "project-server", sessionId: "session-1" }])
+  })
+
+  test("routes existing session submissions through server-owned follow-ups", async () => {
+    params = { id: "session-1" }
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      followupDelivery: () => "queue",
+      onFollowup: (draft, delivery) => {
+        followupSubmissions.push({ draft, delivery })
+        return true
+      },
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    expect(followupSubmissions).toHaveLength(1)
+    expect(followupSubmissions[0]?.delivery).toBe("queue")
+    expect(followupSubmissions[0]?.draft.sessionID).toBe("session-1")
+    expect(followupSubmissions[0]?.draft.prompt).toEqual(promptValue)
+    expect(optimistic).toEqual([])
+  })
+
+  test("uses the opposite follow-up lane for ctrl-enter", async () => {
+    params = { id: "session-1" }
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      followupDelivery: () => "queue",
+      onFollowup: (draft, delivery) => {
+        followupSubmissions.push({ draft, delivery })
+        return true
+      },
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({
+      preventDefault: () => undefined,
+      key: "Enter",
+      ctrlKey: true,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+    } as unknown as Event)
+
+    expect(followupSubmissions).toHaveLength(1)
+    expect(followupSubmissions[0]?.delivery).toBe("steer")
+  })
+
+  test("routes pending follow-up edits through edit submit", async () => {
+    params = { id: "session-1" }
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      edit: () => ({ id: "pending-1" }),
+      onEditSubmit: (input) => {
+        editSubmissions.push(input)
+        return true
+      },
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    expect(editSubmissions).toHaveLength(1)
+    expect(editSubmissions[0]?.id).toBe("pending-1")
+    expect(editSubmissions[0]?.draft.sessionID).toBe("session-1")
+    expect(editSubmissions[0]?.draft.prompt).toEqual(promptValue)
+    expect(optimistic).toEqual([])
   })
 
   test("includes the selected variant on optimistic prompts", async () => {
