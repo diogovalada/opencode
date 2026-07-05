@@ -1,29 +1,94 @@
 import { For, Show, createMemo } from "solid-js"
-import { createStore } from "solid-js/store"
 import { Button } from "@opencode-ai/ui/button"
 import { DockTray } from "@opencode-ai/ui/dock-surface"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { useLanguage } from "@/context/language"
 
+type Delivery = "steer" | "queue"
+
+type FollowupItem = {
+  id: string
+  text: string
+  delivery: Delivery
+}
+
 export function SessionFollowupDock(props: {
-  items: { id: string; text: string }[]
-  sending?: string
-  onSend: (id: string) => void
+  items: FollowupItem[]
+  mutating?: string
+  onDelivery: (id: string, delivery: Delivery) => void
   onEdit: (id: string) => void
+  onDelete: (id: string) => void
+  onReorder: (id: string, direction: "up" | "down") => void
 }) {
   const language = useLanguage()
-  const [store, setStore] = createStore({
-    collapsed: false,
-  })
+  const lane = (delivery: Delivery) => createMemo(() => props.items.filter((item) => item.delivery === delivery))
+  const steer = lane("steer")
+  const queue = lane("queue")
+  const disabled = () => !!props.mutating
 
-  const toggle = () => setStore("collapsed", (value) => !value)
-  const total = createMemo(() => props.items.length)
-  const label = createMemo(() =>
-    language.t(total() === 1 ? "session.followupDock.summary.one" : "session.followupDock.summary.other", {
-      count: total(),
-    }),
+  const Lane = (input: { title: string; delivery: Delivery; items: () => FollowupItem[] }) => (
+    <Show when={input.items().length}>
+      <div class="flex items-center gap-2 px-3 pt-2 text-12-medium text-text-weak">
+        <span>{input.delivery === "steer" ? "->" : "v"}</span>
+        <span>{input.title}</span>
+        <span class="text-text-base">({input.items().length})</span>
+      </div>
+      <div class="px-3 pt-1.5 flex flex-col gap-1.5">
+        <For each={input.items()}>
+          {(item, index) => (
+            <div class="flex items-center gap-2 min-w-0 rounded-md border border-border-weak-base bg-background-base px-2 py-1.5">
+              <IconButton
+                icon="arrow-up"
+                size="normal"
+                variant="ghost"
+                class="disabled:opacity-40"
+                disabled={index() === 0 || disabled()}
+                aria-label="Move up"
+                onClick={() => props.onReorder(item.id, "up")}
+              />
+              <IconButton
+                icon="arrow-down-to-line"
+                size="normal"
+                variant="ghost"
+                class="disabled:opacity-40"
+                disabled={index() === input.items().length - 1 || disabled()}
+                aria-label="Move down"
+                onClick={() => props.onReorder(item.id, "down")}
+              />
+              <span class="min-w-0 flex-1 truncate text-13-regular text-text-strong">{item.text}</span>
+              <Button
+                size="small"
+                variant="secondary"
+                class="shrink-0 disabled:opacity-50"
+                disabled={disabled()}
+                onClick={() => props.onDelivery(item.id, item.delivery === "steer" ? "queue" : "steer")}
+              >
+                {item.delivery === "steer" ? "Queue" : "Steer"}
+              </Button>
+              <IconButton
+                icon="pencil-line"
+                size="normal"
+                variant="ghost"
+                class="disabled:opacity-40"
+                disabled={disabled()}
+                aria-label={language.t("session.followupDock.edit")}
+                onClick={() => props.onEdit(item.id)}
+              />
+              <IconButton
+                icon="trash"
+                size="normal"
+                variant="ghost"
+                class="disabled:opacity-40"
+                disabled={disabled()}
+                aria-label="Delete"
+                onClick={() => props.onDelete(item.id)}
+              />
+            </div>
+          )}
+        </For>
+      </div>
+    </Show>
   )
-  const preview = createMemo(() => props.items[0]?.text ?? "")
 
   return (
     <DockTray
@@ -34,76 +99,10 @@ export function SessionFollowupDock(props: {
         "border-bottom-right-radius": 0,
       }}
     >
-      <div
-        class="pl-3 pr-2 py-2 flex items-center gap-2"
-        role="button"
-        tabIndex={0}
-        onClick={toggle}
-        onKeyDown={(event) => {
-          if (event.key !== "Enter" && event.key !== " ") return
-          event.preventDefault()
-          toggle()
-        }}
-      >
-        <span class="shrink-0 text-13-medium text-text-strong cursor-default">{label()}</span>
-        <Show when={store.collapsed && preview()}>
-          <span class="min-w-0 flex-1 truncate text-13-regular text-text-base cursor-default">{preview()}</span>
-        </Show>
-        <div class="ml-auto shrink-0">
-          <IconButton
-            data-collapsed={store.collapsed ? "true" : "false"}
-            icon="chevron-down"
-            size="normal"
-            variant="ghost"
-            style={{ transform: `rotate(${store.collapsed ? 180 : 0}deg)` }}
-            onMouseDown={(event) => {
-              event.preventDefault()
-              event.stopPropagation()
-            }}
-            onClick={(event) => {
-              event.stopPropagation()
-              toggle()
-            }}
-            aria-label={
-              store.collapsed ? language.t("session.followupDock.expand") : language.t("session.followupDock.collapse")
-            }
-          />
-        </div>
+      <div class="max-h-56 overflow-y-auto pb-7 [scrollbar-gutter:stable]" style={{ "scrollbar-width": "thin" }}>
+        <Lane title="STEER" delivery="steer" items={steer} />
+        <Lane title="QUEUE" delivery="queue" items={queue} />
       </div>
-
-      <Show when={store.collapsed}>
-        <div class="h-5" aria-hidden="true" />
-      </Show>
-
-      <Show when={!store.collapsed}>
-        <div class="px-3 pb-7 flex flex-col gap-1.5 max-h-42 overflow-y-auto no-scrollbar">
-          <For each={props.items}>
-            {(item) => (
-              <div class="flex items-center gap-2 min-w-0 py-1">
-                <span class="min-w-0 flex-1 truncate text-13-regular text-text-strong">{item.text}</span>
-                <Button
-                  size="small"
-                  variant="secondary"
-                  class="shrink-0"
-                  disabled={!!props.sending}
-                  onClick={() => props.onSend(item.id)}
-                >
-                  {language.t("session.followupDock.sendNow")}
-                </Button>
-                <Button
-                  size="small"
-                  variant="ghost"
-                  class="shrink-0"
-                  disabled={!!props.sending}
-                  onClick={() => props.onEdit(item.id)}
-                >
-                  {language.t("session.followupDock.edit")}
-                </Button>
-              </div>
-            )}
-          </For>
-        </div>
-      </Show>
     </DockTray>
   )
 }

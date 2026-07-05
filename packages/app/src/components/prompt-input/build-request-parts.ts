@@ -1,5 +1,13 @@
 import { getFilename } from "@opencode-ai/core/util/path"
-import { type AgentPartInput, type FilePartInput, type Part, type TextPartInput } from "@opencode-ai/sdk/v2/client"
+import {
+  type AgentPartInput,
+  type FilePartInput,
+  type Part,
+  type PromptInput,
+  type PromptInputFileAttachment,
+  type PromptSource,
+  type TextPartInput,
+} from "@opencode-ai/sdk/v2/client"
 import type { FileSelection } from "@/context/file"
 import { encodeFilePath } from "@/context/file/path"
 import type { AgentPart, FileAttachmentPart, ImageAttachmentPart, Prompt } from "@/context/prompt"
@@ -51,6 +59,12 @@ const parseCommentMentions = (comment: string) => {
 
 const isFileAttachment = (part: Prompt[number]): part is FileAttachmentPart => part.type === "file"
 const isAgentAttachment = (part: Prompt[number]): part is AgentPart => part.type === "agent"
+
+const toPromptSource = (part: Pick<AgentPart | FileAttachmentPart, "content" | "start" | "end">): PromptSource => ({
+  text: part.content,
+  start: part.start,
+  end: part.end,
+})
 
 const toOptimisticPart = (part: PromptRequestPart, sessionID: string, messageID: string): Part => {
   if (part.type === "text") {
@@ -207,5 +221,57 @@ export function buildRequestParts(input: BuildRequestPartsInput) {
   return {
     requestParts,
     optimisticParts: requestParts.map((part) => toOptimisticPart(part, input.sessionID, input.messageID)),
+  }
+}
+
+export function buildPromptInput(input: Omit<BuildRequestPartsInput, "messageID" | "sessionID">): PromptInput {
+  const text = input.text.trim()
+  const textBlocks = text ? [text] : []
+
+  const files: PromptInputFileAttachment[] = input.prompt.filter(isFileAttachment).map((attachment) => {
+    const path = absolute(input.sessionDirectory, attachment.path)
+    return {
+      uri: attachment.url ?? `file://${encodeFilePath(path)}${fileQuery(attachment.selection)}`,
+      name: attachment.filename ?? getFilename(attachment.path),
+      source: toPromptSource(attachment),
+    }
+  })
+
+  const agents = input.prompt.filter(isAgentAttachment).map((attachment) => ({
+    name: attachment.name,
+    source: toPromptSource(attachment),
+  }))
+
+  const used = new Set(files.map((part) => part.uri))
+  for (const item of input.context) {
+    const path = absolute(input.sessionDirectory, item.path)
+    const uri = `file://${encodeFilePath(path)}${fileQuery(item.selection)}`
+    const comment = item.comment?.trim()
+    if (!comment && used.has(uri)) continue
+    used.add(uri)
+
+    if (comment) textBlocks.push(formatCommentNote({ path: item.path, selection: item.selection, comment }))
+    files.push({ uri, name: getFilename(item.path) })
+
+    if (!comment) continue
+    for (const mentionPath of parseCommentMentions(comment)) {
+      const mentionUri = `file://${encodeFilePath(absolute(input.sessionDirectory, mentionPath))}`
+      if (used.has(mentionUri)) continue
+      used.add(mentionUri)
+      files.push({ uri: mentionUri, name: getFilename(mentionPath) })
+    }
+  }
+
+  for (const attachment of input.images) {
+    files.push({
+      uri: attachment.dataUrl,
+      name: attachment.sourcePath ?? attachment.filename,
+    })
+  }
+
+  return {
+    text: textBlocks.join("\n\n"),
+    files: files.length ? files : undefined,
+    agents: agents.length ? agents : undefined,
   }
 }

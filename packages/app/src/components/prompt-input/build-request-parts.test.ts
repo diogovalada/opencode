@@ -1,8 +1,36 @@
 import { describe, expect, test } from "bun:test"
 import type { Prompt } from "@/context/prompt"
-import { buildRequestParts } from "./build-request-parts"
+import { buildPromptInput, buildRequestParts } from "./build-request-parts"
 
 describe("buildRequestParts", () => {
+  test("builds server prompt input with prompt, context, agents, and uploads", () => {
+    const prompt: Prompt = [
+      { type: "text", content: "hello", start: 0, end: 5 },
+      { type: "file", path: "src/foo.ts", content: "@src/foo.ts", start: 6, end: 17 },
+      { type: "agent", name: "planner", content: "@planner", start: 18, end: 26 },
+    ]
+
+    const result = buildPromptInput({
+      prompt,
+      context: [{ key: "ctx:1", type: "file", path: "src/bar.ts", comment: "Compare with @src/baz.ts." }],
+      images: [
+        { type: "image", id: "img_1", filename: "a.png", mime: "image/png", dataUrl: "data:image/png;base64,AAA" },
+      ],
+      text: "hello @src/foo.ts @planner",
+      sessionDirectory: "/repo",
+    })
+
+    expect(result.text).toContain("hello @src/foo.ts @planner")
+    expect(result.text).toContain("Compare with @src/baz.ts.")
+    expect(result.files?.map((file) => file.uri)).toEqual([
+      "file:///repo/src/foo.ts",
+      "file:///repo/src/bar.ts",
+      "file:///repo/src/baz.ts",
+      "data:image/png;base64,AAA",
+    ])
+    expect(result.agents).toEqual([{ name: "planner", source: { text: "@planner", start: 18, end: 26 } }])
+  })
+
   test("builds typed request and optimistic parts without cast path", () => {
     const prompt: Prompt = [
       { type: "text", content: "hello", start: 0, end: 5 },

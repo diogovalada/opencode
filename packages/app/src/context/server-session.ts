@@ -7,6 +7,7 @@ import type {
   PermissionRequest,
   QuestionRequest,
   Session,
+  SessionInputAdmitted,
   SessionStatus,
   SnapshotFileDiff,
   Todo,
@@ -143,6 +144,7 @@ export function createServerSession(client: OpencodeClient, options?: { retry?: 
     todo: {} as Record<string, Todo[]>,
     permission: {} as Record<string, PermissionRequest[]>,
     question: {} as Record<string, QuestionRequest[]>,
+    pending: {} as Record<string, SessionInputAdmitted[]>,
     message: {} as Record<string, Message[]>,
     part: {} as Record<string, Part[]>,
     part_text_accum_delta: {} as Record<string, string>,
@@ -208,6 +210,9 @@ export function createServerSession(client: OpencodeClient, options?: { retry?: 
         ...Object.entries(data.question)
           .filter(([, items]) => items.length > 0)
           .map(([sessionID]) => sessionID),
+        ...Object.entries(data.pending)
+          .filter(([, items]) => items.length > 0)
+          .map(([sessionID]) => sessionID),
         ...Object.entries(data.session_status)
           .filter(([, status]) => status.type !== "idle")
           .map(([sessionID]) => sessionID),
@@ -255,7 +260,8 @@ export function createServerSession(client: OpencodeClient, options?: { retry?: 
         !messageLoads.has(sessionID) &&
         !inflight.has(sessionID) &&
         !inflightDiff.has(sessionID) &&
-        !inflightTodo.has(sessionID)
+        !inflightTodo.has(sessionID) &&
+        !(data.pending[sessionID]?.length ?? 0)
       )
         generations.delete(sessionID)
     }
@@ -455,6 +461,9 @@ export function createServerSession(client: OpencodeClient, options?: { retry?: 
         .filter(([, items]) => items.length > 0)
         .map(([sessionID]) => sessionID),
       ...Object.entries(data.question)
+        .filter(([, items]) => items.length > 0)
+        .map(([sessionID]) => sessionID),
+      ...Object.entries(data.pending)
         .filter(([, items]) => items.length > 0)
         .map(([sessionID]) => sessionID),
       ...Object.entries(data.session_status)
@@ -736,7 +745,39 @@ export function createServerSession(client: OpencodeClient, options?: { retry?: 
       return properties.part.sessionID
   }
 
-  const apply = (event: { type: string; properties?: unknown }) => {
+  const pendingItem = (
+    event: { durable?: { seq: number } },
+    props: {
+      timestamp: number
+      sessionID: string
+      messageID: string
+      prompt: SessionInputAdmitted["prompt"]
+      delivery: SessionInputAdmitted["delivery"]
+    },
+  ): SessionInputAdmitted => ({
+    admittedSeq: event.durable?.seq ?? props.timestamp,
+    id: props.messageID,
+    sessionID: props.sessionID,
+    prompt: props.prompt,
+    delivery: props.delivery,
+    timeCreated: props.timestamp,
+  })
+
+  const upsertPending = (item: SessionInputAdmitted) => {
+    setData("pending", item.sessionID, (items = []) => {
+      const index = items.findIndex((entry) => entry.id === item.id)
+      if (index === -1) return [...items, item]
+      const next = items.slice()
+      next[index] = item
+      return next
+    })
+  }
+
+  const removePending = (sessionID: string, messageID: string) => {
+    setData("pending", sessionID, (items = []) => items.filter((item) => item.id !== messageID))
+  }
+
+  const apply = (event: { type: string; properties?: unknown; durable?: { seq: number } }) => {
     const eventID = eventSessionID(event)
     if (eventID) {
       touch(eventID)
@@ -781,6 +822,56 @@ export function createServerSession(client: OpencodeClient, options?: { retry?: 
       case "session.status": {
         const props = event.properties as { sessionID: string; status: SessionStatus }
         setData("session_status", props.sessionID, reconcile(props.status))
+        return
+      }
+      case "session.next.prompt.admitted": {
+        const props = event.properties as {
+          timestamp: number
+          sessionID: string
+          messageID: string
+          prompt: SessionInputAdmitted["prompt"]
+          delivery: SessionInputAdmitted["delivery"]
+        }
+        upsertPending(pendingItem(event, props))
+        return
+      }
+      case "session.next.prompt.updated": {
+        const props = event.properties as {
+          timestamp: number
+          sessionID: string
+          messageID: string
+          prompt: SessionInputAdmitted["prompt"]
+          delivery: SessionInputAdmitted["delivery"]
+        }
+        const existing = data.pending[props.sessionID]?.find((item) => item.id === props.messageID)
+        const item = existing
+          ? { ...existing, prompt: props.prompt, delivery: props.delivery }
+          : pendingItem(event, props)
+        upsertPending({ ...item, revisionSeq: event.durable?.seq })
+        return
+      }
+      case "session.next.prompt.discarded": {
+        const props = event.properties as { sessionID: string; messageID: string }
+        removePending(props.sessionID, props.messageID)
+        return
+      }
+      case "session.next.prompt.reordered": {
+        const props = event.properties as { sessionID: string; messageIDs: string[] }
+        setData("pending", props.sessionID, (items = []) => {
+          const byID = new Map(items.map((item) => [item.id, item]))
+          const next = props.messageIDs.flatMap((id) => {
+            const item = byID.get(id)
+            if (!item) return []
+            byID.delete(id)
+            return [item]
+          })
+          return [...next, ...byID.values()]
+        })
+        return
+      }
+      case "session.next.prompted": {
+        const props = event.properties as { sessionID: string; messageID: string }
+        removePending(props.sessionID, props.messageID)
         return
       }
       case "message.updated": {
@@ -1128,6 +1219,13 @@ export function createServerSession(client: OpencodeClient, options?: { retry?: 
         setData("message", input.sessionID, (messages) => messages?.filter((message) => message.id !== input.messageID))
         setData(produce((draft) => deleteMessageParts(draft, input.messageID)))
       },
+    },
+    pending: {
+      set(sessionID: string, items: SessionInputAdmitted[]) {
+        setData("pending", sessionID, items.slice())
+      },
+      upsert: upsertPending,
+      remove: removePending,
     },
     diff(sessionID: string, options?: { force?: boolean }) {
       touch(sessionID)
