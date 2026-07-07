@@ -860,6 +860,10 @@ export type GlobalEvent = {
           messageID: string
           prompt: Prompt
           delivery: "steer" | "queue"
+          agent?: string
+          model?: ModelRef
+          revisionSeq?: number
+          orderSeq?: number
         }
       }
     | {
@@ -871,6 +875,8 @@ export type GlobalEvent = {
           messageID: string
           prompt: Prompt
           delivery: "steer" | "queue"
+          agent?: string
+          model?: ModelRef
         }
       }
     | {
@@ -3086,6 +3092,9 @@ export type PromptSource = {
   start: number
   end: number
   text: string
+  type?: "resource"
+  clientName?: string
+  uri?: string
 }
 
 export type PromptFileAttachment = {
@@ -3399,6 +3408,10 @@ export type SyncEventSessionNextPrompted = {
       messageID: string
       prompt: Prompt
       delivery: "steer" | "queue"
+      agent?: string
+      model?: ModelRef
+      revisionSeq?: number
+      orderSeq?: number
     }
   }
 }
@@ -3417,6 +3430,8 @@ export type SyncEventSessionNextPromptAdmitted = {
       messageID: string
       prompt: Prompt
       delivery: "steer" | "queue"
+      agent?: string
+      model?: ModelRef
     }
   }
 }
@@ -4017,6 +4032,7 @@ export type SessionV2Info = {
 
 export type PromptInputFileAttachment = {
   uri: string
+  mime?: string
   name?: string
   description?: string
   source?: PromptSource
@@ -4327,6 +4343,10 @@ export type SessionNextPrompted = {
     messageID: string
     prompt: Prompt
     delivery: "steer" | "queue"
+    agent?: string
+    model?: ModelRef
+    revisionSeq?: number
+    orderSeq?: number
   }
 }
 
@@ -4348,6 +4368,8 @@ export type SessionNextPromptAdmitted = {
     messageID: string
     prompt: Prompt
     delivery: "steer" | "queue"
+    agent?: string
+    model?: ModelRef
   }
 }
 
@@ -6436,6 +6458,10 @@ export type EventSessionNextPrompted = {
     messageID: string
     prompt: Prompt
     delivery: "steer" | "queue"
+    agent?: string
+    model?: ModelRef
+    revisionSeq?: number
+    orderSeq?: number
   }
 }
 
@@ -6448,6 +6474,8 @@ export type EventSessionNextPromptAdmitted = {
     messageID: string
     prompt: Prompt
     delivery: "steer" | "queue"
+    agent?: string
+    model?: ModelRef
   }
 }
 
@@ -11733,6 +11761,8 @@ export type V2SessionPromptData = {
     id?: string
     prompt: PromptInput
     delivery?: "steer" | "queue"
+    agent?: string
+    model?: ModelRef
     resume?: boolean
   }
   path: {
@@ -11812,6 +11842,41 @@ export type V2SessionCompactResponses = {
 }
 
 export type V2SessionCompactResponse = V2SessionCompactResponses[keyof V2SessionCompactResponses]
+
+export type V2SessionResumeData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/resume"
+}
+
+export type V2SessionResumeErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError
+   */
+  404: SessionNotFoundError
+}
+
+export type V2SessionResumeError = V2SessionResumeErrors[keyof V2SessionResumeErrors]
+
+export type V2SessionResumeResponses = {
+  /**
+   * <No Content>
+   */
+  204: void
+}
+
+export type V2SessionResumeResponse = V2SessionResumeResponses[keyof V2SessionResumeResponses]
 
 export type V2SessionWaitData = {
   body?: never
@@ -12011,7 +12076,7 @@ export type V2SessionContextResponses = {
 
 export type V2SessionContextResponse = V2SessionContextResponses[keyof V2SessionContextResponses]
 
-export type V2SessionPendingData = {
+export type V2SessionPendingListData = {
   body?: never
   path: {
     sessionID: string
@@ -12020,7 +12085,7 @@ export type V2SessionPendingData = {
   url: "/api/session/{sessionID}/pending"
 }
 
-export type V2SessionPendingErrors = {
+export type V2SessionPendingListErrors = {
   /**
    * InvalidRequestError
    */
@@ -12035,9 +12100,9 @@ export type V2SessionPendingErrors = {
   404: SessionNotFoundError
 }
 
-export type V2SessionPendingError = V2SessionPendingErrors[keyof V2SessionPendingErrors]
+export type V2SessionPendingListError = V2SessionPendingListErrors[keyof V2SessionPendingListErrors]
 
-export type V2SessionPendingResponses = {
+export type V2SessionPendingListResponses = {
   /**
    * Success
    */
@@ -12046,7 +12111,7 @@ export type V2SessionPendingResponses = {
   }
 }
 
-export type V2SessionPendingResponse = V2SessionPendingResponses[keyof V2SessionPendingResponses]
+export type V2SessionPendingListResponse = V2SessionPendingListResponses[keyof V2SessionPendingListResponses]
 
 export type V2SessionPendingRemoveData = {
   body?: never

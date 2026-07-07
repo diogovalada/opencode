@@ -10,10 +10,14 @@ import type { SessionComposerController } from "./session-composer-state"
 export type SessionComposerFollowupDock = {
   items: { id: string; text: string; delivery: "steer" | "queue" }[]
   mutating?: string
+  resumable?: boolean
+  disabled?: boolean
+  editDisabled?: boolean
   onDelivery: (id: string, delivery: "steer" | "queue") => void
   onEdit: (id: string) => void
   onDelete: (id: string) => void
   onReorder: (id: string, direction: "up" | "down") => void
+  onResume: () => void
 }
 
 export type SessionComposerRevertDock = {

@@ -184,6 +184,222 @@ describe("server session", () => {
     expect(store.data.pending.child).toEqual([])
   })
 
+  test("does not let a stale pending snapshot erase newer admitted inputs", () => {
+    const store = createServerSession(messageClient())
+
+    store.apply({
+      type: "session.next.prompt.admitted",
+      durable: { seq: 2 },
+      properties: {
+        timestamp: 2,
+        sessionID: "child",
+        messageID: "queued",
+        prompt: durablePrompt("queued"),
+        delivery: "queue",
+      },
+    })
+
+    store.pending.set("child", [], { startedWithIDs: new Set() })
+
+    expect(store.data.pending.child.map((item) => item.id)).toEqual(["queued"])
+
+    store.pending.set("child", [], { startedWithIDs: new Set(["queued"]) })
+
+    expect(store.data.pending.child).toEqual([])
+  })
+
+  test("only removes inputs known when a mutation snapshot started", () => {
+    const store = createServerSession(messageClient())
+    const queued = {
+      id: "queued",
+      sessionID: "child",
+      admittedSeq: 1,
+      revisionSeq: 1,
+      timeCreated: 1,
+      delivery: "queue" as const,
+      prompt: durablePrompt("queued"),
+    }
+
+    store.pending.set("child", [queued])
+    const base = {
+      startedWithIDs: new Set(["queued"]),
+      startedOrderSeq: store.pending.orderSeq("child"),
+    }
+
+    store.apply({
+      type: "session.next.prompt.admitted",
+      durable: { seq: 3 },
+      properties: {
+        timestamp: 3,
+        sessionID: "child",
+        messageID: "new",
+        prompt: durablePrompt("new"),
+        delivery: "queue",
+      },
+    })
+
+    store.pending.set("child", [], base)
+
+    expect(store.data.pending.child.map((item) => item.id)).toEqual(["new"])
+  })
+
+  test("does not let a stale pending snapshot undo a newer live reorder", () => {
+    const store = createServerSession(messageClient())
+    const first = {
+      id: "first",
+      sessionID: "child",
+      admittedSeq: 1,
+      revisionSeq: 1,
+      timeCreated: 1,
+      delivery: "queue" as const,
+      prompt: durablePrompt("first"),
+    }
+    const second = {
+      id: "second",
+      sessionID: "child",
+      admittedSeq: 2,
+      revisionSeq: 2,
+      timeCreated: 2,
+      delivery: "queue" as const,
+      prompt: durablePrompt("second"),
+    }
+
+    store.pending.set("child", [first, second])
+    const base = {
+      startedWithIDs: new Set(["first", "second"]),
+      startedOrderSeq: store.pending.orderSeq("child"),
+    }
+
+    store.apply({
+      type: "session.next.prompt.reordered",
+      durable: { seq: 3 },
+      properties: {
+        timestamp: 3,
+        sessionID: "child",
+        messageIDs: ["second", "first"],
+      },
+    })
+    store.pending.set("child", [first, second], base)
+
+    expect(store.data.pending.child.map((item) => item.id)).toEqual(["second", "first"])
+  })
+
+  test("does not let a stale pending snapshot resurrect inputs removed by an authoritative snapshot", () => {
+    const store = createServerSession(messageClient())
+    const queued = {
+      id: "queued",
+      sessionID: "child",
+      admittedSeq: 1,
+      revisionSeq: 1,
+      timeCreated: 1,
+      delivery: "queue" as const,
+      prompt: durablePrompt("queued"),
+    }
+
+    store.pending.set("child", [queued])
+    store.pending.set("child", [])
+    store.pending.set("child", [queued], { startedWithIDs: new Set(["queued"]) })
+
+    expect(store.data.pending.child).toEqual([])
+  })
+
+  test("does not let a stale pending snapshot overwrite a newer local revision", () => {
+    const store = createServerSession(messageClient())
+
+    store.pending.set("child", [
+      {
+        id: "queued",
+        sessionID: "child",
+        admittedSeq: 1,
+        revisionSeq: 1,
+        timeCreated: 1,
+        delivery: "queue",
+        prompt: durablePrompt("old"),
+      },
+    ])
+
+    store.apply({
+      type: "session.next.prompt.updated",
+      durable: { seq: 3 },
+      properties: {
+        timestamp: 3,
+        sessionID: "child",
+        messageID: "queued",
+        prompt: durablePrompt("new"),
+        delivery: "steer",
+      },
+    })
+
+    store.pending.set(
+      "child",
+      [
+        {
+          id: "queued",
+          sessionID: "child",
+          admittedSeq: 1,
+          revisionSeq: 1,
+          timeCreated: 1,
+          delivery: "queue",
+          prompt: durablePrompt("old"),
+        },
+      ],
+      { startedWithIDs: new Set(["queued"]) },
+    )
+
+    expect(store.data.pending.child[0]).toMatchObject({
+      id: "queued",
+      delivery: "steer",
+      prompt: durablePrompt("new"),
+      revisionSeq: 3,
+    })
+  })
+
+  test("does not let a stale pending snapshot resurrect consumed inputs", () => {
+    const store = createServerSession(messageClient())
+
+    store.pending.set("child", [
+      {
+        id: "queued",
+        sessionID: "child",
+        admittedSeq: 1,
+        revisionSeq: 1,
+        timeCreated: 1,
+        delivery: "queue",
+        prompt: durablePrompt("queued"),
+      },
+    ])
+
+    store.apply({
+      type: "session.next.prompted",
+      durable: { seq: 3 },
+      properties: {
+        timestamp: 3,
+        sessionID: "child",
+        messageID: "queued",
+        prompt: durablePrompt("queued"),
+        delivery: "queue",
+      },
+    })
+
+    store.pending.set(
+      "child",
+      [
+        {
+          id: "queued",
+          sessionID: "child",
+          admittedSeq: 1,
+          revisionSeq: 1,
+          timeCreated: 1,
+          delivery: "queue",
+          prompt: durablePrompt("queued"),
+        },
+      ],
+      { startedWithIDs: new Set(["queued"]) },
+    )
+
+    expect(store.data.pending.child).toEqual([])
+  })
+
   test("resolves lineage by session ID without directory", async () => {
     const ctx = setup({ child: session("child", "root"), root: session("root") })
 

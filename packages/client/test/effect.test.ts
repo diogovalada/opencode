@@ -61,6 +61,7 @@ test("events.subscribe terminates on Effect protocol decode failures", async () 
 
 test("session methods retain decoded Effect inputs and outputs", async () => {
   const historyQueries: Array<Record<string, string>> = []
+  const pendingRequests: Array<string> = []
   let historyPage = 0
   const httpClient = HttpClient.make((request) => {
     const url = request.url
@@ -88,6 +89,10 @@ test("session methods retain decoded Effect inputs and outputs", async () => {
     }
     if (url.includes("/prompt")) {
       return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(admission)))
+    }
+    if (url.includes("/pending")) {
+      pendingRequests.push(`${request.method} ${new URL(url).pathname}`)
+      return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ data: [admission.data] })))
     }
     if (url.includes("/context")) {
       return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ data: [] })))
@@ -127,6 +132,20 @@ test("session methods retain decoded Effect inputs and outputs", async () => {
       prompt: Prompt.make({ text: "Hello" }),
       resume: false,
     })
+    const pending = yield* client.sessions.pending.list({ sessionID: Session.ID.make("ses_test") })
+    yield* client.sessions.pending.update({
+      sessionID: Session.ID.make("ses_test"),
+      messageID: SessionMessage.ID.make("msg_test"),
+      delivery: "queue",
+    })
+    yield* client.sessions.pending.remove({
+      sessionID: Session.ID.make("ses_test"),
+      messageID: SessionMessage.ID.make("msg_test"),
+    })
+    yield* client.sessions.pending.reorder({
+      sessionID: Session.ID.make("ses_test"),
+      ids: [SessionMessage.ID.make("msg_test")],
+    })
     yield* client.sessions.compact({ sessionID: Session.ID.make("ses_test") })
     yield* client.sessions.wait({ sessionID: Session.ID.make("ses_test") })
     const context = yield* client.sessions.context({ sessionID: Session.ID.make("ses_test") })
@@ -150,7 +169,7 @@ test("session methods retain decoded Effect inputs and outputs", async () => {
       sessionID: Session.ID.make("ses_test"),
       messageID: SessionMessage.ID.make("msg_model"),
     })
-    return { page, active, created, admitted, context, history, historyNext, events, message }
+    return { page, active, created, admitted, pending, context, history, historyNext, events, message }
   }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
 
   expect(DateTime.toEpochMillis(result.page.data[0].time.created)).toBe(1_717_171_717_000)
@@ -161,6 +180,13 @@ test("session methods retain decoded Effect inputs and outputs", async () => {
   expect(Object.getPrototypeOf(result.admitted)).toBe(Object.prototype)
   expect(Object.getPrototypeOf(result.admitted.prompt)).toBe(Object.prototype)
   expect(DateTime.toEpochMillis(result.admitted.timeCreated)).toBe(1_717_171_717_000)
+  expect(result.pending.map((item) => item.id)).toEqual(["msg_test"])
+  expect(pendingRequests).toEqual([
+    "GET /api/session/ses_test/pending",
+    "PATCH /api/session/ses_test/pending/msg_test",
+    "DELETE /api/session/ses_test/pending/msg_test",
+    "POST /api/session/ses_test/pending/reorder",
+  ])
   expect(result.context).toEqual([])
   expect(DateTime.toEpochMillis(result.history.data[0].data.timestamp)).toBe(1_717_171_717_000)
   expect(result.history).toEqual(expect.objectContaining({ hasMore: true }))

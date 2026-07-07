@@ -355,12 +355,12 @@ import type {
   V2SessionMessageResponses,
   V2SessionMessagesErrors,
   V2SessionMessagesResponses,
-  V2SessionPendingErrors,
+  V2SessionPendingListErrors,
+  V2SessionPendingListResponses,
   V2SessionPendingRemoveErrors,
   V2SessionPendingRemoveResponses,
   V2SessionPendingReorderErrors,
   V2SessionPendingReorderResponses,
-  V2SessionPendingResponses,
   V2SessionPendingUpdateErrors,
   V2SessionPendingUpdateResponses,
   V2SessionPermissionCreateErrors,
@@ -379,6 +379,8 @@ import type {
   V2SessionQuestionRejectResponses,
   V2SessionQuestionReplyErrors,
   V2SessionQuestionReplyResponses,
+  V2SessionResumeErrors,
+  V2SessionResumeResponses,
   V2SessionRevertClearErrors,
   V2SessionRevertClearResponses,
   V2SessionRevertCommitErrors,
@@ -5178,6 +5180,29 @@ export class Revert extends HeyApiClient {
 
 export class Pending extends HeyApiClient {
   /**
+   * Get pending session inputs
+   *
+   * Retrieve durable prompts admitted to the session inbox that have not yet been promoted into visible history.
+   */
+  public list<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).get<
+      V2SessionPendingListResponses,
+      V2SessionPendingListErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/pending",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * Remove pending session input
    *
    * Discard one durable prompt that has not yet been promoted into visible history and return the updated pending snapshot.
@@ -5262,7 +5287,7 @@ export class Pending extends HeyApiClient {
   public reorder<ThrowOnError extends boolean = false>(
     parameters: {
       sessionID: string
-      ids?: Array<string>
+      ids: Array<string>
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -5751,6 +5776,8 @@ export class Session3 extends HeyApiClient {
       id?: string
       prompt?: PromptInput
       delivery?: "steer" | "queue"
+      agent?: string
+      model?: ModelRef
       resume?: boolean
     },
     options?: Options<never, ThrowOnError>,
@@ -5764,6 +5791,8 @@ export class Session3 extends HeyApiClient {
             { in: "body", key: "id" },
             { in: "body", key: "prompt" },
             { in: "body", key: "delivery" },
+            { in: "body", key: "agent" },
+            { in: "body", key: "model" },
             { in: "body", key: "resume" },
           ],
         },
@@ -5795,6 +5824,25 @@ export class Session3 extends HeyApiClient {
     const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
     return (options?.client ?? this.client).post<V2SessionCompactResponses, V2SessionCompactErrors, ThrowOnError>({
       url: "/api/session/{sessionID}/compact",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Resume session
+   *
+   * Resume a paused or idle session by draining pending session inputs.
+   */
+  public resume<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).post<V2SessionResumeResponses, V2SessionResumeErrors, ThrowOnError>({
+      url: "/api/session/{sessionID}/resume",
       ...options,
       ...params,
     })
@@ -5833,25 +5881,6 @@ export class Session3 extends HeyApiClient {
     const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
     return (options?.client ?? this.client).get<V2SessionContextResponses, V2SessionContextErrors, ThrowOnError>({
       url: "/api/session/{sessionID}/context",
-      ...options,
-      ...params,
-    })
-  }
-
-  /**
-   * Get pending session inputs
-   *
-   * Retrieve durable prompts admitted to the session inbox that have not yet been promoted into visible history.
-   */
-  public pending<ThrowOnError extends boolean = false>(
-    parameters: {
-      sessionID: string
-    },
-    options?: Options<never, ThrowOnError>,
-  ) {
-    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
-    return (options?.client ?? this.client).get<V2SessionPendingResponses, V2SessionPendingErrors, ThrowOnError>({
-      url: "/api/session/{sessionID}/pending",
       ...options,
       ...params,
     })
@@ -6008,7 +6037,7 @@ export class Session3 extends HeyApiClient {
   }
 
   private _pending?: Pending
-  get pending2(): Pending {
+  get pending(): Pending {
     return (this._pending ??= new Pending({ client: this.client }))
   }
 

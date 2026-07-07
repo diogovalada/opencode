@@ -362,12 +362,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (store.mode === "shell") return 0
     return prompt.context.items().filter((item) => !!item.comment?.trim()).length
   })
+  const contextCount = createMemo(() => {
+    if (store.mode === "shell") return 0
+    return prompt.context.items().length
+  })
   const blank = createMemo(() => {
-    const text = prompt
-      .current()
-      .map((part) => ("content" in part ? part.content : ""))
-      .join("")
-    return text.trim().length === 0 && imageAttachments().length === 0 && commentCount() === 0
+    const current = prompt.current()
+    const text = current.map((part) => ("content" in part ? part.content : "")).join("")
+    return text.trim().length === 0 && !current.some((part) => part.type !== "text") && contextCount() === 0
   })
   const editing = createMemo(() => !!props.edit)
   const emptyEdit = createMemo(() => editing() && blank())
@@ -1204,9 +1206,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   createEffect(
     on(
       () => props.edit?.id,
-      (id) => {
+      (id, previousID) => {
+        if (!id) {
+          if (previousID) clearComposerDraft()
+          return
+        }
+
         const edit = props.edit
-        if (!id || !edit) return
+        if (!edit) return
 
         for (const item of prompt.context.items()) {
           prompt.context.remove(item.key)
@@ -1472,18 +1479,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       event.preventDefault()
       if (event.repeat) return
       if (emptyEdit()) return
-      if (
-        working() &&
-        prompt
-          .current()
-          .map((part) => ("content" in part ? part.content : ""))
-          .join("")
-          .trim().length === 0 &&
-        imageAttachments().length === 0 &&
-        commentCount() === 0
-      ) {
-        return
-      }
+      if (working() && blank()) return
       void handleSubmit(event)
     }
   }
@@ -1523,12 +1519,15 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }))
 
   const newSession = () => props.variant === "new-session"
+  const isEditingFollowup = createMemo(() => props.edit !== undefined)
   const bindEditorRef = (el: HTMLDivElement) => {
     editorRef = el
     restoreEndOnFocus = true
     props.ref?.(el)
   }
-  const showAgentControl = createMemo(() => props.controls.agents.visible && props.controls.agents.options.length > 0)
+  const showAgentControl = createMemo(
+    () => !isEditingFollowup() && props.controls.agents.visible && props.controls.agents.options.length > 0,
+  )
   const agentControlState = createMemo<ComposerAgentControlState>(() => ({
     title: language.t("command.agent.cycle"),
     keybind: command.keybindParts("agent.cycle"),
@@ -1698,8 +1697,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     <ComposerAgentControl state={agentControlState()} />
                   </Show>
                   {props.toolbar}
-                  <ComposerModelControl state={modelControlState()} />
-                  <Show when={!providersLoading() && store.mode !== "shell" && showVariantControl()}>
+                  <Show when={!isEditingFollowup()}>
+                    <ComposerModelControl state={modelControlState()} />
+                  </Show>
+                  <Show
+                    when={!isEditingFollowup() && !providersLoading() && store.mode !== "shell" && showVariantControl()}
+                  >
                     <div
                       data-component="prompt-variant-control"
                       class="[&_[data-action=prompt-model-variant]]:![font-weight:440]"
@@ -1997,7 +2000,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     </Button>
                   </div>
                   <div class="flex items-center gap-1.5 min-w-0 flex-1 h-7">
-                    <Show when={!agentsLoading()}>
+                    <Show when={!isEditingFollowup() && !agentsLoading()}>
                       <div
                         data-component="prompt-agent-control"
                         classList={{ "animate-in fade-in duration-300": agentsShouldFadeIn() }}
@@ -2025,7 +2028,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                         </TooltipKeybind>
                       </div>
                     </Show>
-                    <Show when={!providersLoading()}>
+                    <Show when={!isEditingFollowup() && !providersLoading()}>
                       <Show when={store.mode !== "shell"}>
                         <div
                           data-component="prompt-model-control"

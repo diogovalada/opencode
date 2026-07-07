@@ -66,6 +66,17 @@ const toPromptSource = (part: Pick<AgentPart | FileAttachmentPart, "content" | "
   end: part.end,
 })
 
+const toFilePromptSource = (part: FileAttachmentPart): PromptSource => {
+  const source = toPromptSource(part)
+  if (part.source?.type !== "resource") return source
+  return {
+    ...source,
+    type: "resource",
+    clientName: part.source.clientName,
+    uri: part.source.uri,
+  }
+}
+
 const toOptimisticPart = (part: PromptRequestPart, sessionID: string, messageID: string): Part => {
   if (part.type === "text") {
     return {
@@ -225,15 +236,15 @@ export function buildRequestParts(input: BuildRequestPartsInput) {
 }
 
 export function buildPromptInput(input: Omit<BuildRequestPartsInput, "messageID" | "sessionID">): PromptInput {
-  const text = input.text.trim()
-  const textBlocks = text ? [text] : []
+  const textBlocks = input.text.trim().length > 0 ? [input.text] : []
 
   const files: PromptInputFileAttachment[] = input.prompt.filter(isFileAttachment).map((attachment) => {
     const path = absolute(input.sessionDirectory, attachment.path)
     return {
       uri: attachment.url ?? `file://${encodeFilePath(path)}${fileQuery(attachment.selection)}`,
+      mime: attachment.mime,
       name: attachment.filename ?? getFilename(attachment.path),
-      source: toPromptSource(attachment),
+      source: toFilePromptSource(attachment),
     }
   })
 

@@ -32,6 +32,7 @@ import { LocationServiceMap } from "./location-service-map"
 import { MessageDecodeError } from "./session/error"
 import { SessionEvent } from "./session/event"
 import { SessionInput } from "./session/input"
+import { SessionPromptInputMaterializer } from "./session/prompt-input-materializer"
 import { Snapshot } from "./snapshot"
 import { SessionRevert } from "./session/revert"
 import { Revert } from "@opencode-ai/schema/revert"
@@ -175,6 +176,8 @@ export interface Interface {
     sessionID: SessionSchema.ID
     prompt: PromptInput.Prompt
     delivery?: SessionInput.Delivery
+    agent?: string
+    model?: ModelV2.Ref
     resume?: boolean
   }) => Effect.Effect<SessionInput.Admitted, NotFoundError | PromptConflictError>
   readonly shell: (input: {
@@ -217,6 +220,7 @@ const layer = Layer.effect(
     const execution = yield* SessionExecution.Service
     const store = yield* SessionStore.Service
     const locations = yield* LocationServiceMap.Service
+    const promptInputMaterializer = yield* SessionPromptInputMaterializer.Service
     const decodeMessage = Schema.decodeUnknownEffect(SessionMessage.Message)
     const isDurableSessionEvent = Schema.is(SessionEvent.Durable)
     const decode = (row: typeof SessionMessageTable.$inferSelect) =>
@@ -375,11 +379,16 @@ const layer = Layer.effect(
       }),
       updatePending: Effect.fn("V2Session.updatePending")(function* (input) {
         yield* result.get(input.sessionID)
+        const inputFingerprint =
+          input.prompt === undefined ? undefined : SessionInput.inputFingerprint(input.prompt)
+        const promptInput =
+          input.prompt === undefined ? undefined : yield* promptInputMaterializer.materialize(input.prompt)
         return yield* SessionInput.update(db, events, {
           sessionID: input.sessionID,
           id: input.messageID,
-          prompt: input.prompt === undefined ? undefined : resolvePrompt(input.prompt),
+          prompt: promptInput === undefined ? undefined : resolvePrompt(promptInput),
           delivery: input.delivery,
+          inputFingerprint,
         }).pipe(
           Effect.catchTag(
             "SessionInput.PendingNotFound",
@@ -420,31 +429,52 @@ const layer = Layer.effect(
         })
       }),
       prompt: Effect.fn("V2Session.prompt")((input) =>
-        Effect.uninterruptible(
-          Effect.gen(function* () {
-            yield* result.get(input.sessionID)
-            const prompt = resolvePrompt(input.prompt)
-            const messageID = input.id ?? SessionMessage.ID.create()
-            const delivery = input.delivery ?? "steer"
-            const expected = { sessionID: input.sessionID, messageID, prompt, delivery }
-            const admitted = yield* SessionInput.admit(db, events, {
-              id: messageID,
-              sessionID: input.sessionID,
-              prompt,
-              delivery,
-            }).pipe(
-              Effect.catchDefect((defect) =>
-                defect instanceof SessionInput.LifecycleConflict
-                  ? new PromptConflictError({ sessionID: input.sessionID, messageID })
-                  : Effect.die(defect),
-              ),
-            )
-            if (!SessionInput.equivalent(admitted, expected))
-              return yield* new PromptConflictError({ sessionID: input.sessionID, messageID })
-            if (input.resume !== false) yield* execution.wake(admitted.sessionID)
-            return admitted
-          }),
-        ),
+        Effect.gen(function* () {
+          yield* result.get(input.sessionID)
+          const messageID = input.id ?? SessionMessage.ID.create()
+          const delivery = input.delivery ?? "steer"
+          const inputFingerprint = SessionInput.inputFingerprint(input.prompt)
+          const lookup = yield* SessionInput.lookupAdmission(db, {
+            id: messageID,
+            sessionID: input.sessionID,
+            delivery,
+            agent: input.agent,
+            model: input.model,
+            inputFingerprint,
+          })
+          if (lookup._tag === "conflict")
+            return yield* new PromptConflictError({ sessionID: input.sessionID, messageID })
+          if (lookup._tag === "matched" && lookup.admitted !== undefined) {
+            if (input.resume !== false) yield* execution.wake(lookup.admitted.sessionID)
+            return lookup.admitted
+          }
+          const promptInput = yield* promptInputMaterializer.materialize(input.prompt)
+          const prompt = resolvePrompt(promptInput)
+          const expected = { sessionID: input.sessionID, messageID, prompt, delivery }
+          return yield* Effect.uninterruptible(
+            Effect.gen(function* () {
+              const admitted = yield* SessionInput.admitWithState(db, events, {
+                id: messageID,
+                sessionID: input.sessionID,
+                prompt,
+                delivery,
+                agent: input.agent,
+                model: input.model,
+                inputFingerprint,
+              }).pipe(
+                Effect.catchDefect((defect) =>
+                  defect instanceof SessionInput.LifecycleConflict
+                    ? new PromptConflictError({ sessionID: input.sessionID, messageID })
+                    : Effect.die(defect),
+                ),
+              )
+              if (admitted.created && !SessionInput.equivalent(admitted.admitted, expected))
+                return yield* new PromptConflictError({ sessionID: input.sessionID, messageID })
+              if (input.resume !== false) yield* execution.wake(admitted.admitted.sessionID)
+              return admitted.admitted
+            }),
+          )
+        }),
       ),
       shell: Effect.fn("V2Session.shell")(function* () {
         return yield* new OperationUnavailableError({ operation: "shell" })
@@ -490,7 +520,17 @@ const layer = Layer.effect(
         yield* execution.resume(sessionID)
       }),
       interrupt: Effect.fn("V2Session.interrupt")((sessionID) =>
-        Effect.uninterruptible(execution.interrupt(sessionID)),
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            const exists = yield* result.get(sessionID).pipe(
+              Effect.as(true),
+              Effect.catchTag("Session.NotFoundError", () => Effect.succeed(false)),
+            )
+            const active = yield* execution.active
+            if (exists && active.has(sessionID)) yield* SessionInput.demoteSteersToQueueFront(db, events, sessionID)
+            yield* execution.interrupt(sessionID)
+          }),
+        ),
       ),
       revert: {
         stage: Effect.fn("V2Session.revert.stage")(function* (input) {
@@ -528,7 +568,7 @@ const resolvePrompt = (input: PromptInput.Prompt) =>
       const target = URL.canParse(file.uri) ? new URL(file.uri).pathname : (file.name ?? file.uri)
       return {
         ...file,
-        mime: dataMime ?? (target.endsWith("/") ? "application/x-directory" : FSUtil.mimeType(target)),
+        mime: dataMime ?? file.mime ?? (target.endsWith("/") ? "application/x-directory" : FSUtil.mimeType(target)),
       }
     }),
   })
@@ -544,5 +584,6 @@ export const node = makeGlobalNode({
     SessionStore.node,
     LocationServiceMap.node,
     SessionProjector.node,
+    SessionPromptInputMaterializer.node,
   ],
 })

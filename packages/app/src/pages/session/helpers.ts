@@ -105,6 +105,9 @@ export const shouldFocusTerminalOnKeyDown = (event: Pick<KeyboardEvent, "key" | 
   return !(event.ctrlKey || event.metaKey || event.altKey)
 }
 
+export const shouldDeferFollowupResume = (input: { legacyBusy: boolean; delivery: "steer" | "queue" }) =>
+  input.legacyBusy && input.delivery === "queue"
+
 export const createOpenReviewFile = (input: {
   showAllFiles: () => void
   tabForPath: (path: string) => string

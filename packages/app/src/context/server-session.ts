@@ -140,11 +140,12 @@ export function createServerSession(client: OpencodeClient, options?: { retry?: 
     permission: {} as Record<string, PermissionRequest[]>,
     question: {} as Record<string, QuestionRequest[]>,
     pending: {} as Record<string, SessionInputAdmitted[]>,
+    active: {} as Record<string, boolean | undefined>,
     message: {} as Record<string, Message[]>,
     part: {} as Record<string, Part[]>,
     part_text_accum_delta: {} as Record<string, string>,
     session_working(id: string) {
-      return (this.session_status[id]?.type ?? "idle") !== "idle"
+      return (this.session_status[id]?.type ?? "idle") !== "idle" || this.active[id] === true
     },
   })
   const requests = new Map<string, Promise<Session>>()
@@ -684,18 +685,107 @@ export function createServerSession(client: OpencodeClient, options?: { retry?: 
     timeCreated: props.timestamp,
   })
 
+  const pendingTombstones = new Map<string, Map<string, number>>()
+  const pendingOrderSeqs = new Map<string, number>()
+  const pendingSeq = (item: SessionInputAdmitted) => item.revisionSeq ?? item.admittedSeq
+  const orderSeq = (sessionID: string) => pendingOrderSeqs.get(sessionID) ?? 0
+
+  const markPendingRemoved = (sessionID: string, messageID: string, seq: number) => {
+    const items = pendingTombstones.get(sessionID) ?? new Map<string, number>()
+    items.set(messageID, Math.max(items.get(messageID) ?? 0, seq))
+    pendingTombstones.set(sessionID, items)
+  }
+
+  const tombstoneSeq = (sessionID: string, messageID: string) => pendingTombstones.get(sessionID)?.get(messageID)
+
+  const clearPendingTombstone = (sessionID: string, messageID: string, itemSeq: number) => {
+    const items = pendingTombstones.get(sessionID)
+    const tombstone = items?.get(messageID)
+    if (tombstone === undefined || itemSeq <= tombstone) return
+    items?.delete(messageID)
+    if (items?.size === 0) pendingTombstones.delete(sessionID)
+  }
+
   const upsertPending = (item: SessionInputAdmitted) => {
+    const itemSeq = pendingSeq(item)
+    const tombstone = tombstoneSeq(item.sessionID, item.id)
+    if (tombstone !== undefined && itemSeq <= tombstone) return
+    clearPendingTombstone(item.sessionID, item.id, itemSeq)
     setData("pending", item.sessionID, (items = []) => {
       const index = items.findIndex((entry) => entry.id === item.id)
       if (index === -1) return [...items, item]
+      if (pendingSeq(items[index]!) > itemSeq) return items
       const next = items.slice()
       next[index] = item
       return next
     })
   }
 
-  const removePending = (sessionID: string, messageID: string) => {
+  const removePending = (sessionID: string, messageID: string, seq?: number) => {
+    if (seq !== undefined) markPendingRemoved(sessionID, messageID, seq)
     setData("pending", sessionID, (items = []) => items.filter((item) => item.id !== messageID))
+  }
+
+  const setPendingSnapshot = (
+    sessionID: string,
+    snapshot: SessionInputAdmitted[],
+    options?: { startedWithIDs?: ReadonlySet<string>; startedOrderSeq?: number },
+  ) => {
+    setData("pending", sessionID, (current = []) => {
+      const currentByID = new Map(current.map((item) => [item.id, item]))
+      const currentOrder = new Map(current.map((item, index) => [item.id, index]))
+      const snapshotIDs = new Set<string>()
+      const next: SessionInputAdmitted[] = []
+
+      for (const item of snapshot) {
+        snapshotIDs.add(item.id)
+        const itemSeq = pendingSeq(item)
+        const tombstone = tombstoneSeq(sessionID, item.id)
+        if (tombstone !== undefined && itemSeq <= tombstone) continue
+
+        const currentItem = currentByID.get(item.id)
+        if (currentItem && pendingSeq(currentItem) > itemSeq) {
+          next.push(currentItem)
+          continue
+        }
+
+        clearPendingTombstone(sessionID, item.id, itemSeq)
+        next.push(item)
+      }
+
+      if (!options?.startedWithIDs) {
+        for (const item of current) {
+          if (!snapshotIDs.has(item.id)) markPendingRemoved(sessionID, item.id, pendingSeq(item))
+        }
+        pendingOrderSeqs.delete(sessionID)
+      }
+
+      if (!options?.startedWithIDs) return next
+
+      for (const item of current) {
+        if (snapshotIDs.has(item.id)) continue
+        if (options.startedWithIDs.has(item.id)) {
+          markPendingRemoved(sessionID, item.id, pendingSeq(item))
+          continue
+        }
+        const tombstone = tombstoneSeq(sessionID, item.id)
+        if (tombstone !== undefined && pendingSeq(item) <= tombstone) continue
+        next.push(item)
+      }
+
+      if (options.startedOrderSeq !== undefined && orderSeq(sessionID) > options.startedOrderSeq) {
+        return next
+          .map((item, index) => ({ item, index }))
+          .sort(
+            (a, b) =>
+              (currentOrder.get(a.item.id) ?? Number.MAX_SAFE_INTEGER) -
+                (currentOrder.get(b.item.id) ?? Number.MAX_SAFE_INTEGER) || a.index - b.index,
+          )
+          .map(({ item }) => item)
+      }
+
+      return next
+    })
   }
 
   const apply = (event: { type: string; properties?: unknown; durable?: { seq: number } }) => {
@@ -772,12 +862,13 @@ export function createServerSession(client: OpencodeClient, options?: { retry?: 
         return
       }
       case "session.next.prompt.discarded": {
-        const props = event.properties as { sessionID: string; messageID: string }
-        removePending(props.sessionID, props.messageID)
+        const props = event.properties as { timestamp: number; sessionID: string; messageID: string }
+        removePending(props.sessionID, props.messageID, event.durable?.seq ?? props.timestamp)
         return
       }
       case "session.next.prompt.reordered": {
-        const props = event.properties as { sessionID: string; messageIDs: string[] }
+        const props = event.properties as { timestamp: number; sessionID: string; messageIDs: string[] }
+        pendingOrderSeqs.set(props.sessionID, event.durable?.seq ?? props.timestamp)
         setData("pending", props.sessionID, (items = []) => {
           const byID = new Map(items.map((item) => [item.id, item]))
           const next = props.messageIDs.flatMap((id) => {
@@ -791,8 +882,8 @@ export function createServerSession(client: OpencodeClient, options?: { retry?: 
         return
       }
       case "session.next.prompted": {
-        const props = event.properties as { sessionID: string; messageID: string }
-        removePending(props.sessionID, props.messageID)
+        const props = event.properties as { timestamp: number; sessionID: string; messageID: string }
+        removePending(props.sessionID, props.messageID, event.durable?.seq ?? props.timestamp)
         return
       }
       case "message.updated": {
@@ -1142,11 +1233,21 @@ export function createServerSession(client: OpencodeClient, options?: { retry?: 
       },
     },
     pending: {
-      set(sessionID: string, items: SessionInputAdmitted[]) {
-        setData("pending", sessionID, items.slice())
+      set(
+        sessionID: string,
+        items: SessionInputAdmitted[],
+        options?: { startedWithIDs?: ReadonlySet<string>; startedOrderSeq?: number },
+      ) {
+        setPendingSnapshot(sessionID, items, options)
       },
       upsert: upsertPending,
       remove: removePending,
+      orderSeq,
+    },
+    active: {
+      set(sessionIDs: readonly string[]) {
+        setData("active", reconcile(Object.fromEntries(sessionIDs.map((id) => [id, true]))))
+      },
     },
     diff(sessionID: string, options?: { force?: boolean }) {
       touch(sessionID)

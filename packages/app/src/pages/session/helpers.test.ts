@@ -7,6 +7,7 @@ import {
   createSessionTabs,
   focusTerminalById,
   getTabReorderIndex,
+  shouldDeferFollowupResume,
   shouldFocusTerminalOnKeyDown,
   shouldShowFileTree,
 } from "./helpers"
@@ -112,6 +113,14 @@ describe("shouldFocusTerminalOnKeyDown", () => {
   test("keeps plain typing focused on terminal", () => {
     expect(shouldFocusTerminalOnKeyDown(new KeyboardEvent("keydown", { key: "a" }))).toBe(true)
     expect(shouldFocusTerminalOnKeyDown(new KeyboardEvent("keydown", { key: "A", shiftKey: true }))).toBe(true)
+  })
+})
+
+describe("shouldDeferFollowupResume", () => {
+  test("only defers queued follow-ups while a legacy foreground run is busy", () => {
+    expect(shouldDeferFollowupResume({ legacyBusy: true, delivery: "queue" })).toBe(true)
+    expect(shouldDeferFollowupResume({ legacyBusy: true, delivery: "steer" })).toBe(false)
+    expect(shouldDeferFollowupResume({ legacyBusy: false, delivery: "queue" })).toBe(false)
   })
 })
 

@@ -29,6 +29,7 @@ type PendingPrompt = {
 const pending = new Map<string, PendingPrompt>()
 
 export type FollowupDraft = {
+  messageID: string
   sessionID: string
   sessionDirectory: string
   prompt: Prompt
@@ -113,7 +114,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
     }
   }
 
-  const messageID = input.messageID ?? Identifier.ascending("message")
+  const messageID = input.messageID ?? input.draft.messageID
   const { requestParts, optimisticParts } = buildRequestParts({
     prompt: input.draft.prompt,
     context: input.draft.context,
@@ -245,11 +246,14 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       pending.delete(key)
       return Promise.resolve()
     }
-    return sdk()
-      .client.session.abort({
+    return Promise.allSettled([
+      sdk().client.session.abort({
         sessionID,
-      })
-      .catch(() => {})
+      }),
+      sdk().client.v2.session.interrupt({
+        sessionID,
+      }),
+    ]).then(() => {})
   }
 
   const restoreCommentItems = (
@@ -304,8 +308,15 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const text = currentPrompt.map((part) => ("content" in part ? part.content : "")).join("")
     const images = input.imageAttachments().slice()
     const mode = input.mode()
+    const hasStructuredPromptParts = currentPrompt.some((part) => part.type !== "text")
 
-    if (text.trim().length === 0 && images.length === 0 && input.commentCount() === 0) {
+    if (
+      text.trim().length === 0 &&
+      images.length === 0 &&
+      input.commentCount() === 0 &&
+      context.length === 0 &&
+      !hasStructuredPromptParts
+    ) {
       if (input.edit?.()) return
       if (input.working()) void abort()
       return
@@ -410,6 +421,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
     const agent = currentAgent.name
     const draft: FollowupDraft = {
+      messageID: Identifier.ascending("message"),
       sessionID: session.id,
       sessionDirectory,
       prompt: currentPrompt,

@@ -52,8 +52,21 @@ import { BackgroundJob } from "@/background/job"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { makeGlobalNode } from "@opencode-ai/core/effect/app-node"
+import { EventV2 } from "@opencode-ai/core/event"
+import { buildLocationServiceMap, LocationServiceMap } from "@opencode-ai/core/location-services"
 import { AppNodeBuilderV1 } from "./app-node-builder-v1"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
+import { SessionExecution } from "@opencode-ai/core/session/execution"
+import { SessionExecutionLocal } from "@opencode-ai/core/session/execution/local"
+import { SessionPromptInputMaterializer } from "@opencode-ai/core/session/prompt-input-materializer"
+import * as PromptInputMaterializer from "@/session/prompt-input-materializer"
+
+const locationServiceMapV2 = makeGlobalNode({
+  service: LocationServiceMap.Service,
+  layer: buildLocationServiceMap([[EventV2.node, EventV2Bridge.eventNode]]),
+  deps: [],
+})
 
 export const AppLayer = AppNodeBuilderV1.build(
   LayerNode.group([
@@ -106,6 +119,11 @@ export const AppLayer = AppNodeBuilderV1.build(
     ShareNext.node,
     SessionShare.node,
   ]),
+  [
+    [LocationServiceMap.node, locationServiceMapV2],
+    [SessionExecution.node, SessionExecutionLocal.node],
+    [SessionPromptInputMaterializer.node, PromptInputMaterializer.node],
+  ],
 ).pipe(Layer.provideMerge(AppNodeBuilderV1.build(Ripgrep.node)), Layer.provideMerge(Observability.layer))
 
 const rt = ManagedRuntime.make(AppLayer, { memoMap })

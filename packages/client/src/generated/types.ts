@@ -389,16 +389,33 @@ export type SessionsPromptInput = {
       readonly text: string
       readonly files?: ReadonlyArray<{
         readonly uri: string
+        readonly mime?: string
         readonly name?: string
         readonly description?: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
       readonly agents?: ReadonlyArray<{
         readonly name: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
     }
     readonly delivery?: "steer" | "queue" | null
+    readonly agent?: string | null
+    readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null
     readonly resume?: boolean | null
   }["id"]
   readonly prompt: {
@@ -407,16 +424,33 @@ export type SessionsPromptInput = {
       readonly text: string
       readonly files?: ReadonlyArray<{
         readonly uri: string
+        readonly mime?: string
         readonly name?: string
         readonly description?: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
       readonly agents?: ReadonlyArray<{
         readonly name: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
     }
     readonly delivery?: "steer" | "queue" | null
+    readonly agent?: string | null
+    readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null
     readonly resume?: boolean | null
   }["prompt"]
   readonly delivery?: {
@@ -425,34 +459,138 @@ export type SessionsPromptInput = {
       readonly text: string
       readonly files?: ReadonlyArray<{
         readonly uri: string
+        readonly mime?: string
         readonly name?: string
         readonly description?: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
       readonly agents?: ReadonlyArray<{
         readonly name: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
     }
     readonly delivery?: "steer" | "queue" | null
+    readonly agent?: string | null
+    readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null
     readonly resume?: boolean | null
   }["delivery"]
+  readonly agent?: {
+    readonly id?: string | null
+    readonly prompt: {
+      readonly text: string
+      readonly files?: ReadonlyArray<{
+        readonly uri: string
+        readonly mime?: string
+        readonly name?: string
+        readonly description?: string
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
+      }>
+      readonly agents?: ReadonlyArray<{
+        readonly name: string
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
+      }>
+    }
+    readonly delivery?: "steer" | "queue" | null
+    readonly agent?: string | null
+    readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null
+    readonly resume?: boolean | null
+  }["agent"]
+  readonly model?: {
+    readonly id?: string | null
+    readonly prompt: {
+      readonly text: string
+      readonly files?: ReadonlyArray<{
+        readonly uri: string
+        readonly mime?: string
+        readonly name?: string
+        readonly description?: string
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
+      }>
+      readonly agents?: ReadonlyArray<{
+        readonly name: string
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
+      }>
+    }
+    readonly delivery?: "steer" | "queue" | null
+    readonly agent?: string | null
+    readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null
+    readonly resume?: boolean | null
+  }["model"]
   readonly resume?: {
     readonly id?: string | null
     readonly prompt: {
       readonly text: string
       readonly files?: ReadonlyArray<{
         readonly uri: string
+        readonly mime?: string
         readonly name?: string
         readonly description?: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
       readonly agents?: ReadonlyArray<{
         readonly name: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
     }
     readonly delivery?: "steer" | "queue" | null
+    readonly agent?: string | null
+    readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null
     readonly resume?: boolean | null
   }["resume"]
 }
@@ -469,11 +607,25 @@ export type SessionsPromptOutput = {
         readonly mime: string
         readonly name?: string
         readonly description?: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
       readonly agents?: ReadonlyArray<{
         readonly name: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
     }
     readonly delivery: "steer" | "queue"
@@ -486,6 +638,10 @@ export type SessionsPromptOutput = {
 export type SessionsCompactInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 
 export type SessionsCompactOutput = void
+
+export type SessionsResumeInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
+
+export type SessionsResumeOutput = void
 
 export type SessionsWaitInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 
@@ -549,11 +705,25 @@ export type SessionsContextOutput = {
           readonly mime: string
           readonly name?: string
           readonly description?: string
-          readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+          readonly source?: {
+            readonly start: number
+            readonly end: number
+            readonly text: string
+            readonly type?: "resource"
+            readonly clientName?: string
+            readonly uri?: string
+          }
         }>
         readonly agents?: ReadonlyArray<{
           readonly name: string
-          readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+          readonly source?: {
+            readonly start: number
+            readonly end: number
+            readonly text: string
+            readonly type?: "resource"
+            readonly clientName?: string
+            readonly uri?: string
+          }
         }>
         readonly type: "user"
       }
@@ -625,7 +795,14 @@ export type SessionsContextOutput = {
                       readonly mime: string
                       readonly name?: string
                       readonly description?: string
-                      readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+                      readonly source?: {
+                        readonly start: number
+                        readonly end: number
+                        readonly text: string
+                        readonly type?: "resource"
+                        readonly clientName?: string
+                        readonly uri?: string
+                      }
                     }>
                     readonly content: ReadonlyArray<
                       | { readonly type: "text"; readonly text: string }
@@ -677,9 +854,9 @@ export type SessionsContextOutput = {
   >
 }["data"]
 
-export type SessionsPendingInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
+export type SessionsPendingListInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 
-export type SessionsPendingOutput = {
+export type SessionsPendingListOutput = {
   readonly data: ReadonlyArray<{
     readonly admittedSeq: number
     readonly id: string
@@ -691,11 +868,25 @@ export type SessionsPendingOutput = {
         readonly mime: string
         readonly name?: string
         readonly description?: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
       readonly agents?: ReadonlyArray<{
         readonly name: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
     }
     readonly delivery: "steer" | "queue"
@@ -705,7 +896,7 @@ export type SessionsPendingOutput = {
   }>
 }["data"]
 
-export type SessionsUpdateInput = {
+export type SessionsPendingUpdateInput = {
   readonly sessionID: { readonly sessionID: string; readonly messageID: string }["sessionID"]
   readonly messageID: { readonly sessionID: string; readonly messageID: string }["messageID"]
   readonly prompt?: {
@@ -713,13 +904,28 @@ export type SessionsUpdateInput = {
       readonly text: string
       readonly files?: ReadonlyArray<{
         readonly uri: string
+        readonly mime?: string
         readonly name?: string
         readonly description?: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
       readonly agents?: ReadonlyArray<{
         readonly name: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
     } | null
     readonly delivery?: "steer" | "queue" | null
@@ -729,20 +935,35 @@ export type SessionsUpdateInput = {
       readonly text: string
       readonly files?: ReadonlyArray<{
         readonly uri: string
+        readonly mime?: string
         readonly name?: string
         readonly description?: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
       readonly agents?: ReadonlyArray<{
         readonly name: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
     } | null
     readonly delivery?: "steer" | "queue" | null
   }["delivery"]
 }
 
-export type SessionsUpdateOutput = {
+export type SessionsPendingUpdateOutput = {
   readonly data: ReadonlyArray<{
     readonly admittedSeq: number
     readonly id: string
@@ -754,11 +975,25 @@ export type SessionsUpdateOutput = {
         readonly mime: string
         readonly name?: string
         readonly description?: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
       readonly agents?: ReadonlyArray<{
         readonly name: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
     }
     readonly delivery: "steer" | "queue"
@@ -768,12 +1003,12 @@ export type SessionsUpdateOutput = {
   }>
 }["data"]
 
-export type SessionsRemoveInput = {
+export type SessionsPendingRemoveInput = {
   readonly sessionID: { readonly sessionID: string; readonly messageID: string }["sessionID"]
   readonly messageID: { readonly sessionID: string; readonly messageID: string }["messageID"]
 }
 
-export type SessionsRemoveOutput = {
+export type SessionsPendingRemoveOutput = {
   readonly data: ReadonlyArray<{
     readonly admittedSeq: number
     readonly id: string
@@ -785,11 +1020,25 @@ export type SessionsRemoveOutput = {
         readonly mime: string
         readonly name?: string
         readonly description?: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
       readonly agents?: ReadonlyArray<{
         readonly name: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
     }
     readonly delivery: "steer" | "queue"
@@ -799,12 +1048,12 @@ export type SessionsRemoveOutput = {
   }>
 }["data"]
 
-export type SessionsReorderInput = {
+export type SessionsPendingReorderInput = {
   readonly sessionID: { readonly sessionID: string }["sessionID"]
   readonly ids: { readonly ids: ReadonlyArray<string> }["ids"]
 }
 
-export type SessionsReorderOutput = {
+export type SessionsPendingReorderOutput = {
   readonly data: ReadonlyArray<{
     readonly admittedSeq: number
     readonly id: string
@@ -816,11 +1065,25 @@ export type SessionsReorderOutput = {
         readonly mime: string
         readonly name?: string
         readonly description?: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
       readonly agents?: ReadonlyArray<{
         readonly name: string
-        readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+        readonly source?: {
+          readonly start: number
+          readonly end: number
+          readonly text: string
+          readonly type?: "resource"
+          readonly clientName?: string
+          readonly uri?: string
+        }
       }>
     }
     readonly delivery: "steer" | "queue"
@@ -894,14 +1157,32 @@ export type SessionsHistoryOutput = {
               readonly mime: string
               readonly name?: string
               readonly description?: string
-              readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+              readonly source?: {
+                readonly start: number
+                readonly end: number
+                readonly text: string
+                readonly type?: "resource"
+                readonly clientName?: string
+                readonly uri?: string
+              }
             }>
             readonly agents?: ReadonlyArray<{
               readonly name: string
-              readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+              readonly source?: {
+                readonly start: number
+                readonly end: number
+                readonly text: string
+                readonly type?: "resource"
+                readonly clientName?: string
+                readonly uri?: string
+              }
             }>
           }
           readonly delivery: "steer" | "queue"
+          readonly agent?: string
+          readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+          readonly revisionSeq?: number
+          readonly orderSeq?: number
         }
       }
     | {
@@ -921,14 +1202,30 @@ export type SessionsHistoryOutput = {
               readonly mime: string
               readonly name?: string
               readonly description?: string
-              readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+              readonly source?: {
+                readonly start: number
+                readonly end: number
+                readonly text: string
+                readonly type?: "resource"
+                readonly clientName?: string
+                readonly uri?: string
+              }
             }>
             readonly agents?: ReadonlyArray<{
               readonly name: string
-              readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+              readonly source?: {
+                readonly start: number
+                readonly end: number
+                readonly text: string
+                readonly type?: "resource"
+                readonly clientName?: string
+                readonly uri?: string
+              }
             }>
           }
           readonly delivery: "steer" | "queue"
+          readonly agent?: string
+          readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
         }
       }
     | {
@@ -948,11 +1245,25 @@ export type SessionsHistoryOutput = {
               readonly mime: string
               readonly name?: string
               readonly description?: string
-              readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+              readonly source?: {
+                readonly start: number
+                readonly end: number
+                readonly text: string
+                readonly type?: "resource"
+                readonly clientName?: string
+                readonly uri?: string
+              }
             }>
             readonly agents?: ReadonlyArray<{
               readonly name: string
-              readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+              readonly source?: {
+                readonly start: number
+                readonly end: number
+                readonly text: string
+                readonly type?: "resource"
+                readonly clientName?: string
+                readonly uri?: string
+              }
             }>
           }
           readonly delivery: "steer" | "queue"
@@ -1399,14 +1710,32 @@ export type SessionsEventsOutput =
             readonly mime: string
             readonly name?: string
             readonly description?: string
-            readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+            readonly source?: {
+              readonly start: number
+              readonly end: number
+              readonly text: string
+              readonly type?: "resource"
+              readonly clientName?: string
+              readonly uri?: string
+            }
           }>
           readonly agents?: ReadonlyArray<{
             readonly name: string
-            readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+            readonly source?: {
+              readonly start: number
+              readonly end: number
+              readonly text: string
+              readonly type?: "resource"
+              readonly clientName?: string
+              readonly uri?: string
+            }
           }>
         }
         readonly delivery: "steer" | "queue"
+        readonly agent?: string
+        readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+        readonly revisionSeq?: number
+        readonly orderSeq?: number
       }
     }
   | {
@@ -1426,14 +1755,30 @@ export type SessionsEventsOutput =
             readonly mime: string
             readonly name?: string
             readonly description?: string
-            readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+            readonly source?: {
+              readonly start: number
+              readonly end: number
+              readonly text: string
+              readonly type?: "resource"
+              readonly clientName?: string
+              readonly uri?: string
+            }
           }>
           readonly agents?: ReadonlyArray<{
             readonly name: string
-            readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+            readonly source?: {
+              readonly start: number
+              readonly end: number
+              readonly text: string
+              readonly type?: "resource"
+              readonly clientName?: string
+              readonly uri?: string
+            }
           }>
         }
         readonly delivery: "steer" | "queue"
+        readonly agent?: string
+        readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
       }
     }
   | {
@@ -1453,11 +1798,25 @@ export type SessionsEventsOutput =
             readonly mime: string
             readonly name?: string
             readonly description?: string
-            readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+            readonly source?: {
+              readonly start: number
+              readonly end: number
+              readonly text: string
+              readonly type?: "resource"
+              readonly clientName?: string
+              readonly uri?: string
+            }
           }>
           readonly agents?: ReadonlyArray<{
             readonly name: string
-            readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+            readonly source?: {
+              readonly start: number
+              readonly end: number
+              readonly text: string
+              readonly type?: "resource"
+              readonly clientName?: string
+              readonly uri?: string
+            }
           }>
         }
         readonly delivery: "steer" | "queue"
@@ -1874,11 +2233,25 @@ export type SessionsMessageOutput = {
           readonly mime: string
           readonly name?: string
           readonly description?: string
-          readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+          readonly source?: {
+            readonly start: number
+            readonly end: number
+            readonly text: string
+            readonly type?: "resource"
+            readonly clientName?: string
+            readonly uri?: string
+          }
         }>
         readonly agents?: ReadonlyArray<{
           readonly name: string
-          readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+          readonly source?: {
+            readonly start: number
+            readonly end: number
+            readonly text: string
+            readonly type?: "resource"
+            readonly clientName?: string
+            readonly uri?: string
+          }
         }>
         readonly type: "user"
       }
@@ -1950,7 +2323,14 @@ export type SessionsMessageOutput = {
                       readonly mime: string
                       readonly name?: string
                       readonly description?: string
-                      readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+                      readonly source?: {
+                        readonly start: number
+                        readonly end: number
+                        readonly text: string
+                        readonly type?: "resource"
+                        readonly clientName?: string
+                        readonly uri?: string
+                      }
                     }>
                     readonly content: ReadonlyArray<
                       | { readonly type: "text"; readonly text: string }
@@ -2046,11 +2426,25 @@ export type MessagesListOutput = {
           readonly mime: string
           readonly name?: string
           readonly description?: string
-          readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+          readonly source?: {
+            readonly start: number
+            readonly end: number
+            readonly text: string
+            readonly type?: "resource"
+            readonly clientName?: string
+            readonly uri?: string
+          }
         }>
         readonly agents?: ReadonlyArray<{
           readonly name: string
-          readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+          readonly source?: {
+            readonly start: number
+            readonly end: number
+            readonly text: string
+            readonly type?: "resource"
+            readonly clientName?: string
+            readonly uri?: string
+          }
         }>
         readonly type: "user"
       }
@@ -2122,7 +2516,14 @@ export type MessagesListOutput = {
                       readonly mime: string
                       readonly name?: string
                       readonly description?: string
-                      readonly source?: { readonly start: number; readonly end: number; readonly text: string }
+                      readonly source?: {
+                        readonly start: number
+                        readonly end: number
+                        readonly text: string
+                        readonly type?: "resource"
+                        readonly clientName?: string
+                        readonly uri?: string
+                      }
                     }>
                     readonly content: ReadonlyArray<
                       | { readonly type: "text"; readonly text: string }

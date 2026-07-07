@@ -15,16 +15,21 @@ type FollowupItem = {
 export function SessionFollowupDock(props: {
   items: FollowupItem[]
   mutating?: string
+  resumable?: boolean
+  disabled?: boolean
+  editDisabled?: boolean
   onDelivery: (id: string, delivery: Delivery) => void
   onEdit: (id: string) => void
   onDelete: (id: string) => void
   onReorder: (id: string, direction: "up" | "down") => void
+  onResume: () => void
 }) {
   const language = useLanguage()
   const lane = (delivery: Delivery) => createMemo(() => props.items.filter((item) => item.delivery === delivery))
   const steer = lane("steer")
   const queue = lane("queue")
-  const disabled = () => !!props.mutating
+  const disabled = () => !!props.mutating || !!props.disabled
+  const editDisabled = () => disabled() || !!props.editDisabled
 
   const Lane = (input: { title: string; delivery: Delivery; items: () => FollowupItem[] }) => (
     <Show when={input.items().length}>
@@ -70,7 +75,7 @@ export function SessionFollowupDock(props: {
                 size="normal"
                 variant="ghost"
                 class="disabled:opacity-40"
-                disabled={disabled()}
+                disabled={editDisabled()}
                 aria-label={language.t("session.followupDock.edit")}
                 onClick={() => props.onEdit(item.id)}
               />
@@ -99,6 +104,13 @@ export function SessionFollowupDock(props: {
         "border-bottom-right-radius": 0,
       }}
     >
+      <Show when={props.resumable}>
+        <div class="flex items-center justify-end border-b border-border-weak-base px-3 py-2">
+          <Button size="small" variant="secondary" disabled={disabled()} onClick={props.onResume}>
+            Resume
+          </Button>
+        </div>
+      </Show>
       <div class="max-h-56 overflow-y-auto pb-7 [scrollbar-gutter:stable]" style={{ "scrollbar-width": "thin" }}>
         <Lane title="STEER" delivery="steer" items={steer} />
         <Lane title="QUEUE" delivery="queue" items={queue} />

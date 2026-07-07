@@ -151,6 +151,44 @@ describe("HttpApiCodegen.generate", () => {
     expect(contract.groups[0]?.endpoints.map((endpoint) => endpoint.operation.name)).toEqual(["listRequests", "list"])
   })
 
+  test("nests dotted public endpoint names", () => {
+    const source = HttpApi.make("test").add(
+      HttpApiGroup.make("server.session")
+        .add(
+          HttpApiEndpoint.get("session.pending.list", "/session/:sessionID/pending", {
+            params: { sessionID: Schema.String },
+            success: Schema.String,
+          }),
+        )
+        .add(
+          HttpApiEndpoint.post("session.pending.update", "/session/:sessionID/pending/:messageID", {
+            params: { sessionID: Schema.String, messageID: Schema.String },
+            success: Schema.String,
+          }),
+        ),
+    )
+    const contract = compileContract(source, {
+      groupNames: { "server.session": "sessions" },
+      endpointNames: {
+        "session.pending.list": "pending.list",
+        "session.pending.update": "pending.update",
+      },
+    })
+    const promise = emitPromise(contract).files.find((file) => file.path === "client.ts")?.content
+    const effect = emitEffectImported(contract, {
+      module: "@example/api",
+      endpoints: {
+        "sessions.session.pending.list": "PendingList",
+        "sessions.session.pending.update": "PendingUpdate",
+      },
+    }).files.find((file) => file.path === "client.ts")?.content
+
+    expect(promise).toContain('"sessions": { "pending": { "list":')
+    expect(promise).toContain('"update":')
+    expect(effect).toContain('const adaptGroup0 = (raw: RawClient["server.session"]) => ({ "pending": { "list":')
+    expect(effect).toContain('"update": Endpoint0_1(raw)')
+  })
+
   test("omits custom transport endpoints", () => {
     const source = HttpApi.make("test").add(
       HttpApiGroup.make("server.pty")
