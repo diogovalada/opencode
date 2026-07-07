@@ -3,6 +3,8 @@ import { Agent } from "@/agent/agent"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { Command } from "@/command"
+import { SessionV2 } from "@opencode-ai/core/session"
+import { SessionExecution } from "@opencode-ai/core/session/execution"
 import { Permission } from "@/permission"
 import { SessionShare } from "@/share/session"
 import { Session } from "@/session/session"
@@ -44,6 +46,20 @@ const tryParseJson = (text: string) =>
     try: () => JSON.parse(text) as unknown,
     catch: () => new HttpApiError.BadRequest({}),
   })
+
+export const abortSessionExecution = Effect.fn("SessionHttpApi.abortSessionExecution")(function* (input: {
+  sessionID: SessionID
+  prompt: Pick<SessionPrompt.Interface, "cancel">
+}) {
+  yield* input.prompt.cancel(input.sessionID)
+  const session = yield* Effect.serviceOption(SessionV2.Service)
+  if (Option.isSome(session)) yield* session.value.interrupt(SessionV2.ID.make(input.sessionID))
+  else {
+    const execution = yield* Effect.serviceOption(SessionExecution.Service)
+    if (Option.isSome(execution)) yield* execution.value.interrupt(input.sessionID)
+  }
+  return true
+})
 
 export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", (handlers) =>
   Effect.gen(function* () {
@@ -230,8 +246,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const abort = Effect.fn("SessionHttpApi.abort")(function* (ctx: { params: { sessionID: SessionID } }) {
-      yield* promptSvc.cancel(ctx.params.sessionID)
-      return true
+      return yield* abortSessionExecution({ sessionID: ctx.params.sessionID, prompt: promptSvc })
     })
 
     const init = Effect.fn("SessionHttpApi.init")(function* (ctx: {

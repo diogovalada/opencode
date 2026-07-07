@@ -65,7 +65,15 @@ import {
   createSessionComposerRegionController,
   SessionComposerRegion,
 } from "@/pages/session/composer"
-import { createOpenReviewFile, createSessionTabs, createSizing, shouldShowFileTree } from "@/pages/session/helpers"
+import {
+  createOpenReviewFile,
+  createSessionTabs,
+  createSizing,
+  focusTerminalById,
+  shouldDeferFollowupResume,
+  shouldFocusTerminalOnKeyDown,
+  shouldShowFileTree,
+} from "@/pages/session/helpers"
 import { MessageTimeline } from "@/pages/session/timeline/message-timeline"
 import { createTimelineModel } from "@/pages/session/timeline/model"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
@@ -94,7 +102,6 @@ type FollowupEdit = {
   id: string
   prompt: Prompt
   context: FollowupDraft["context"]
-  original: DurablePrompt
 }
 const emptyPendingInputs: SessionInputAdmitted[] = []
 
@@ -388,6 +395,10 @@ export default function Page() {
     sessionID: () => params.id,
     queryOptions: serverSync().queryOptions,
   })
+  const composerHasDraft = createMemo(() => {
+    prompt.capture()
+    return prompt.dirty() || prompt.context.items().length > 0
+  })
 
   const workspaceTabs = createMemo(() => layout.tabs(workspaceKey))
   const sessionPanelKey = createMemo(() => (params.id ? `${serverSDK().scope}\0${params.id}` : undefined))
@@ -549,9 +560,13 @@ export default function Page() {
 
   const [followup, setFollowup] = createStore<{
     edit: Record<string, FollowupEdit | undefined>
+    deferredResume: Record<string, true | undefined>
+    resuming: Record<string, true | undefined>
     mutating?: string
   }>({
     edit: {},
+    deferredResume: {},
+    resuming: {},
   })
 
   createComputed((prev) => {
@@ -946,6 +961,12 @@ export default function Page() {
     if (activeElement === inputRef) {
       if (event.key === "Escape") inputRef?.blur()
       return
+    }
+
+    // Prefer the open terminal over the composer when it can take focus.
+    if (view().terminal.opened()) {
+      const id = terminal.active()
+      if (id && shouldFocusTerminalOnKeyDown(event) && focusTerminalById(id)) return
     }
 
     const key = scrollKey(event)
@@ -1604,25 +1625,95 @@ export default function Page() {
     target.session.remember({ ...session, revert: next })
   }
 
-  const busy = (sessionID: string) => sync().data.session_working(sessionID)
+  const busy = (sessionID: string) => sync().data.session_working(sessionID) || !!followup.resuming[sessionID]
+  const legacyBusy = (sessionID: string) => (sync().data.session_status[sessionID]?.type ?? "idle") !== "idle"
+  const clearDeferredFollowupResume = (sessionID: string) =>
+    setFollowup("deferredResume", (state) => {
+      const next = { ...state }
+      delete next[sessionID]
+      return next
+    })
+  const clearFollowupResuming = (sessionID: string) =>
+    setFollowup("resuming", (state) => {
+      const next = { ...state }
+      delete next[sessionID]
+      return next
+    })
+  const startFollowupResumeProjection = (sessionID: string) => {
+    setFollowup("resuming", sessionID, true)
+    window.setTimeout(() => {
+      if (!sync().data.session_working(sessionID)) clearFollowupResuming(sessionID)
+    }, 5_000)
+  }
+
+  createEffect(() => {
+    for (const sessionID of Object.keys(followup.deferredResume)) {
+      if (followup.edit[sessionID]) continue
+      if (legacyBusy(sessionID)) continue
+      if (busy(sessionID)) continue
+      clearDeferredFollowupResume(sessionID)
+      if ((serverSync().session.data.pending[sessionID] ?? []).length === 0) continue
+      startFollowupResumeProjection(sessionID)
+      void sdk()
+        .client.v2.session.resume({ sessionID })
+        .then(() => queryClient.invalidateQueries({ queryKey: activeQueryKey() }))
+        .catch((err) => {
+          clearFollowupResuming(sessionID)
+          fail(err)
+        })
+    }
+  })
+
+  const activeQuery = createQuery(() => ({
+    queryKey: ["session-active", serverSDK().scope] as const,
+    queryFn: () =>
+      sdk()
+        .client.v2.session.active()
+        .then((result) => Object.keys(result.data?.data ?? {})),
+    refetchInterval: 1_000,
+  }))
+  const activeQueryKey = () => ["session-active", serverSDK().scope] as const
+
+  createEffect(() => {
+    const active = activeQuery.data
+    if (!active) return
+    serverSync().session.active.set(active)
+    const activeSet = new Set(active)
+    for (const sessionID of Object.keys(followup.resuming)) {
+      if (activeSet.has(sessionID) || (serverSync().session.data.pending[sessionID] ?? []).length === 0) {
+        clearFollowupResuming(sessionID)
+      }
+    }
+  })
 
   const pendingKey = (sessionID: string | undefined) => ["session-pending", serverSDK().scope, sessionID ?? ""] as const
+  const pendingSnapshotBase = (sessionID: string) => ({
+    startedWithIDs: new Set((serverSync().session.data.pending[sessionID] ?? []).map((item) => item.id)),
+    startedOrderSeq: serverSync().session.pending.orderSeq(sessionID),
+  })
   const pendingQuery = createQuery(() => {
     const sessionID = params.id
     return {
       queryKey: pendingKey(sessionID),
       enabled: !!sessionID,
       queryFn: sessionID
-        ? () => sdk().client.v2.session.pending({ sessionID }).then((result) => result.data?.data ?? [])
+        ? async () => {
+            const base = pendingSnapshotBase(sessionID)
+            const result = await sdk().client.v2.session.pending.list({ sessionID })
+            return { items: result.data?.data ?? [], ...base }
+          }
         : skipToken,
     }
   })
 
   createEffect(() => {
     const sessionID = params.id
-    const items = pendingQuery.data
-    if (!sessionID || !items) return
-    serverSync().session.pending.set(sessionID, items)
+    const snapshot = pendingQuery.data
+    if (!sessionID || !snapshot) return
+    serverSync().session.pending.set(sessionID, snapshot.items, {
+      startedWithIDs: snapshot.startedWithIDs,
+      startedOrderSeq: snapshot.startedOrderSeq,
+    })
   })
 
   const pendingInputs = createMemo(() => {
@@ -1661,17 +1752,27 @@ export default function Page() {
     pendingInputs().map((item) => ({ id: item.id, text: pendingPromptText(item.prompt), delivery: item.delivery })),
   )
 
-  const applyPendingSnapshot = (sessionID: string, result: { data?: { data?: SessionInputAdmitted[] } }) => {
+  const applyPendingSnapshot = (
+    sessionID: string,
+    result: { data?: { data?: SessionInputAdmitted[] } },
+    base: ReturnType<typeof pendingSnapshotBase>,
+  ) => {
     const items = result.data?.data
     if (!items) {
       void queryClient.invalidateQueries({ queryKey: pendingKey(sessionID) })
       return
     }
-    serverSync().session.pending.set(sessionID, items)
+    serverSync().session.pending.set(sessionID, items, base)
   }
 
-  const runFollowupMutation = async (key: string, task: () => Promise<void>) => {
+  const runFollowupMutation = async (
+    key: string,
+    task: () => Promise<void>,
+    options?: { allowDuringEdit?: boolean },
+  ) => {
     if (followup.mutating) return false
+    const sessionID = params.id
+    if (!options?.allowDuringEdit && sessionID && followup.edit[sessionID]) return false
     setFollowup("mutating", key)
     try {
       await task()
@@ -1684,35 +1785,70 @@ export default function Page() {
     }
   }
 
+  const resumeFollowups = () => {
+    const sessionID = params.id
+    if (!sessionID) return
+    void runFollowupMutation("resume", async () => {
+      startFollowupResumeProjection(sessionID)
+      try {
+        await sdk().client.v2.session.resume({ sessionID })
+        await queryClient.invalidateQueries({ queryKey: activeQueryKey() })
+      } catch (err) {
+        clearFollowupResuming(sessionID)
+        throw err
+      }
+    })
+  }
+
   const admitFollowup = (draft: FollowupDraft, delivery: FollowupDelivery) =>
     runFollowupMutation("submit", async () => {
+      const deferResume = shouldDeferFollowupResume({ legacyBusy: legacyBusy(draft.sessionID), delivery })
       const result = await sdk().client.v2.session.prompt({
         sessionID: draft.sessionID,
+        id: draft.messageID,
         prompt: followupDraftToPromptInput(draft),
         delivery,
+        agent: draft.agent,
+        model: {
+          providerID: draft.model.providerID,
+          id: draft.model.modelID,
+          ...(draft.variant === undefined ? {} : { variant: draft.variant }),
+        },
+        // Queue follow-ups wait for the legacy web runner to yield. Steer
+        // follow-ups wake V2 immediately so the active turn can consume them at
+        // the next safe continuation boundary.
+        resume: deferResume ? false : undefined,
       })
       const admitted = result.data?.data
       if (admitted) serverSync().session.pending.upsert(admitted)
+      if (deferResume) setFollowup("deferredResume", draft.sessionID, true)
+      await queryClient.invalidateQueries({ queryKey: pendingKey(draft.sessionID) })
+      await queryClient.invalidateQueries({ queryKey: activeQueryKey() })
     })
 
-  const durablePromptToEdit = (item: SessionInputAdmitted): FollowupEdit => ({
-    id: item.id,
-    prompt: [{ type: "text", content: item.prompt.text, start: 0, end: item.prompt.text.length }],
-    context: [],
-    original: item.prompt,
-  })
-
-  const preserveOriginalAttachments = (promptInput: ReturnType<typeof followupDraftToPromptInput>, original: DurablePrompt) => {
-    if (!promptInput.files?.length && original.files?.length) {
-      promptInput.files = original.files.map((file) => ({
-        uri: file.uri,
-        name: file.name,
-        description: file.description,
-        source: file.source,
-      }))
-    }
-    if (!promptInput.agents?.length && original.agents?.length) {
-      promptInput.agents = original.agents.map((agent) => ({ name: agent.name, source: agent.source }))
+  const durablePromptToEdit = (item: SessionInputAdmitted): FollowupEdit => {
+    const textEnd = item.prompt.text.length
+    const files: Prompt = (item.prompt.files ?? []).map((file) => ({
+      type: "file",
+      content: file.source?.text ?? "",
+      start: file.source?.start ?? textEnd,
+      end: file.source?.end ?? textEnd,
+      path: file.name ?? file.uri,
+      filename: file.name,
+      url: file.uri,
+      mime: file.mime,
+    }))
+    const agents: Prompt = (item.prompt.agents ?? []).map((agent) => ({
+      type: "agent",
+      content: agent.source?.text ?? "",
+      start: agent.source?.start ?? textEnd,
+      end: agent.source?.end ?? textEnd,
+      name: agent.name,
+    }))
+    return {
+      id: item.id,
+      prompt: [{ type: "text", content: item.prompt.text, start: 0, end: textEnd }, ...files, ...agents],
+      context: [],
     }
   }
 
@@ -1720,6 +1856,8 @@ export default function Page() {
     const sessionID = params.id
     if (!sessionID) return
     if (followup.mutating) return
+    if (followup.edit[sessionID]) return
+    if (composerHasDraft()) return
 
     const item = pendingInputs().find((entry) => entry.id === id)
     if (!item) return
@@ -1746,25 +1884,30 @@ export default function Page() {
     const edit = followup.edit[sessionID]
     if (!edit || edit.id !== input.id) return false
 
-    return runFollowupMutation(input.id, async () => {
-      const promptInput = followupDraftToPromptInput(input.draft)
-      preserveOriginalAttachments(promptInput, edit.original)
-      const result = await sdk().client.v2.session.pending2.update({
-        sessionID,
-        messageID: input.id,
-        prompt: promptInput,
-      })
-      applyPendingSnapshot(sessionID, result)
-      setFollowup("edit", sessionID, undefined)
-    })
+    return runFollowupMutation(
+      input.id,
+      async () => {
+        const base = pendingSnapshotBase(sessionID)
+        const promptInput = followupDraftToPromptInput(input.draft)
+        const result = await sdk().client.v2.session.pending.update({
+          sessionID,
+          messageID: input.id,
+          prompt: promptInput,
+        })
+        applyPendingSnapshot(sessionID, result, base)
+        setFollowup("edit", sessionID, undefined)
+      },
+      { allowDuringEdit: true },
+    )
   }
 
   const changeFollowupDelivery = (id: string, delivery: FollowupDelivery) => {
     const sessionID = params.id
     if (!sessionID) return
     void runFollowupMutation(id, async () => {
-      const result = await sdk().client.v2.session.pending2.update({ sessionID, messageID: id, delivery })
-      applyPendingSnapshot(sessionID, result)
+      const base = pendingSnapshotBase(sessionID)
+      const result = await sdk().client.v2.session.pending.update({ sessionID, messageID: id, delivery })
+      applyPendingSnapshot(sessionID, result, base)
     })
   }
 
@@ -1772,8 +1915,9 @@ export default function Page() {
     const sessionID = params.id
     if (!sessionID) return
     void runFollowupMutation(id, async () => {
-      const result = await sdk().client.v2.session.pending2.remove({ sessionID, messageID: id })
-      applyPendingSnapshot(sessionID, result)
+      const base = pendingSnapshotBase(sessionID)
+      const result = await sdk().client.v2.session.pending.remove({ sessionID, messageID: id })
+      applyPendingSnapshot(sessionID, result, base)
       setFollowup("edit", sessionID, (edit) => (edit?.id === id ? undefined : edit))
     })
   }
@@ -1794,16 +1938,19 @@ export default function Page() {
     const queue = item.delivery === "queue" ? nextLane : items.filter((entry) => entry.delivery === "queue")
     const ids = [...steer, ...queue].map((entry) => entry.id)
     void runFollowupMutation(id, async () => {
-      const result = await sdk().client.v2.session.pending2.reorder({ sessionID, ids })
-      applyPendingSnapshot(sessionID, result)
+      const base = pendingSnapshotBase(sessionID)
+      const result = await sdk().client.v2.session.pending.reorder({ sessionID, ids })
+      applyPendingSnapshot(sessionID, result, base)
     })
   }
 
   const halt = (sessionID: string) =>
     busy(sessionID)
-      ? sdk()
+      ? (clearDeferredFollowupResume(sessionID),
+        clearFollowupResuming(sessionID),
+        sdk()
           .client.session.abort({ sessionID })
-          .catch(() => {})
+          .catch(() => {}))
       : Promise.resolve()
 
   const revertMutation = useMutation(() => ({
@@ -1974,10 +2121,14 @@ export default function Page() {
           ? {
               items: followupDock(),
               mutating: followup.mutating,
+              disabled: !!editingFollowup(),
+              editDisabled: composerHasDraft(),
+              resumable: !!params.id && followupDock().length > 0 && !busy(params.id) && !editingFollowup(),
               onDelivery: changeFollowupDelivery,
               onEdit: editFollowup,
               onDelete: deleteFollowup,
               onReorder: reorderFollowup,
+              onResume: resumeFollowups,
             }
           : undefined,
       revert: () =>
@@ -2027,6 +2178,8 @@ export default function Page() {
             followupDelivery={followupDelivery}
             onFollowup={admitFollowup}
             onAbort={() => {
+              const sessionID = params.id
+              if (sessionID) clearDeferredFollowupResume(sessionID)
               clearFollowupEdit()
             }}
           />

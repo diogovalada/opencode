@@ -12,7 +12,7 @@ import type { MessageID, PartID, SessionV1 } from "../v1/session"
 import { WorkspaceV2 } from "../workspace"
 import { Timestamps } from "../database/schema.sql"
 import type { SystemContext } from "../system-context/index"
-import { AgentV2 } from "../agent"
+import type { ModelV2 } from "../model"
 import type { Revert } from "@opencode-ai/schema/revert"
 
 type SessionMessageData = Omit<(typeof SessionMessage.Message)["Encoded"], "type" | "id">
@@ -146,7 +146,10 @@ export const SessionInputTable = sqliteTable(
       .notNull()
       .references(() => SessionTable.id, { onDelete: "cascade" }),
     prompt: text({ mode: "json" }).notNull().$type<Prompt>(),
+    input_fingerprint: text(),
     delivery: text().$type<SessionInput.Delivery>().notNull(),
+    agent: text(),
+    model: text({ mode: "json" }).$type<ModelV2.Ref>(),
     admitted_seq: integer().notNull(),
     revision_seq: integer().notNull(),
     order_seq: integer().notNull(),

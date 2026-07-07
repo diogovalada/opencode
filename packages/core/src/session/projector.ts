@@ -208,7 +208,7 @@ function insertMessage(db: DatabaseService, event: SessionEvent.Event, message: 
     .pipe(Effect.orDie)
 }
 
-const layer = Layer.effectDiscard(
+export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const events = yield* EventV2.Service
     const { db } = yield* Database.Service
@@ -357,7 +357,21 @@ const layer = Layer.effectDiscard(
           delivery: event.data.delivery,
           timeCreated: event.data.timestamp,
           promotedSeq: event.durable.seq,
+          expectedRevisionSeq: event.data.revisionSeq,
+          expectedOrderSeq: event.data.orderSeq,
         })
+        if (event.data.agent !== undefined || event.data.model !== undefined) {
+          yield* db
+            .update(SessionTable)
+            .set({
+              ...(event.data.agent === undefined ? {} : { agent: event.data.agent }),
+              ...(event.data.model === undefined ? {} : { model: event.data.model }),
+              time_updated: DateTime.toEpochMillis(event.data.timestamp),
+            })
+            .where(eq(SessionTable.id, event.data.sessionID))
+            .run()
+            .pipe(Effect.orDie)
+        }
         yield* run(db, event)
       }),
     )
@@ -370,6 +384,9 @@ const layer = Layer.effectDiscard(
           sessionID: event.data.sessionID,
           prompt: event.data.prompt,
           delivery: event.data.delivery,
+          agent: event.data.agent,
+          model: event.data.model,
+          inputFingerprint: event.data.inputFingerprint,
           timeCreated: event.data.timestamp,
         })
       }),
@@ -383,6 +400,7 @@ const layer = Layer.effectDiscard(
           sessionID: event.data.sessionID,
           prompt: event.data.prompt,
           delivery: event.data.delivery,
+          inputFingerprint: event.data.inputFingerprint,
         })
       }),
     )
@@ -397,9 +415,13 @@ const layer = Layer.effectDiscard(
       }),
     )
     yield* events.project(SessionEvent.PromptReordered, (event) =>
-      SessionInput.projectReordered(db, {
-        sessionID: event.data.sessionID,
-        ids: event.data.messageIDs,
+      Effect.gen(function* () {
+        if (event.durable === undefined) return yield* Effect.die("Durable Session event is missing aggregate sequence")
+        yield* SessionInput.projectReordered(db, {
+          revisionSeq: event.durable.seq,
+          sessionID: event.data.sessionID,
+          ids: event.data.messageIDs,
+        })
       }),
     )
     yield* events.project(SessionEvent.ContextUpdated, (event) => run(db, event))

@@ -308,7 +308,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     const parts = sync().data.part[message.id]
 
     if (sync().data.session_working(sessionID)) {
-      await client.session.abort({ sessionID }).catch(() => {})
+      await Promise.allSettled([client.session.abort({ sessionID }), client.v2.session.interrupt({ sessionID })])
     }
 
     await runCommand({

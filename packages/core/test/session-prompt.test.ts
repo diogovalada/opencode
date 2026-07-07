@@ -11,11 +11,14 @@ import { Project } from "@opencode-ai/core/project"
 import { ProjectTable } from "@opencode-ai/core/project/sql"
 import { AbsolutePath } from "@opencode-ai/core/schema"
 import { SessionV2 } from "@opencode-ai/core/session"
+import { ModelV2 } from "@opencode-ai/core/model"
+import { ProviderV2 } from "@opencode-ai/core/provider"
 import { Prompt } from "@opencode-ai/core/session/prompt"
 import { SessionMessage } from "@opencode-ai/core/session/message"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
 import { SessionExecution } from "@opencode-ai/core/session/execution"
 import { SessionInput } from "@opencode-ai/core/session/input"
+import { SessionPromptInputMaterializer } from "@opencode-ai/core/session/prompt-input-materializer"
 import { SessionInputTable, SessionMessageTable, SessionTable } from "@opencode-ai/core/session/sql"
 import { SessionStore } from "@opencode-ai/core/session/store"
 import { testEffect } from "./lib/effect"
@@ -46,6 +49,26 @@ const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([Database.node, EventV2.node, SessionProjector.node, SessionStore.node, SessionV2.node]),
     [[SessionExecution.node, execution]],
+  ),
+)
+let mutableMaterializeCount = 0
+const mutableMaterializer = Layer.succeed(
+  SessionPromptInputMaterializer.Service,
+  SessionPromptInputMaterializer.Service.of({
+    materialize: (input) =>
+      Effect.sync(() => ({
+        ...input,
+        text: `${input.text} materialized-${++mutableMaterializeCount}`,
+      })),
+  }),
+)
+const itWithMutableMaterializer = testEffect(
+  AppNodeBuilder.build(
+    LayerNode.group([Database.node, EventV2.node, SessionProjector.node, SessionStore.node, SessionV2.node]),
+    [
+      [SessionExecution.node, execution],
+      [SessionPromptInputMaterializer.node, mutableMaterializer],
+    ],
   ),
 )
 const sessionID = SessionV2.ID.make("ses_prompt_test")
@@ -140,6 +163,78 @@ describe("SessionV2.prompt", () => {
     }),
   )
 
+  it.effect("demotes pending steers to the front of queue on interruption", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      interruptCalls.length = 0
+
+      const queued = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "queued" }),
+        delivery: "queue",
+        resume: false,
+      })
+      const steer1 = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "steer 1" }),
+        delivery: "steer",
+        resume: false,
+      })
+      const steer2 = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "steer 2" }),
+        delivery: "steer",
+        resume: false,
+      })
+
+      expect(yield* session.pending(sessionID)).toMatchObject([
+        { id: queued.id, delivery: "queue" },
+        { id: steer1.id, delivery: "steer" },
+        { id: steer2.id, delivery: "steer" },
+      ])
+
+      activeSessions.add(sessionID)
+      yield* session.interrupt(sessionID)
+
+      expect(interruptCalls).toEqual([sessionID])
+      expect(yield* session.pending(sessionID)).toMatchObject([
+        { id: steer1.id, delivery: "queue" },
+        { id: steer2.id, delivery: "queue" },
+        { id: queued.id, delivery: "queue" },
+      ])
+    }).pipe(Effect.ensuring(Effect.sync(() => activeSessions.clear()))),
+  )
+
+  it.effect("does not demote pending steers when interrupting an idle session", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      interruptCalls.length = 0
+
+      const queued = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "queued" }),
+        delivery: "queue",
+        resume: false,
+      })
+      const steer = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "steer" }),
+        delivery: "steer",
+        resume: false,
+      })
+
+      yield* session.interrupt(sessionID)
+
+      expect(interruptCalls).toEqual([sessionID])
+      expect(yield* session.pending(sessionID)).toMatchObject([
+        { id: queued.id, delivery: "queue" },
+        { id: steer.id, delivery: "steer" },
+      ])
+    }),
+  )
+
   it.effect("durably admits one user message before transcript promotion", () =>
     Effect.gen(function* () {
       yield* setup
@@ -159,6 +254,50 @@ describe("SessionV2.prompt", () => {
         prompt: { text: "Fix the failing tests" },
         delivery: "steer",
       })
+    }),
+  )
+
+  it.effect("applies pending prompt model and agent only when the prompt is promoted", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const { db } = yield* Database.Service
+      const events = yield* EventV2.Service
+      const session = yield* SessionV2.Service
+      const model = {
+        providerID: ProviderV2.ID.make("provider"),
+        id: ModelV2.ID.make("model"),
+        variant: ModelV2.VariantID.make("high"),
+      }
+
+      const queued = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "Run with selected model" }),
+        delivery: "queue",
+        agent: "plan",
+        model,
+        resume: false,
+      })
+      const before = yield* db
+        .select({ agent: SessionTable.agent, model: SessionTable.model })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, sessionID))
+        .get()
+        .pipe(Effect.orDie)
+
+      expect(before?.agent).toBeNull()
+      expect(before?.model).toBeNull()
+
+      yield* SessionInput.promoteNextQueued(db, events, sessionID)
+      const after = yield* db
+        .select({ agent: SessionTable.agent, model: SessionTable.model })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, sessionID))
+        .get()
+        .pipe(Effect.orDie)
+
+      expect(after?.agent).toBe("plan")
+      expect(after?.model).toEqual(model)
+      expect(yield* admitted(queued.id)).toHaveProperty("promotedSeq")
     }),
   )
 
@@ -224,6 +363,84 @@ describe("SessionV2.prompt", () => {
     }),
   )
 
+  it.effect("returns a typed not-found error when a stale pending update loses its projection race", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const events = yield* EventV2.Service
+      const session = yield* SessionV2.Service
+      const queued = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "Original queue" }),
+        delivery: "queue",
+        resume: false,
+      })
+      yield* events.project(SessionEvent.PromptUpdated, () =>
+        Effect.die(new SessionInput.LifecycleConflict({ id: queued.id })),
+      )
+
+      const error = yield* session
+        .updatePending({
+          sessionID,
+          messageID: queued.id,
+          prompt: Prompt.make({ text: "Edited" }),
+        })
+        .pipe(Effect.flip)
+
+      expect(error._tag).toBe("Session.MessageNotFoundError")
+      expect(yield* eventCount("session.next.prompt.updated.v1")).toBe(0)
+    }),
+  )
+
+  it.effect("returns a typed not-found error when a stale pending discard loses its projection race", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const events = yield* EventV2.Service
+      const session = yield* SessionV2.Service
+      const queued = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "Original queue" }),
+        delivery: "queue",
+        resume: false,
+      })
+      yield* events.project(SessionEvent.PromptDiscarded, () =>
+        Effect.die(new SessionInput.LifecycleConflict({ id: queued.id })),
+      )
+
+      const error = yield* session.removePending({ sessionID, messageID: queued.id }).pipe(Effect.flip)
+
+      expect(error._tag).toBe("Session.MessageNotFoundError")
+      expect(yield* eventCount("session.next.prompt.discarded.v1")).toBe(0)
+    }),
+  )
+
+  it.effect("returns a typed conflict error when a stale pending reorder loses its projection race", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const events = yield* EventV2.Service
+      const session = yield* SessionV2.Service
+      const first = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "First queue" }),
+        delivery: "queue",
+        resume: false,
+      })
+      const second = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "Second queue" }),
+        delivery: "queue",
+        resume: false,
+      })
+      yield* events.project(SessionEvent.PromptReordered, () =>
+        Effect.die(new SessionInput.LifecycleConflict({ id: first.id })),
+      )
+
+      const error = yield* session.reorderPending({ sessionID, ids: [second.id, first.id] }).pipe(Effect.flip)
+
+      expect(error._tag).toBe("Session.PendingInputConflictError")
+      expect(yield* eventCount("session.next.prompt.reordered.v1")).toBe(0)
+    }),
+  )
+
   it.effect("keeps steer promotion bounded by the latest pending revision", () =>
     Effect.gen(function* () {
       yield* setup
@@ -277,6 +494,132 @@ describe("SessionV2.prompt", () => {
     }),
   )
 
+  it.effect("does not promote a different queued input after a stale queue selection", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const { db } = yield* Database.Service
+      const events = yield* EventV2.Service
+      const session = yield* SessionV2.Service
+      const first = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "First queue" }),
+        delivery: "queue",
+        resume: false,
+      })
+      const second = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "Second queue" }),
+        delivery: "queue",
+        resume: false,
+      })
+      const cutoff = yield* EventV2.latestSequence(db, sessionID)
+      const selection = yield* SessionInput.selectionAfterPromotion(db, sessionID, "queue", cutoff)
+      if (selection.queue === undefined) return yield* Effect.die("Expected queue selection")
+
+      yield* session.reorderPending({ sessionID, ids: [second.id, first.id] })
+
+      expect(yield* SessionInput.promoteNextQueued(db, events, sessionID, selection.queue)).toBe(false)
+      expect(yield* admitted(first.id)).not.toHaveProperty("promotedSeq")
+      expect(yield* admitted(second.id)).not.toHaveProperty("promotedSeq")
+
+      expect(yield* SessionInput.promoteNextQueued(db, events, sessionID)).toBe(true)
+      expect(yield* admitted(second.id)).toHaveProperty("promotedSeq")
+      expect(yield* admitted(first.id)).not.toHaveProperty("promotedSeq")
+    }),
+  )
+
+  it.effect("rejects stale prompt promotion after a pending reorder", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const { db } = yield* Database.Service
+      const session = yield* SessionV2.Service
+      const first = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "First queue" }),
+        delivery: "queue",
+        resume: false,
+      })
+      const second = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "Second queue" }),
+        delivery: "queue",
+        resume: false,
+      })
+      yield* session.reorderPending({ sessionID, ids: [second.id, first.id] })
+
+      const failure = yield* SessionInput.projectPrompted(db, {
+        id: first.id,
+        sessionID,
+        prompt: first.prompt,
+        delivery: first.delivery,
+        timeCreated: first.timeCreated,
+        promotedSeq: Number.MAX_SAFE_INTEGER,
+        expectedRevisionSeq: first.revisionSeq,
+        expectedOrderSeq: first.admittedSeq,
+      }).pipe(Effect.catchDefect(Effect.succeed))
+
+      expect(failure).toMatchObject({ _tag: "SessionInput.LifecycleConflict", id: first.id })
+      expect(yield* admitted(first.id)).not.toHaveProperty("promotedSeq")
+    }),
+  )
+
+  it.effect("treats reordering as a pending revision for steer cutoffs", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const { db } = yield* Database.Service
+      const events = yield* EventV2.Service
+      const session = yield* SessionV2.Service
+      const first = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "First steer" }),
+        delivery: "steer",
+        resume: false,
+      })
+      const second = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "Second steer" }),
+        delivery: "steer",
+        resume: false,
+      })
+      const cutoff = second.admittedSeq
+
+      yield* session.reorderPending({ sessionID, ids: [second.id, first.id] })
+      yield* SessionInput.promoteSteers(db, events, sessionID, cutoff)
+
+      expect(yield* admitted(first.id)).not.toHaveProperty("promotedSeq")
+      expect(yield* admitted(second.id)).not.toHaveProperty("promotedSeq")
+
+      yield* SessionInput.promoteSteers(db, events, sessionID, Number.MAX_SAFE_INTEGER)
+
+      expect(yield* admitted(first.id)).toHaveProperty("promotedSeq")
+      expect(yield* admitted(second.id)).toHaveProperty("promotedSeq")
+    }),
+  )
+
+  it.effect("rejects duplicate IDs when reordering pending inputs", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const first = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "First queue" }),
+        delivery: "queue",
+        resume: false,
+      })
+      const second = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "Second queue" }),
+        delivery: "queue",
+        resume: false,
+      })
+
+      const failure = yield* session.reorderPending({ sessionID, ids: [first.id, first.id] }).pipe(Effect.flip)
+
+      expect(failure).toMatchObject({ _tag: "Session.PendingInputConflictError", sessionID })
+      expect(yield* session.pending(sessionID)).toMatchObject([{ id: first.id }, { id: second.id }])
+    }),
+  )
+
   it.effect("discards pending inputs without allowing message ID reuse", () =>
     Effect.gen(function* () {
       yield* setup
@@ -294,6 +637,35 @@ describe("SessionV2.prompt", () => {
 
       expect(failure).toMatchObject({ _tag: "Session.PromptConflictError", sessionID, messageID })
       expect(yield* session.pending(sessionID)).toEqual([])
+    }),
+  )
+
+  it.effect("rejects stale prompt projection after a pending discard", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const { db } = yield* Database.Service
+      const session = yield* SessionV2.Service
+      const queued = yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "Discard before promote" }),
+        delivery: "queue",
+        resume: false,
+      })
+      yield* session.removePending({ sessionID, messageID: queued.id })
+
+      const failure = yield* SessionInput.projectPrompted(db, {
+        id: queued.id,
+        sessionID,
+        prompt: queued.prompt,
+        delivery: queued.delivery,
+        timeCreated: queued.timeCreated,
+        promotedSeq: Number.MAX_SAFE_INTEGER,
+        expectedRevisionSeq: queued.revisionSeq,
+        expectedOrderSeq: queued.admittedSeq,
+      }).pipe(Effect.catchDefect(Effect.succeed))
+
+      expect(failure).toMatchObject({ _tag: "SessionInput.LifecycleConflict", id: queued.id })
+      expect(yield* admitted(queued.id)).toBeUndefined()
     }),
   )
 
@@ -489,6 +861,32 @@ describe("SessionV2.prompt", () => {
 
       expect(messages[1]).toEqual(messages[0])
       expect(yield* session.messages({ sessionID })).toEqual([])
+      expect(yield* admittedCount).toBe(1)
+      expect(yield* eventCount(EventV2.versionedType(SessionEvent.PromptAdmitted.type, 1))).toBe(1)
+    }),
+  )
+
+  itWithMutableMaterializer.effect("returns the original admission to exact retries without re-materializing", () =>
+    Effect.gen(function* () {
+      mutableMaterializeCount = 0
+      yield* setup
+      const session = yield* SessionV2.Service
+      const input = {
+        sessionID,
+        id: messageID,
+        prompt: {
+          text: "Use the attached file",
+          files: [{ uri: "file:///project/context.txt", name: "context.txt" }],
+        },
+        resume: false,
+      }
+
+      const first = yield* session.prompt(input)
+      const second = yield* session.prompt(input)
+
+      expect(second).toEqual(first)
+      expect(first).toMatchObject({ prompt: { text: "Use the attached file materialized-1" } })
+      expect(mutableMaterializeCount).toBe(1)
       expect(yield* admittedCount).toBe(1)
       expect(yield* eventCount(EventV2.versionedType(SessionEvent.PromptAdmitted.type, 1))).toBe(1)
     }),

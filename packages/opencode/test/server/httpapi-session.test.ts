@@ -20,12 +20,14 @@ import { InstanceBootstrap as InstanceBootstrapService } from "../../src/project
 import { InstanceStore } from "../../src/project/instance-store"
 import { Project } from "../../src/project/project"
 import { HttpApiApp } from "../../src/server/routes/instance/httpapi/server"
+import { abortSessionExecution } from "../../src/server/routes/instance/httpapi/handlers/session"
 import * as HttpSessionError from "../../src/server/routes/instance/httpapi/handlers/session-errors"
 import { ExperimentalPaths } from "../../src/server/routes/instance/httpapi/groups/experimental"
 import { SessionPaths } from "../../src/server/routes/instance/httpapi/groups/session"
 import { Session } from "@/session/session"
 import { MessageID, PartID, SessionID, type SessionID as SessionIDType } from "../../src/session/schema"
 import { Database } from "@opencode-ai/core/database/database"
+import { SessionExecution } from "@opencode-ai/core/session/execution"
 import { SessionInputTable, SessionMessageTable, SessionTable } from "@opencode-ai/core/session/sql"
 import { SessionMessage } from "@opencode-ai/core/session/message"
 import { ModelV2 } from "@opencode-ai/core/model"
@@ -598,9 +600,7 @@ describe("session HttpApi", () => {
         const pending = yield* requestJson<{ data: PromptBody[] }>(`/api/session/${session.id}/pending`, {
           headers,
         })
-        expect(pending.data).toMatchObject([
-          { id: "msg_http_prompt", prompt: { text: "hello" }, delivery: "steer" },
-        ])
+        expect(pending.data).toMatchObject([{ id: "msg_http_prompt", prompt: { text: "hello" }, delivery: "steer" }])
         const admitted = yield* Database.Service.use(({ db }) =>
           db
             .select()
@@ -678,14 +678,11 @@ describe("session HttpApi", () => {
           { id: "msg_http_second", prompt: { text: "second edited" }, delivery: "steer" },
         ])
 
-        const reordered = yield* requestJson<{ data: PromptBody[] }>(
-          `/api/session/${session.id}/pending/reorder`,
-          {
-            method: "POST",
-            headers: jsonHeaders,
-            body: JSON.stringify({ ids: ["msg_http_second", "msg_http_first"] }),
-          },
-        )
+        const reordered = yield* requestJson<{ data: PromptBody[] }>(`/api/session/${session.id}/pending/reorder`, {
+          method: "POST",
+          headers: jsonHeaders,
+          body: JSON.stringify({ ids: ["msg_http_second", "msg_http_first"] }),
+        })
         expect(reordered.data.map((item) => item.id)).toEqual(["msg_http_second", "msg_http_first"])
 
         const removed = yield* requestJson<{ data: PromptBody[] }>(
@@ -722,6 +719,34 @@ describe("session HttpApi", () => {
         })
       }),
     { git: true, config: { formatter: false, lsp: false } },
+  )
+
+  it.effect("legacy abort delegates to v2 session execution when available", () =>
+    Effect.gen(function* () {
+      const sessionID = SessionID.descending()
+      const calls: string[] = []
+      const result = yield* abortSessionExecution({
+        sessionID,
+        prompt: {
+          cancel: (id) => Effect.sync(() => calls.push(`cancel:${id}`)),
+        },
+      }).pipe(
+        Effect.provide(
+          Layer.succeed(
+            SessionExecution.Service,
+            SessionExecution.Service.of({
+              active: Effect.succeed(new Set()),
+              resume: () => Effect.void,
+              wake: () => Effect.void,
+              interrupt: (id) => Effect.sync(() => calls.push(`interrupt:${id}`)),
+            }),
+          ),
+        ),
+      )
+
+      expect(result).toBe(true)
+      expect(calls).toEqual([`cancel:${sessionID}`, `interrupt:${sessionID}`])
+    }),
   )
 
   it.instance(

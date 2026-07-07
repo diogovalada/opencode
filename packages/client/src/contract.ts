@@ -39,6 +39,10 @@ export const groupNames = {
 
 export const endpointNames = {
   "session.messages": "list",
+  "session.pending.list": "pending.list",
+  "session.pending.update": "pending.update",
+  "session.pending.remove": "pending.remove",
+  "session.pending.reorder": "pending.reorder",
   "integration.connect.key": "connectKey",
   "integration.connect.oauth": "connectOauth",
   "integration.attempt.status": "attemptStatus",

@@ -146,6 +146,8 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 id: ctx.payload.id,
                 prompt: ctx.payload.prompt,
                 delivery: ctx.payload.delivery,
+                agent: ctx.payload.agent,
+                model: ctx.payload.model,
                 resume: ctx.payload.resume,
               })
               .pipe(
@@ -189,6 +191,30 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 }),
               ),
             ),
+          )
+          return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle(
+        "session.resume",
+        Effect.fn(function* (ctx) {
+          yield* session.get(ctx.params.sessionID).pipe(
+            Effect.mapError(
+              (error) =>
+                new SessionNotFoundError({
+                  sessionID: error.sessionID,
+                  message: `Session not found: ${error.sessionID}`,
+                }),
+            ),
+          )
+          yield* session.resume(ctx.params.sessionID).pipe(
+            Effect.tapCause((cause) =>
+              Effect.logError("Failed to resume Session", cause).pipe(
+                Effect.annotateLogs({ sessionID: ctx.params.sessionID }),
+              ),
+            ),
+            Effect.catch(() => Effect.void),
+            Effect.forkDetach,
           )
           return HttpApiSchema.NoContent.make()
         }),
@@ -330,7 +356,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         }),
       )
       .handle(
-        "session.pending",
+        "session.pending.list",
         Effect.fn(function* (ctx) {
           return {
             data: yield* session.pending(ctx.params.sessionID).pipe(

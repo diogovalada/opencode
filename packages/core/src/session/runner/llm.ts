@@ -176,24 +176,37 @@ const layer = Layer.effect(
       step: number,
       recoverOverflow?: typeof compaction.compactAfterOverflow,
     ) {
-      const session = yield* getSession(sessionID)
+      let session = yield* getSession(sessionID)
       if (session.location.directory !== location.directory || session.location.workspaceID !== location.workspaceID)
         return yield* Effect.interrupt
-      const agent = yield* agents.select(session.agent)
-      const initialized = yield* SessionContextEpoch.initialize(db, loadSystemContext(agent), session.id)
       const toolFibers = yield* FiberSet.make<void, ToolOutputStore.Error>()
       let needsContinuation = false
       let currentStep = step
+      let agent = yield* agents.select(session.agent)
+      let initialized: { readonly baseline: string; readonly baselineSeq: number } | undefined
       if (promotion) {
         const cutoff = yield* EventV2.latestSequence(db, session.id)
+        const selection = yield* SessionInput.selectionAfterPromotion(db, session.id, promotion, cutoff)
+        if (selection.count === 0 && currentStep === 1) return { needsContinuation: false, step: currentStep }
+        agent = yield* agents.select(selection.agent ?? session.agent)
+        initialized = yield* SessionContextEpoch.initialize(db, loadSystemContext(agent), session.id)
         let promoted = 0
         if (promotion === "steer") promoted = yield* SessionInput.promoteSteers(db, events, session.id, cutoff)
         if (promotion === "queue") {
-          promoted += Number(yield* SessionInput.promoteNextQueued(db, events, session.id))
+          if (selection.queue !== undefined) {
+            const promotedQueue = yield* SessionInput.promoteNextQueued(db, events, session.id, selection.queue)
+            if (!promotedQueue && currentStep === 1) return { needsContinuation: false, step: currentStep }
+            promoted += Number(promotedQueue)
+          }
           promoted += yield* SessionInput.promoteSteers(db, events, session.id, cutoff)
         }
-        if (promoted > 0) currentStep = 1
+        if (promoted === 0 && currentStep === 1) return { needsContinuation: false, step: currentStep }
+        if (promoted > 0) {
+          currentStep = 1
+          session = yield* getSession(sessionID)
+        }
       }
+      initialized ??= yield* SessionContextEpoch.initialize(db, loadSystemContext(agent), session.id)
       const system =
         initialized ?? (yield* SessionContextEpoch.prepare(db, events, loadSystemContext(agent), session.id))
       const model = yield* models.resolve(session)

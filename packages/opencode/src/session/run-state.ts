@@ -1,5 +1,10 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { Database } from "@opencode-ai/core/database/database"
+import { SessionExecution } from "@opencode-ai/core/session/execution"
+import { SessionExecutionLocal } from "@opencode-ai/core/session/execution/local"
+import { SessionInput } from "@opencode-ai/core/session/input"
 import { InstanceState } from "@/effect/instance-state"
+import { EventV2Bridge } from "@/event-v2-bridge"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Runner } from "@/effect/runner"
 import { BackgroundJob } from "@/background/job"
@@ -30,7 +35,10 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const background = yield* BackgroundJob.Service
+    const { db } = yield* Database.Service
+    const events = yield* EventV2Bridge.Service
     const status = yield* SessionStatus.Service
+    const execution = yield* SessionExecution.Service
 
     const state = yield* InstanceState.make(
       Effect.fn("SessionRunState.state")(function* () {
@@ -57,10 +65,20 @@ const layer = Layer.effect(
       const existing = data.runners.get(sessionID)
       if (existing) return existing
       const next = Runner.make<SessionV1.WithParts>(data.scope, {
-        onIdle: Effect.gen(function* () {
-          data.runners.delete(sessionID)
-          yield* status.set(sessionID, { type: "idle" })
-        }),
+        onIdle: (reason) =>
+          Effect.gen(function* () {
+            data.runners.delete(sessionID)
+            yield* status.set(sessionID, { type: "idle" })
+            if (reason === "cancel") return
+            const hasPendingV2Input =
+              (yield* SessionInput.hasPending(db, sessionID, "steer")) ||
+              (yield* SessionInput.hasPending(db, sessionID, "queue"))
+            if (hasPendingV2Input) {
+              // Legacy prompt_async still owns web foreground runs. Once it yields,
+              // wake the V2 inbox so deferred follow-ups can drain in order.
+              yield* execution.wake(sessionID)
+            }
+          }),
         onBusy: status.set(sessionID, { type: "busy" }),
         onInterrupt,
       })
@@ -82,6 +100,7 @@ const layer = Layer.effect(
         yield* status.set(sessionID, { type: "idle" })
         return
       }
+      if (existing.busy) yield* SessionInput.demoteSteersToQueueFront(db, events, sessionID)
       yield* existing.cancel
     })
 
@@ -146,6 +165,10 @@ function busyError(sessionID: SessionID) {
   return new Session.BusyError({ sessionID })
 }
 
-export const node = LayerNode.make({ service: Service, layer: layer, deps: [BackgroundJob.node, SessionStatus.node] })
+export const node = LayerNode.make({
+  service: Service,
+  layer: layer,
+  deps: [BackgroundJob.node, Database.node, EventV2Bridge.node, SessionStatus.node, SessionExecutionLocal.node],
+})
 
 export * as SessionRunState from "./run-state"

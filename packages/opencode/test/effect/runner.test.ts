@@ -438,28 +438,28 @@ describe("Runner", () => {
     "onIdle fires when returning to idle from running",
     Effect.gen(function* () {
       const s = yield* Scope.Scope
-      const count = yield* Ref.make(0)
+      const reasons = yield* Ref.make<string[]>([])
       const runner = Runner.make<string>(s, {
-        onIdle: Ref.update(count, (n) => n + 1),
+        onIdle: (reason) => Ref.update(reasons, (items) => [...items, reason]),
       })
       yield* runner.ensureRunning(Effect.succeed("ok"))
-      expect(yield* Ref.get(count)).toBe(1)
+      expect(yield* Ref.get(reasons)).toEqual(["complete"])
     }),
   )
 
   it.live(
-    "onIdle fires on cancel",
+    "onIdle reports cancel",
     Effect.gen(function* () {
       const s = yield* Scope.Scope
-      const count = yield* Ref.make(0)
+      const reasons = yield* Ref.make<string[]>([])
       const runner = Runner.make<string>(s, {
-        onIdle: Ref.update(count, (n) => n + 1),
+        onIdle: (reason) => Ref.update(reasons, (items) => [...items, reason]),
       })
       const fiber = yield* runner.ensureRunning(Effect.never.pipe(Effect.as("x"))).pipe(Effect.forkChild)
       yield* waitForState(runner, "Running")
       yield* runner.cancel
       yield* Fiber.await(fiber)
-      expect(yield* Ref.get(count)).toBeGreaterThanOrEqual(1)
+      expect(yield* Ref.get(reasons)).toEqual(["cancel"])
     }),
   )
 

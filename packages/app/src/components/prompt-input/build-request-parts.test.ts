@@ -31,6 +31,59 @@ describe("buildRequestParts", () => {
     expect(result.agents).toEqual([{ name: "planner", source: { text: "@planner", start: 18, end: 26 } }])
   })
 
+  test("preserves prompt file MIME metadata for server-owned pending inputs", () => {
+    const result = buildPromptInput({
+      prompt: [
+        {
+          type: "file",
+          path: "mcp://client/resource",
+          url: "mcp://client/resource",
+          content: "@resource",
+          start: 0,
+          end: 9,
+          mime: "application/json",
+          filename: "resource",
+          source: {
+            type: "resource",
+            text: { value: "@resource", start: 0, end: 9 },
+            clientName: "client",
+            uri: "mcp://client/resource",
+          },
+        },
+      ],
+      context: [],
+      images: [],
+      text: "@resource",
+      sessionDirectory: "/repo",
+    })
+
+    expect(result.files?.[0]).toMatchObject({
+      uri: "mcp://client/resource",
+      mime: "application/json",
+      name: "resource",
+      source: {
+        text: "@resource",
+        start: 0,
+        end: 9,
+        type: "resource",
+        clientName: "client",
+        uri: "mcp://client/resource",
+      },
+    })
+  })
+
+  test("preserves text whitespace for server-owned pending inputs", () => {
+    const result = buildPromptInput({
+      prompt: [{ type: "text", content: "  indented\n", start: 0, end: 11 }],
+      context: [],
+      images: [],
+      text: "  indented\n",
+      sessionDirectory: "/repo",
+    })
+
+    expect(result.text).toBe("  indented\n")
+  })
+
   test("builds typed request and optimistic parts without cast path", () => {
     const prompt: Prompt = [
       { type: "text", content: "hello", start: 0, end: 5 },

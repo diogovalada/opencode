@@ -66,6 +66,8 @@ import { SessionProjector } from "@opencode-ai/core/session/projector"
 import { SessionV2 } from "@opencode-ai/core/session"
 import { SessionExecution } from "@opencode-ai/core/session/execution"
 import * as SessionExecutionLocal from "@opencode-ai/core/session/execution/local"
+import { SessionPromptInputMaterializer } from "@opencode-ai/core/session/prompt-input-materializer"
+import * as PromptInputMaterializer from "@/session/prompt-input-materializer"
 import { lazy } from "@/util/lazy"
 import { CorsConfig, isAllowedCorsOrigin, type CorsOptions } from "@opencode-ai/server/cors"
 import { serveUIEffect } from "@/server/shared/ui"
@@ -271,7 +273,7 @@ const app = LayerNode.group([
 export function createRoutes(
   corsOptions?: CorsOptions,
 ): Layer.Layer<never, EffectConfig.ConfigError, RouteRequirements> {
-  const locationServiceMapV2 = buildLocationServiceMap()
+  const locationServiceMapV2 = buildLocationServiceMap([[EventV2.node, EventV2Bridge.eventNode]])
 
   return Layer.mergeAll(
     rootApiRoutes,
@@ -299,6 +301,7 @@ export function createRoutes(
       AppNodeBuilderV1.build(SessionV2.node, [
         [LocationServiceMap.node, locationServiceMapV2],
         [SessionExecution.node, SessionExecutionLocal.node],
+        [SessionPromptInputMaterializer.node, PromptInputMaterializer.node],
       ]),
     ),
     Layer.provide(locationServiceMapV2),

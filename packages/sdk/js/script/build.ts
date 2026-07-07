@@ -92,7 +92,14 @@ const historySdkPatched = generatedSdk.replace(
 if (historySdkPatched === generatedSdk) {
   throw new Error("Session history numeric SDK patch did not apply")
 }
-await Bun.write("./src/v2/gen/sdk.gen.ts", historySdkPatched)
+const pendingReorderSdkPatched = historySdkPatched.replace(
+  /(Replace the pending input order[\s\S]*?parameters: \{\s*sessionID: string[;,]\s*)ids\?: Array<string>/,
+  "$1ids: Array<string>",
+)
+if (pendingReorderSdkPatched === historySdkPatched) {
+  throw new Error("Session pending reorder required IDs SDK patch did not apply")
+}
+await Bun.write("./src/v2/gen/sdk.gen.ts", pendingReorderSdkPatched)
 
 // Patch a @hey-api/openapi-ts codegen bug: SseFn incorrectly passes the
 // endpoint's TError into the second generic of ServerSentEventsResult, which

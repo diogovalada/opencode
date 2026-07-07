@@ -87,21 +87,35 @@ export type Moved = typeof Moved.Type
 export const Prompted = Event.define({
   type: "session.next.prompted",
   ...options,
-  schema: PromptFields,
+  schema: {
+    ...PromptFields,
+    agent: Schema.String.pipe(optional),
+    model: Model.Ref.pipe(optional),
+    revisionSeq: NonNegativeInt.pipe(optional),
+    orderSeq: NonNegativeInt.pipe(optional),
+  },
 })
 export type Prompted = typeof Prompted.Type
 
 export const PromptAdmitted = Event.define({
   type: "session.next.prompt.admitted",
   ...options,
-  schema: PromptFields,
+  schema: {
+    ...PromptFields,
+    agent: Schema.String.pipe(optional),
+    model: Model.Ref.pipe(optional),
+    inputFingerprint: Schema.String.pipe(optional),
+  },
 })
 export type PromptAdmitted = typeof PromptAdmitted.Type
 
 export const PromptUpdated = Event.define({
   type: "session.next.prompt.updated",
   ...options,
-  schema: PromptFields,
+  schema: {
+    ...PromptFields,
+    inputFingerprint: Schema.String.pipe(optional),
+  },
 })
 export type PromptUpdated = typeof PromptUpdated.Type
 

@@ -49,6 +49,15 @@ const prompt = {
   capture: () => prompt,
 }
 
+const promptWithValue = (value: Prompt) => {
+  const target = {
+    ...prompt,
+    current: () => value,
+    capture: () => target,
+  }
+  return target
+}
+
 const clientFor = (directory: string) => {
   createdClients.push(directory)
   return {
@@ -101,6 +110,8 @@ beforeAll(async () => {
 
   mock.module("@opencode-ai/core/util/encode", () => ({
     base64Encode: (value: string) => value,
+    base64Decode: (value: string) => value,
+    checksum: (value: string) => value,
   }))
 
   mock.module("@/context/local", () => ({
@@ -129,6 +140,7 @@ beforeAll(async () => {
   }))
 
   mock.module("@/context/server", () => ({
+    ServerConnection: { Key: { make: (value: string) => value }, key: () => "server-key" },
     useServer: () => ({ key: "server-key" }),
   }))
 
@@ -378,6 +390,7 @@ describe("prompt submit worktree selection", () => {
     expect(followupSubmissions).toHaveLength(1)
     expect(followupSubmissions[0]?.delivery).toBe("queue")
     expect(followupSubmissions[0]?.draft.sessionID).toBe("session-1")
+    expect(followupSubmissions[0]?.draft.messageID).toMatch(/^msg_/)
     expect(followupSubmissions[0]?.draft.prompt).toEqual(promptValue)
     expect(optimistic).toEqual([])
   })
@@ -452,6 +465,81 @@ describe("prompt submit worktree selection", () => {
     expect(editSubmissions[0]?.draft.sessionID).toBe("session-1")
     expect(editSubmissions[0]?.draft.prompt).toEqual(promptValue)
     expect(optimistic).toEqual([])
+  })
+
+  test("allows pending follow-up edits that only contain structured prompt parts", async () => {
+    params = { id: "session-1" }
+    const fileOnlyPrompt: Prompt = [
+      {
+        type: "file",
+        content: "",
+        start: 0,
+        end: 0,
+        path: "image.png",
+        filename: "image.png",
+        url: "data:image/png;base64,abcd",
+        mime: "image/png",
+      },
+    ]
+    const submit = createPromptSubmit({
+      prompt: promptWithValue(fileOnlyPrompt),
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      edit: () => ({ id: "pending-1" }),
+      onEditSubmit: (input) => {
+        editSubmissions.push(input)
+        return true
+      },
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    expect(editSubmissions).toHaveLength(1)
+    expect(editSubmissions[0]?.id).toBe("pending-1")
+    expect(editSubmissions[0]?.draft.prompt).toEqual(fileOnlyPrompt)
+  })
+
+  test("does not submit truly empty pending follow-up edits", async () => {
+    params = { id: "session-1" }
+    const emptyPrompt: Prompt = [{ type: "text", content: "   ", start: 0, end: 3 }]
+    const submit = createPromptSubmit({
+      prompt: promptWithValue(emptyPrompt),
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      edit: () => ({ id: "pending-1" }),
+      onEditSubmit: (input) => {
+        editSubmissions.push(input)
+        return true
+      },
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    expect(editSubmissions).toEqual([])
   })
 
   test("includes the selected variant on optimistic prompts", async () => {

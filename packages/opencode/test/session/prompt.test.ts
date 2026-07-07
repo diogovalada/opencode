@@ -30,6 +30,9 @@ import { SessionMessageTable } from "@opencode-ai/core/session/sql"
 import { LLM } from "../../src/session/llm"
 import { MessageV2 } from "../../src/session/message-v2"
 import { FSUtil } from "@opencode-ai/core/fs-util"
+import { Prompt } from "@opencode-ai/core/session/prompt"
+import { SessionInput } from "@opencode-ai/core/session/input"
+import { SessionMessage } from "@opencode-ai/core/session/message"
 import { SessionCompaction } from "../../src/session/compaction"
 import { SessionSummary } from "../../src/session/summary"
 import { Instruction } from "../../src/session/instruction"
@@ -213,6 +216,7 @@ function makePrompt(input?: { mcpInstructions?: MCP.ServerInstructions[]; proces
     [SessionSummary.node, summary],
     [LSP.node, lsp],
     [MCP.node, makeMcp(input?.mcpInstructions)],
+    [LocationServiceMap.node, locationServiceMapLayer],
     [RuntimeFlags.node, runtimeFlags],
   ] as const
   if (input?.processor === "blocking") {
@@ -227,6 +231,7 @@ function makeHttp(input?: { mcpInstructions?: MCP.ServerInstructions[]; processo
     [SessionSummary.node, summary],
     [LSP.node, lsp],
     [MCP.node, makeMcp(input?.mcpInstructions)],
+    [LocationServiceMap.node, locationServiceMapLayer],
     [RuntimeFlags.node, runtimeFlags],
   ] as const
   if (input?.processor === "blocking") {
@@ -1452,6 +1457,45 @@ it.instance("assertNotBusy fails with BusyError when loop running", () =>
 
     yield* prompt.cancel(chat.id)
     yield* Fiber.await(fiber)
+  }),
+)
+
+it.instance("cancel demotes pending steers from an active legacy run", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const { db } = yield* Database.Service
+    const events = yield* EventV2Bridge.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    yield* llm.hang
+
+    const chat = yield* sessions.create({})
+    const sessionID = SessionV2.ID.make(chat.id)
+    yield* user(chat.id, "hi")
+    const queued = yield* SessionInput.admit(db, events, {
+      id: SessionMessage.ID.create(),
+      sessionID,
+      prompt: Prompt.make({ text: "queued" }),
+      delivery: "queue",
+    })
+    const steer = yield* SessionInput.admit(db, events, {
+      id: SessionMessage.ID.create(),
+      sessionID,
+      prompt: Prompt.make({ text: "steer" }),
+      delivery: "steer",
+    })
+
+    const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+    yield* llm.wait(1)
+    yield* waitForBusy(chat.id)
+
+    yield* prompt.cancel(chat.id)
+    yield* Fiber.await(fiber)
+
+    expect(yield* SessionInput.pending(db, sessionID)).toMatchObject([
+      { id: steer.id, delivery: "queue" },
+      { id: queued.id, delivery: "queue" },
+    ])
   }),
 )
 

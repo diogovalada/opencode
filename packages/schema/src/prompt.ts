@@ -7,6 +7,9 @@ export const Source = Schema.Struct({
   start: Schema.Finite,
   end: Schema.Finite,
   text: Schema.String,
+  type: Schema.Literal("resource").pipe(optional),
+  clientName: Schema.String.pipe(optional),
+  uri: Schema.String.pipe(optional),
 }).annotate({ identifier: "Prompt.Source" })
 
 export interface FileAttachment extends Schema.Schema.Type<typeof FileAttachment> {}
