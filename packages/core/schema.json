@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "5f0a1db8-d4bf-42c3-becb-96b46fe66bed",
+  "id": "10f21217-1017-4d6a-86c0-8de392242a06",
   "prevIds": [
-    "666138ef-82cb-4a9a-a765-e6669a436ff3"
+    "5f0a1db8-d4bf-42c3-becb-96b46fe66bed"
   ],
   "ddl": [
     {
@@ -1162,6 +1162,16 @@
       "autoincrement": false,
       "default": null,
       "generated": null,
+      "name": "order_seq",
+      "entityType": "columns",
+      "table": "session_pending"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
       "name": "time_created",
       "entityType": "columns",
       "table": "session_pending"
@@ -2137,7 +2147,7 @@
           "isExpression": false
         },
         {
-          "value": "admitted_seq",
+          "value": "order_seq",
           "isExpression": false
         }
       ],

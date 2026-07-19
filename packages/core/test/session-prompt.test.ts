@@ -1,5 +1,7 @@
 import { describe, expect } from "bun:test"
-import { DateTime, Effect, Fiber, Layer, Schema, Stream } from "effect"
+import { LLMClient, Model, type LLMClientShape, type LLMRequest } from "@opencode-ai/llm"
+import * as OpenAIChat from "@opencode-ai/llm/protocols/openai-chat"
+import { DateTime, Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { mkdtemp, rm } from "fs/promises"
 import { tmpdir } from "os"
 import path from "path"
@@ -8,6 +10,7 @@ import { eq } from "drizzle-orm"
 import { Database } from "@opencode-ai/core/database/database"
 import { AgentV2 } from "@opencode-ai/core/agent"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
+import { LayerNodePlatform } from "@opencode-ai/core/effect/app-node-platform"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { EventV2 } from "@opencode-ai/core/event"
 import { EventTable } from "@opencode-ai/core/event/sql"
@@ -22,8 +25,23 @@ import { SessionMessage } from "@opencode-ai/core/session/message"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
 import { SessionExecution } from "@opencode-ai/core/session/execution"
 import { SessionPending } from "@opencode-ai/core/session/pending"
+import { SessionRunner } from "@opencode-ai/core/session/runner"
+import * as SessionRunnerLLM from "@opencode-ai/core/session/runner/llm"
+import { SessionRunnerModel } from "@opencode-ai/core/session/runner/model"
 import { SessionPendingTable, SessionMessageTable, SessionTable } from "@opencode-ai/core/session/sql"
 import { SessionStore } from "@opencode-ai/core/session/store"
+import { Config } from "@opencode-ai/core/config"
+import { Instructions } from "@opencode-ai/core/instructions"
+import { InstructionBuiltIns } from "@opencode-ai/core/instructions/builtins"
+import { InstructionDiscovery } from "@opencode-ai/core/instruction-discovery"
+import { Location } from "@opencode-ai/core/location"
+import { McpGuidance } from "@opencode-ai/core/mcp/guidance"
+import { PermissionV2 } from "@opencode-ai/core/permission"
+import { PluginSupervisor } from "@opencode-ai/core/plugin/supervisor"
+import { ReferenceGuidance } from "@opencode-ai/core/reference/guidance"
+import { SkillGuidance } from "@opencode-ai/core/skill/guidance"
+import { Snapshot } from "@opencode-ai/core/snapshot"
+import { ToolOutputStore } from "@opencode-ai/core/tool-output-store"
 import { testEffect } from "./lib/effect"
 
 const executionCalls: SessionV2.ID[] = []
@@ -53,6 +71,73 @@ const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([Database.node, EventV2.node, SessionProjector.node, SessionStore.node, SessionV2.node]),
     [[SessionExecution.node, execution]],
+  ),
+)
+
+const runnerRequests: LLMRequest[] = []
+const runnerClient = Layer.succeed(
+  LLMClient.Service,
+  LLMClient.Service.of({
+    prepare: () => Effect.die("unused"),
+    stream: ((request: LLMRequest) => {
+      runnerRequests.push(request)
+      return Stream.empty
+    }) as unknown as LLMClientShape["stream"],
+    generate: () => Effect.die("unused"),
+  }),
+)
+const runnerModel = Model.make({ id: "pending-race", provider: "test", route: OpenAIChat.route })
+const runnerModels = SessionRunnerModel.layerWith(() => Effect.succeed(SessionRunnerModel.resolved(runnerModel)))
+const runnerBuiltIns = Layer.mock(InstructionBuiltIns.Service, {
+  load: () => Effect.succeed(Instructions.empty),
+})
+const runnerDiscovery = Layer.mock(InstructionDiscovery.Service, {
+  load: () => Effect.succeed(Instructions.empty),
+})
+const runnerSkillGuidance = Layer.mock(SkillGuidance.Service, {
+  load: () => Effect.succeed(Instructions.empty),
+})
+const runnerReferenceGuidance = Layer.mock(ReferenceGuidance.Service, {
+  load: () => Effect.succeed(Instructions.empty),
+})
+const runnerMcpGuidance = Layer.mock(McpGuidance.Service, {
+  load: () => Effect.succeed(Instructions.empty),
+})
+const runnerPermission = Layer.succeed(
+  PermissionV2.Service,
+  PermissionV2.Service.of({
+    assert: () => Effect.die("unused"),
+    ask: () => Effect.die("unused"),
+    reply: () => Effect.die("unused"),
+    get: () => Effect.die("unused"),
+    forSession: () => Effect.die("unused"),
+    list: () => Effect.die("unused"),
+  }),
+)
+const runnerConfig = Layer.succeed(Config.Service, Config.Service.of({ entries: () => Effect.succeed([]) }))
+let runnerPluginFlush: Effect.Effect<void> = Effect.void
+const runnerPlugins = Layer.succeed(
+  PluginSupervisor.Service,
+  PluginSupervisor.Service.of({ flush: Effect.suspend(() => runnerPluginFlush) }),
+)
+const runnerIt = testEffect(
+  AppNodeBuilder.build(
+    LayerNode.group([Database.node, EventV2.node, SessionProjector.node, AgentV2.node, SessionRunnerLLM.node]),
+    [
+      [LayerNodePlatform.llmClient, runnerClient],
+      [PermissionV2.node, runnerPermission],
+      [SessionRunnerModel.node, runnerModels],
+      [InstructionBuiltIns.node, runnerBuiltIns],
+      [InstructionDiscovery.node, runnerDiscovery],
+      [Location.node, Location.boundNode({ directory: AbsolutePath.make("/project") })],
+      [SkillGuidance.node, runnerSkillGuidance],
+      [ReferenceGuidance.node, runnerReferenceGuidance],
+      [McpGuidance.node, runnerMcpGuidance],
+      [Snapshot.node, Snapshot.noopLayer],
+      [Config.node, runnerConfig],
+      [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
+      [PluginSupervisor.node, runnerPlugins],
+    ],
   ),
 )
 const sessionID = SessionV2.ID.make("ses_prompt_test")
@@ -983,5 +1068,305 @@ describe("SessionV2.pending", () => {
       yield* SessionPending.settleCompaction(db, { sessionID })
       expect(yield* session.pending(sessionID)).toEqual([])
     }),
+  )
+
+  it.effect("updates pending text and delivery before promotion", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const queued = yield* session.prompt({
+        sessionID,
+        text: "Original queue",
+        delivery: "queue",
+        resume: false,
+      })
+
+      expect(
+        yield* session.updatePending({
+          sessionID,
+          messageID: queued.id,
+          text: "Edited steer",
+          delivery: "steer",
+        }),
+      ).toMatchObject([{ id: queued.id, data: { text: "Edited steer" }, delivery: "steer" }])
+      expect(yield* eventCount(EventV2.versionedType(SessionEvent.InputUpdated.type, 1))).toBe(1)
+
+      yield* SessionPending.promoteSteers(db, events, sessionID)
+
+      expect(yield* session.messages({ sessionID })).toMatchObject([
+        { id: queued.id, type: "user", text: "Edited steer" },
+      ])
+      expect(
+        yield* session.updatePending({ sessionID, messageID: queued.id, text: "Too late" }).pipe(Effect.flip),
+      ).toMatchObject({ _tag: "Session.MessageNotFoundError", messageID: queued.id })
+      expect(
+        yield* session
+          .prompt({ id: queued.id, sessionID, text: "Original queue", delivery: "queue", resume: false })
+          .pipe(Effect.flip),
+      ).toMatchObject({ _tag: "Session.PromptConflictError", messageID: queued.id })
+      expect(
+        yield* session.prompt({ id: queued.id, sessionID, text: "Edited steer", delivery: "steer", resume: false }),
+      ).toMatchObject({ id: queued.id, data: { text: "Edited steer" }, delivery: "steer" })
+    }),
+  )
+
+  it.effect("removes pending input durably and prevents message ID reuse", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const input = { id: messageID, sessionID, text: "Discard me", resume: false }
+
+      yield* session.prompt(input)
+      expect(yield* session.removePending({ sessionID, messageID })).toEqual([])
+      expect(yield* eventCount(EventV2.versionedType(SessionEvent.InputRemoved.type, 1))).toBe(1)
+      expect(yield* session.prompt(input).pipe(Effect.flip)).toMatchObject({
+        _tag: "Session.PromptConflictError",
+        sessionID,
+        messageID,
+      })
+      expect(yield* session.removePending({ sessionID, messageID }).pipe(Effect.flip)).toMatchObject({
+        _tag: "Session.MessageNotFoundError",
+        messageID,
+      })
+    }),
+  )
+
+  it.effect("reorders complete pending snapshots only within delivery lanes", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const first = yield* session.prompt({ sessionID, text: "Queue first", delivery: "queue", resume: false })
+      const steer = yield* session.prompt({ sessionID, text: "Steer", resume: false })
+      const second = yield* session.prompt({ sessionID, text: "Queue second", delivery: "queue", resume: false })
+
+      expect(
+        yield* session.reorderPending({ sessionID, ids: [steer.id, second.id, first.id] }).pipe(Effect.flip),
+      ).toMatchObject({ _tag: "Session.PendingInputConflictError", sessionID })
+      expect(
+        yield* session.reorderPending({ sessionID, ids: [first.id, first.id, steer.id] }).pipe(Effect.flip),
+      ).toMatchObject({ _tag: "Session.PendingInputConflictError", sessionID })
+
+      expect(yield* session.reorderPending({ sessionID, ids: [second.id, steer.id, first.id] })).toMatchObject([
+        { id: second.id, delivery: "queue" },
+        { id: steer.id, delivery: "steer" },
+        { id: first.id, delivery: "queue" },
+      ])
+      expect(yield* eventCount(EventV2.versionedType(SessionEvent.InputReordered.type, 1))).toBe(1)
+
+      yield* SessionPending.promoteNextQueued(db, events, sessionID)
+      expect(yield* session.messages({ sessionID })).toMatchObject([{ id: second.id, text: "Queue second" }])
+    }),
+  )
+
+  it.effect("keeps compaction barriers fixed while reordering mutable inputs", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const first = yield* session.prompt({ sessionID, text: "Queue first", delivery: "queue", resume: false })
+      const barrier = yield* session.compact({ sessionID })
+      const second = yield* session.synthetic({
+        sessionID,
+        text: "Queue second",
+        delivery: "queue",
+        resume: false,
+      })
+
+      expect(yield* session.reorderPending({ sessionID, ids: [second.id, first.id] })).toMatchObject([
+        { id: second.id },
+        { id: barrier.id, type: "compaction" },
+        { id: first.id },
+      ])
+      expect(yield* session.removePending({ sessionID, messageID: barrier.id }).pipe(Effect.flip)).toMatchObject({
+        _tag: "Session.MessageNotFoundError",
+        messageID: barrier.id,
+      })
+    }),
+  )
+
+  it.effect("serializes pending updates against queue promotion", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const queued = yield* session.prompt({
+        sessionID,
+        text: "Original queue",
+        delivery: "queue",
+        resume: false,
+      })
+
+      const [mutation] = yield* Effect.all(
+        [
+          session
+            .updatePending({ sessionID, messageID: queued.id, text: "Edited steer", delivery: "steer" })
+            .pipe(Effect.catch(Effect.succeed)),
+          SessionPending.promoteNextQueued(db, events, sessionID),
+        ],
+        { concurrency: "unbounded" },
+      )
+      const pending = yield* session.pending(sessionID)
+      const messages = yield* session.messages({ sessionID })
+
+      expect(pending.length + messages.filter((item) => item.id === queued.id).length).toBe(1)
+      if (pending.length > 0) expect(pending).toMatchObject([{ id: queued.id, data: { text: "Edited steer" } }])
+      if (messages.some((item) => item.id === queued.id))
+        expect(mutation).toMatchObject({ _tag: "Session.MessageNotFoundError", messageID: queued.id })
+    }),
+  )
+})
+
+describe("SessionRunnerLLM pending eligibility", () => {
+  runnerIt.effect("does not request an inputless forced turn when pending work disappears before promotion", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const agents = yield* AgentV2.Service
+      yield* agents.transform((draft) =>
+        draft.update(AgentV2.defaultID, (agent) => {
+          agent.mode = "primary"
+        }),
+      )
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const inputID = SessionMessage.ID.create()
+      yield* SessionPending.admit(db, events, {
+        id: inputID,
+        sessionID,
+        input: { type: "user", data: { text: "Remove before forced promotion" }, delivery: "queue" },
+      })
+      const reachedPromotion = yield* Deferred.make<void>()
+      const releasePromotion = yield* Deferred.make<void>()
+      runnerPluginFlush = Deferred.succeed(reachedPromotion, undefined).pipe(
+        Effect.andThen(Deferred.await(releasePromotion)),
+      )
+      runnerRequests.length = 0
+
+      const runner = yield* SessionRunner.Service
+      const running = yield* runner
+        .drain({ sessionID, force: true })
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(reachedPromotion)
+      yield* SessionPending.remove(db, events, { id: inputID, sessionID })
+      yield* Deferred.succeed(releasePromotion, undefined)
+      yield* Fiber.join(running)
+
+      expect(runnerRequests).toHaveLength(0)
+      expect(yield* SessionPending.list(db, sessionID)).toEqual([])
+    }).pipe(Effect.ensuring(Effect.sync(() => (runnerPluginFlush = Effect.void)))),
+  )
+
+  runnerIt.effect("prioritizes all steers over a queued boundary atomically", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const queuedID = SessionMessage.ID.create()
+      const steerID = SessionMessage.ID.create()
+      yield* SessionPending.admit(db, events, {
+        id: queuedID,
+        sessionID,
+        input: { type: "user", data: { text: "queue later" }, delivery: "queue" },
+      })
+      yield* SessionPending.admit(db, events, {
+        id: steerID,
+        sessionID,
+        input: { type: "user", data: { text: "steer now" }, delivery: "steer" },
+      })
+
+      expect(yield* SessionPending.promoteForTurn(db, events, sessionID, "queue")).toBe(1)
+      expect((yield* SessionPending.list(db, sessionID)).map((item) => item.id)).toEqual([queuedID])
+      const messages = yield* db
+        .select({ id: SessionMessageTable.id })
+        .from(SessionMessageTable)
+        .where(eq(SessionMessageTable.session_id, sessionID))
+        .all()
+        .pipe(Effect.orDie)
+      expect(messages.filter((item) => item.id === steerID)).toHaveLength(1)
+      expect(messages.filter((item) => item.id === queuedID)).toHaveLength(0)
+
+      expect(yield* SessionPending.promoteForTurn(db, events, sessionID, "queue")).toBe(1)
+      expect(yield* SessionPending.list(db, sessionID)).toEqual([])
+    }),
+  )
+
+  runnerIt.effect("does not request an inputless turn when concurrent removal wins promotion", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const agents = yield* AgentV2.Service
+      yield* agents.transform((draft) =>
+        draft.update(AgentV2.defaultID, (agent) => {
+          agent.mode = "primary"
+        }),
+      )
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const inputID = SessionMessage.ID.create()
+      yield* SessionPending.admit(db, events, {
+        id: inputID,
+        sessionID,
+        input: { type: "user", data: { text: "Remove before promotion" }, delivery: "steer" },
+      })
+      const reachedPromotion = yield* Deferred.make<void>()
+      const releasePromotion = yield* Deferred.make<void>()
+      runnerPluginFlush = Deferred.succeed(reachedPromotion, undefined).pipe(
+        Effect.andThen(Deferred.await(releasePromotion)),
+      )
+      runnerRequests.length = 0
+
+      const runner = yield* SessionRunner.Service
+      const running = yield* runner
+        .drain({ sessionID, force: false })
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(reachedPromotion)
+      yield* SessionPending.remove(db, events, { id: inputID, sessionID })
+      yield* Deferred.succeed(releasePromotion, undefined)
+      yield* Fiber.join(running)
+
+      expect(runnerRequests).toHaveLength(0)
+      expect(yield* SessionPending.list(db, sessionID)).toEqual([])
+    }).pipe(Effect.ensuring(Effect.sync(() => (runnerPluginFlush = Effect.void)))),
+  )
+
+  runnerIt.effect("rechecks a concurrent lane mutation without an inputless turn", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const agents = yield* AgentV2.Service
+      yield* agents.transform((draft) =>
+        draft.update(AgentV2.defaultID, (agent) => {
+          agent.mode = "primary"
+        }),
+      )
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const inputID = SessionMessage.ID.create()
+      yield* SessionPending.admit(db, events, {
+        id: inputID,
+        sessionID,
+        input: { type: "user", data: { text: "Move to queue" }, delivery: "steer" },
+      })
+      const reachedPromotion = yield* Deferred.make<void>()
+      const releasePromotion = yield* Deferred.make<void>()
+      runnerPluginFlush = Deferred.succeed(reachedPromotion, undefined).pipe(
+        Effect.andThen(Deferred.await(releasePromotion)),
+      )
+      runnerRequests.length = 0
+
+      const runner = yield* SessionRunner.Service
+      const running = yield* runner
+        .drain({ sessionID, force: false })
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(reachedPromotion)
+      yield* SessionPending.update(db, events, { id: inputID, sessionID, delivery: "queue" })
+      yield* Deferred.succeed(releasePromotion, undefined)
+      yield* Fiber.join(running)
+
+      expect(runnerRequests).toHaveLength(1)
+      expect(runnerRequests[0]?.messages.map((message) => message.role)).toContain("user")
+      expect(yield* SessionPending.list(db, sessionID)).toEqual([])
+    }).pipe(Effect.ensuring(Effect.sync(() => (runnerPluginFlush = Effect.void)))),
   )
 })

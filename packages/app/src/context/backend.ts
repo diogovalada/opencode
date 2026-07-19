@@ -53,19 +53,39 @@ export type CurrentProject = {
 
 export type AppModel = {
   readonly id: string
+  readonly apiID?: string
   readonly providerID: string
   readonly name: string
   readonly family?: string
+  readonly package?: string
+  readonly settings?: Readonly<Record<string, unknown>>
+  readonly headers?: Readonly<Record<string, string>>
+  readonly status?: "alpha" | "beta" | "deprecated" | "active"
   readonly releaseDate?: string
   readonly cost?: {
     readonly input: number
     readonly output?: number
     readonly cacheRead?: number
     readonly cacheWrite?: number
+    readonly tiers?: readonly {
+      readonly input: number
+      readonly output: number
+      readonly cacheRead: number
+      readonly cacheWrite: number
+      readonly context: number
+    }[]
   }
   readonly capabilities: {
     readonly reasoning: boolean
+    readonly tools?: boolean
     readonly input: {
+      readonly text: boolean
+      readonly image: boolean
+      readonly audio: boolean
+      readonly video: boolean
+      readonly pdf: boolean
+    }
+    readonly output?: {
       readonly text: boolean
       readonly image: boolean
       readonly audio: boolean
@@ -75,6 +95,7 @@ export type AppModel = {
   }
   readonly limit: {
     readonly context: number
+    readonly input?: number
     readonly output?: number
   }
   readonly variants?: Readonly<Record<string, unknown>>
@@ -157,6 +178,7 @@ export type AppSession = {
 }
 
 export type SessionActivity =
+  | { readonly type: "idle" }
   | { readonly type: "running" }
   | {
       readonly type: "retry"
@@ -428,6 +450,9 @@ export type AppEvent =
   | { readonly type: "session.updated"; readonly session: AppSession }
   | { readonly type: "session.deleted"; readonly sessionID: string }
   | { readonly type: "session.activity"; readonly sessionID: string; readonly activity: SessionActivity }
+  | { readonly type: "session.pending.changed"; readonly sessionID: string }
+  | { readonly type: "session.pending.promoted"; readonly sessionID: string; readonly item: TimelineItem }
+  | { readonly type: "session.resync"; readonly sessionID: string }
   | { readonly type: "session.error"; readonly sessionID?: string; readonly error?: unknown }
   | { readonly type: "timeline.updated"; readonly item: TimelineItem }
   | { readonly type: "timeline.removed"; readonly sessionID: string; readonly itemID: string }
@@ -465,7 +490,7 @@ export interface ReferenceApi {
 export interface SessionApi {
   list(input?: SessionListInput, options?: RequestOptions): Promise<Page<AppSession>>
   create(
-    input?: LocationInput & { readonly agent?: string; readonly model?: ModelRef },
+    input?: LocationInput & { readonly id?: string; readonly agent?: string; readonly model?: ModelRef },
     options?: RequestOptions,
   ): Promise<AppSession>
   get(input: LocationInput & { readonly sessionID: string }, options?: RequestOptions): Promise<AppSession>
@@ -899,6 +924,8 @@ export type PendingSessionInput = {
   readonly sessionID: string
   readonly sequence: number
   readonly created: number
+  readonly type: "user" | "synthetic" | "compaction"
+  readonly text?: string
   readonly delivery?: "steer" | "queue"
   readonly raw: unknown
 }
@@ -947,6 +974,23 @@ export interface SessionExtrasV2Capability {
   wait(input: { readonly sessionID: string }, options?: RequestOptions): Promise<void>
   context(input: { readonly sessionID: string }, options?: RequestOptions): Promise<readonly TimelineItem[]>
   pending(input: { readonly sessionID: string }, options?: RequestOptions): Promise<readonly PendingSessionInput[]>
+  updatePending(
+    input: {
+      readonly sessionID: string
+      readonly messageID: string
+      readonly text?: string
+      readonly delivery?: "steer" | "queue"
+    },
+    options?: RequestOptions,
+  ): Promise<readonly PendingSessionInput[]>
+  removePending(
+    input: { readonly sessionID: string; readonly messageID: string },
+    options?: RequestOptions,
+  ): Promise<readonly PendingSessionInput[]>
+  reorderPending(
+    input: { readonly sessionID: string; readonly ids: readonly string[] },
+    options?: RequestOptions,
+  ): Promise<readonly PendingSessionInput[]>
   instructionEntries(
     input: { readonly sessionID: string },
     options?: RequestOptions,

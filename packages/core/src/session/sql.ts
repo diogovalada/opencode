@@ -139,12 +139,13 @@ export const SessionPendingTable = sqliteTable(
     data: text({ mode: "json" }).$type<UserData | SyntheticData | Record<string, never>>().notNull(),
     delivery: text().$type<SessionPending.Delivery>(),
     admitted_seq: integer().notNull(),
+    order_seq: integer().notNull(),
     time_created: integer()
       .notNull()
       .$default(() => Date.now()),
   },
   (table) => [
-    index("session_pending_session_delivery_seq_idx").on(table.session_id, table.delivery, table.admitted_seq),
+    index("session_pending_session_delivery_seq_idx").on(table.session_id, table.delivery, table.order_seq),
     uniqueIndex("session_pending_session_compaction_idx")
       .on(table.session_id)
       .where(sql`${table.type} = 'compaction'`),

@@ -54,9 +54,11 @@ import { useServerSDK } from "@/context/server-sdk"
 import { ServerConnection, serverName, useServer } from "@/context/server"
 import { useSettings } from "@/context/settings"
 import { useSync } from "@/context/sync"
+import { createSessionV2Runtime } from "@/context/session-v2-runtime"
 import { useTabs } from "@/context/tabs"
 import { TerminalProvider, useTerminal } from "@/context/terminal"
-import { PromptInput } from "@/components/prompt-input"
+import { composerHasDraft, PromptInput, sessionEditActive } from "@/components/prompt-input"
+import { saveSessionV2PendingEdit } from "@/pages/session/session-v2-edit"
 import { type FollowupDraft, sendFollowupDraft } from "@/components/prompt-input/submit"
 import {
   createPromptInputController,
@@ -514,6 +516,7 @@ export default function Page() {
   }
 
   const info = createMemo(() => (params.id ? sync().session.get(params.id) : undefined))
+  const sessionV2 = createSessionV2Runtime({ sessionID: () => params.id })
   const isChildSession = createMemo(() => !!info()?.parentID)
   const diffs = createMemo(() => (params.id ? list(sync().data.session_diff[params.id]) : []))
   const canReview = createMemo(() => !!sync().project)
@@ -528,7 +531,7 @@ export default function Page() {
   const activeTab = tabState.activeTab
   const activeFileTab = tabState.activeFileTab
   const revertMessageID = createMemo(() => info()?.revert?.messageID)
-  const timeline = createTimelineModel({ sessionID: () => params.id, revertMessageID })
+  const timeline = createTimelineModel({ sessionID: () => params.id, revertMessageID, v2: sessionV2 })
   const historyLoading = timeline.history.loading
   const historyMore = timeline.history.more
   const lastUserMessage = timeline.lastUserMessage
@@ -600,6 +603,12 @@ export default function Page() {
       edit: {},
     }),
   )
+  const [v2Edit, setV2Edit] = createStore({
+    sessionID: undefined as string | undefined,
+    id: undefined as string | undefined,
+    text: "",
+    loaded: false,
+  })
 
   createComputed((prev) => {
     const key = sessionKey()
@@ -1721,7 +1730,13 @@ export default function Page() {
   const queueEnabled = createMemo(() => {
     const id = params.id
     if (!id) return false
-    return settings.general.followup() === "queue" && busy(id) && !composer.blocked() && !isChildSession()
+    return (
+      sessionV2.mode() === "v1" &&
+      settings.general.followup() === "queue" &&
+      busy(id) &&
+      !composer.blocked() &&
+      !isChildSession()
+    )
   })
 
   const followupText = (item: FollowupDraft) => {
@@ -1752,6 +1767,83 @@ export default function Page() {
 
   const followupDock = createMemo(() => queuedFollowups().map((item) => ({ id: item.id, text: followupText(item) })))
 
+  const v2PendingItems = createMemo(() => sessionV2.pending.items().filter((item) => item.type !== "compaction"))
+  const editBlockedByDraft = createMemo(() =>
+    composerHasDraft({ prompt: prompt.current(), contextCount: prompt.context.items().length }),
+  )
+  const v2PendingText = (id: string) => v2PendingItems().find((item) => item.id === id)?.text ?? ""
+  const editingV2Session = () => sessionEditActive(v2Edit, params.id)
+  const v2PendingRows = (lane: "steer" | "queue") => {
+    const items = v2PendingItems().filter((item) => item.delivery === lane)
+    return items.map((item, index) => ({
+      id: item.id,
+      text: item.text || `[${language.t("common.attachment")}]`,
+      editing: editingV2Session() && v2Edit.id === item.id,
+      disableUp: index === 0,
+      disableDown: index === items.length - 1,
+    }))
+  }
+
+  const mutateV2Pending = (action: Promise<unknown>) => void action.catch(fail)
+
+  const reorderV2Pending = (id: string, direction: -1 | 1) => {
+    const items = v2PendingItems()
+    const index = items.findIndex((item) => item.id === id)
+    if (index === -1) return
+    const lane = items[index]?.delivery
+    if (!lane) return
+    const step = direction < 0 ? -1 : 1
+    let target = index + step
+    while (target >= 0 && target < items.length && items[target]?.delivery !== lane) target += step
+    if (target < 0 || target >= items.length) return
+    const ids = items.map((item) => item.id)
+    ;[ids[index], ids[target]] = [ids[target]!, ids[index]!]
+    mutateV2Pending(sessionV2.pending.reorder(ids))
+  }
+
+  const startV2Edit = (id: string) => {
+    const sessionID = params.id
+    if (!sessionID || sessionV2.pending.mutating() || editBlockedByDraft()) return
+    const text = v2PendingText(id)
+    setV2Edit({ sessionID, id, text, loaded: false })
+  }
+
+  const v2EditingFollowup = createMemo(() => {
+    if (!editingV2Session()) return
+    return {
+      id: v2Edit.id!,
+      prompt: [{ type: "text" as const, content: v2Edit.text, start: 0, end: v2Edit.text.length }],
+      context: [],
+    }
+  })
+
+  const clearV2Edit = () => setV2Edit({ sessionID: undefined, id: undefined, text: "", loaded: false })
+
+  const saveV2Edit = async (input: { id: string; text: string }) => {
+    const sessionID = params.id
+    if (!sessionID) return false
+    return saveSessionV2PendingEdit({
+      sessionID,
+      messageID: input.id,
+      text: input.text,
+      currentSession: () => params.id,
+      currentEdit: () => v2Edit,
+      hasPending: (id) => v2PendingItems().some((item) => item.id === id),
+      update: (id, text) => sessionV2.pending.update(id, { text }),
+      refresh: sessionV2.pending.refresh,
+      clear: clearV2Edit,
+      fail,
+    })
+  }
+
+  createEffect(() => {
+    const id = v2Edit.id
+    if (!id || !v2Edit.loaded || !editingV2Session()) return
+    if (sessionV2.pending.loading()) return
+    if (v2PendingItems().some((item) => item.id === id)) return
+    clearV2Edit()
+  })
+
   const sendFollowup = (sessionID: string, id: string, opts?: { manual?: boolean }) => {
     if (sync().session.get(sessionID)?.parentID) return Promise.resolve()
     const item = (followup.items[sessionID] ?? []).find((entry) => entry.id === id)
@@ -1764,18 +1856,26 @@ export default function Page() {
   const editFollowup = (id: string) => {
     const sessionID = params.id
     if (!sessionID) return
-    if (followupBusy(sessionID)) return
+    if (followupBusy(sessionID) || editBlockedByDraft()) return
 
     const item = queuedFollowups().find((entry) => entry.id === id)
     if (!item) return
 
-    setFollowup("items", sessionID, (items) => (items ?? []).filter((entry) => entry.id !== id))
-    setFollowup("failed", sessionID, (value) => (value === id ? undefined : value))
     setFollowup("edit", sessionID, {
       id: item.id,
       prompt: item.prompt,
       context: item.context,
     })
+  }
+
+  const finishFollowupEdit = () => {
+    const sessionID = params.id
+    if (!sessionID) return
+    const edit = followup.edit[sessionID]
+    if (!edit) return
+    setFollowup("items", sessionID, (items) => (items ?? []).filter((entry) => entry.id !== edit.id))
+    setFollowup("failed", sessionID, (value) => (value === edit.id ? undefined : value))
+    setFollowup("edit", sessionID, undefined)
   }
 
   const clearFollowupEdit = () => {
@@ -1872,6 +1972,7 @@ export default function Page() {
   createEffect(() => {
     const sessionID = params.id
     if (!sessionID) return
+    if (sessionV2.mode() !== "v1") return
 
     const item = queuedFollowups()[0]
     if (!item) return
@@ -1914,7 +2015,8 @@ export default function Page() {
     visibleUserMessages,
     historyMore,
     historyLoading,
-    loadMore: (sessionID) => sync().session.history.loadMore(sessionID),
+    loadMore: (sessionID) =>
+      sessionV2.mode() === "v2" ? sessionV2.history.loadMore(sessionID) : sync().session.history.loadMore(sessionID),
     currentMessageId: () => store.messageId,
     pendingMessage: () => ui.pendingMessage,
     setPendingMessage: (value) => setUi("pendingMessage", value),
@@ -1965,12 +2067,34 @@ export default function Page() {
       centered,
       followup: () =>
         params.id && !isChildSession()
-          ? {
-              items: followupDock(),
-              sending: sendingFollowup(),
-              onSend: (id) => void sendFollowup(params.id!, id, { manual: true }),
-              onEdit: editFollowup,
-            }
+          ? sessionV2.mode() === "v2"
+            ? v2PendingItems().length
+              ? {
+                  kind: "pending" as const,
+                  steer: v2PendingRows("steer"),
+                  queue: v2PendingRows("queue"),
+                  disabled: sessionV2.pending.loading() || sessionV2.pending.mutating() || editingV2Session(),
+                  editDisabled: editBlockedByDraft(),
+                  editDisabledReason: language.t("session.followupDock.editBlockedByDraft"),
+                  onMoveUp: (id: string) => reorderV2Pending(id, -1),
+                  onMoveDown: (id: string) => reorderV2Pending(id, 1),
+                  onMoveLane: (id: string, lane: "steer" | "queue") =>
+                    mutateV2Pending(sessionV2.pending.update(id, { delivery: lane })),
+                  onEdit: startV2Edit,
+                  onDelete: (id: string) => mutateV2Pending(sessionV2.pending.remove(id)),
+                }
+              : undefined
+            : followupDock().length
+              ? {
+                  kind: "legacy" as const,
+                  items: followupDock(),
+                  sending: sendingFollowup(),
+                  editDisabled: editBlockedByDraft(),
+                  editDisabledReason: language.t("session.followupDock.editBlockedByDraft"),
+                  onSend: (id: string) => void sendFollowup(params.id!, id, { manual: true }),
+                  onEdit: editFollowup,
+                }
+              : undefined
           : undefined,
       revert: () =>
         rolled().length > 0
@@ -2013,11 +2137,21 @@ export default function Page() {
               comments.clear()
               resumeScroll()
             }}
-            edit={editingFollowup()}
-            onEditLoaded={clearFollowupEdit}
+            edit={sessionV2.mode() === "v2" ? v2EditingFollowup() : editingFollowup()}
+            onEditLoaded={() => {
+              if (sessionV2.mode() === "v2") {
+                setV2Edit("loaded", true)
+                return
+              }
+              finishFollowupEdit()
+            }}
+            onEditCancel={sessionV2.mode() === "v2" ? clearV2Edit : clearFollowupEdit}
+            onEditSubmit={sessionV2.mode() === "v2" ? saveV2Edit : undefined}
             shouldQueue={queueEnabled}
             onQueue={queueFollowup}
-            onAbort={() => {
+            sessionBackend={sessionV2.mode}
+            onAbort={(backend) => {
+              if (backend !== "v1") return
               const id = params.id
               if (!id) return
               setFollowup("paused", id, true)

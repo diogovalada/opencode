@@ -10,6 +10,16 @@ const sessionFreshness = 15_000
 export function createTimelineModel(input: {
   sessionID: Accessor<string | undefined>
   revertMessageID: Accessor<string | undefined>
+  v2?: {
+    mode: Accessor<"checking" | "v1" | "v2">
+    ready: Accessor<boolean>
+    resource: Accessor<boolean | undefined>
+    history: {
+      loading: Accessor<boolean>
+      more: Accessor<boolean>
+      loadMore: (sessionID: string) => Promise<void>
+    }
+  }
 }) {
   const serverSync = useServerSync()
   const sync = useSync()
@@ -17,10 +27,20 @@ export function createTimelineModel(input: {
   let refreshTimer: number | undefined
 
   const [resource] = createResource(
-    () => input.sessionID(),
-    (id) => {
-      clearRefresh()
+    () => {
+      const id = input.sessionID()
       if (!id) return
+      return [id, input.v2?.mode() ?? "v1"] as const
+    },
+    (source) => {
+      if (!source) return
+      const [id, mode] = source
+      clearRefresh()
+      if (mode === "checking") return
+      if (mode === "v2") {
+        input.v2?.resource()
+        return
+      }
 
       const cached = untrack(() => sync().data.message[id] !== undefined)
       const stale = cached && !serverSync().session.fresh(id, sessionFreshness)
@@ -45,6 +65,8 @@ export function createTimelineModel(input: {
   })
   const ready = createMemo(() => {
     const id = input.sessionID()
+    if (input.v2?.mode() === "checking") return false
+    if (input.v2?.mode() === "v2") return input.v2.ready()
     return !id || isTimelineReady(sync().data.message[id], serverSync().session.history.loading(id))
   })
   const userMessages = createMemo(() => selectUserMessages(messages()), emptyUserMessages, { equals: same })
@@ -56,10 +78,12 @@ export function createTimelineModel(input: {
     { equals: same },
   )
   const more = createMemo(() => {
+    if (input.v2?.mode() === "v2") return input.v2.history.more()
     const id = input.sessionID()
     return id ? sync().session.history.more(id) : false
   })
   const loading = createMemo(() => {
+    if (input.v2?.mode() === "v2") return input.v2.history.loading()
     const id = input.sessionID()
     return id ? sync().session.history.loading(id) : false
   })
@@ -68,7 +92,8 @@ export function createTimelineModel(input: {
       sessionID: input.sessionID,
       more,
       loading,
-      loadMore: (sessionID) => sync().session.history.loadMore(sessionID),
+      loadMore: (sessionID) =>
+        input.v2?.mode() === "v2" ? input.v2.history.loadMore(sessionID) : sync().session.history.loadMore(sessionID),
       before: options?.before,
       after: options?.after,
     })

@@ -31,6 +31,7 @@ const names = [
   "arrow-up",
   "arrow-left",
   "arrow-right",
+  "queue",
   "archive",
   "bubble-5",
   "prompt",

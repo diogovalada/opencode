@@ -20,6 +20,12 @@ import { setCursorPosition } from "./editor-dom"
 import { formatServerError } from "@/utils/server-errors"
 import { ScopedKey } from "@/utils/server-scope"
 import { createPromptSubmissionState } from "./submission-state"
+import {
+  isV2SessionNotFoundError,
+  rememberV2Session,
+  type SessionBackendKind,
+} from "@/context/session-v2-runtime"
+import { buildV2Prompt } from "./build-v2-prompt"
 
 type PendingPrompt = {
   abort: AbortController
@@ -189,7 +195,14 @@ type PromptSubmitInput = {
   onNewSessionWorktreeReset?: () => void
   shouldQueue?: Accessor<boolean>
   onQueue?: (draft: FollowupDraft) => void
-  onAbort?: () => void
+  sessionBackend?: Accessor<SessionBackendKind>
+  preferredFollowup?: Accessor<"steer" | "queue">
+  edit?: Accessor<{ id: string } | undefined>
+  onEditSubmit?: Accessor<
+    ((input: { id: string; text: string }) => Promise<"applied" | "detached" | false>) | undefined
+  >
+  onSubmittingChange?: (submitting: boolean) => void
+  onAbort?: (backend: "v1" | "v2") => void
   onSubmit?: () => void
   model?: ModelSelection
 }
@@ -208,6 +221,32 @@ export function createPromptSubmit(input: PromptSubmitInput) {
   const [search] = useSearchParams<{ draftId?: string }>()
   const tabs = useTabs()
   const pendingKey = (sessionID: string) => ScopedKey.from(sdk().scope, sessionID)
+  let v2AdmissionGroup:
+    | {
+        sessionID: string
+        pending: number
+        accepted: boolean
+      }
+    | undefined
+
+  const beginV2Admission = (sessionID: string, delivery: "steer" | "queue" | undefined) => {
+    if (delivery === undefined) {
+      v2AdmissionGroup = { sessionID, pending: 0, accepted: false }
+      serverSync().session.set("session_status", sessionID, { type: "busy" })
+    }
+    if (!v2AdmissionGroup || v2AdmissionGroup.sessionID !== sessionID) return
+    v2AdmissionGroup.pending++
+    return v2AdmissionGroup
+  }
+
+  const settleV2Admission = (group: NonNullable<typeof v2AdmissionGroup> | undefined, accepted: boolean) => {
+    if (!group || group !== v2AdmissionGroup) return
+    group.pending--
+    if (accepted) group.accepted = true
+    if (group.pending > 0 || group.accepted) return
+    v2AdmissionGroup = undefined
+    serverSync().session.set("session_status", group.sessionID, { type: "idle" })
+  }
 
   const errorMessage = (err: unknown) => {
     if (err && typeof err === "object" && "data" in err) {
@@ -222,8 +261,6 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const sessionID = params.id
     if (!sessionID) return Promise.resolve()
 
-    input.onAbort?.()
-
     const key = pendingKey(sessionID)
     const queued = pending.get(key)
     if (queued) {
@@ -232,10 +269,26 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       pending.delete(key)
       return Promise.resolve()
     }
+    let backend = input.sessionBackend?.()
+    if (backend === "checking") {
+      backend = await sdk()
+        .backend.common.sessions.get({ sessionID })
+        .then(() => {
+          rememberV2Session(sessionID)
+          return "v2" as const
+        })
+        .catch((error) => (isV2SessionNotFoundError(error) ? ("v1" as const) : undefined))
+      if (!backend) return
+    }
+    if (backend === "v2") {
+      input.onAbort?.("v2")
+      return sdk()
+        .backend.common.sessions.interrupt({ sessionID })
+        .catch(() => {})
+    }
+    input.onAbort?.("v1")
     return sdk()
-      .client.session.abort({
-        sessionID,
-      })
+      .client.session.abort({ sessionID })
       .catch(() => {})
   }
 
@@ -277,9 +330,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     })
   }
 
-  const handleSubmit = async (event: Event) => {
-    event.preventDefault()
-
+  const performSubmit = async (event: Event) => {
     const target = prompt.capture()
     const submission = createPromptSubmissionState({
       target,
@@ -291,9 +342,22 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const text = currentPrompt.map((part) => ("content" in part ? part.content : "")).join("")
     const images = input.imageAttachments().slice()
     const mode = input.mode()
+    const edit = input.edit?.()
 
     if (text.trim().length === 0 && images.length === 0 && input.commentCount() === 0) {
+      if (edit) return
       if (input.working()) void abort()
+      return
+    }
+
+    if (edit) {
+      const result = await input.onEditSubmit?.()?.({ id: edit.id, text })
+      if (result !== "applied") return
+      clearContext(submission.target())
+      submission.clear()
+      input.setMode("normal")
+      input.setPopover(null)
+      input.onSubmit?.()
       return
     }
 
@@ -360,6 +424,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
 
     let session = input.info()
+    let useV2: boolean | undefined = input.sessionBackend?.() === "v2"
     if (!session && isNewSession) {
       const created = await client.session
         .create()
@@ -372,6 +437,26 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           return undefined
         })
       if (created) {
+        const modern = await sdk()
+          .backend.common.sessions.create({
+            id: created.id,
+            location: { directory: sessionDirectory },
+            agent: currentAgent.name,
+            model: { providerID: currentModel.provider.id, id: currentModel.id, variant },
+          })
+          .then(() => true)
+          .catch(async (err) => {
+            await client.session.delete({ sessionID: created.id }).catch(() => {})
+            showToast({
+              title: language.t("prompt.toast.sessionCreateFailed.title"),
+              description: errorMessage(err),
+            })
+            return false
+          })
+        if (!modern) return
+        rememberV2Session(created.id)
+        sdk().v2Handoff.prepare(created.id)
+        useV2 = true
         seed(sessionDirectory, created)
         session = created
         await startTransition(() => {
@@ -396,6 +481,27 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         description: language.t("prompt.toast.promptSendFailed.description"),
       })
       return
+    }
+
+    if (!isNewSession && input.sessionBackend?.() === "checking") {
+      useV2 = await sdk()
+        .backend.common.sessions.get({ sessionID: session.id })
+        .then(() => {
+          rememberV2Session(session.id)
+          return true
+        })
+        .catch((error) => {
+          if (isV2SessionNotFoundError(error)) return false
+          throw error
+        })
+        .catch((error) => {
+          showToast({
+            title: language.t("prompt.toast.promptSendFailed.title"),
+            description: errorMessage(error),
+          })
+          return undefined
+        })
+      if (useV2 === undefined) return
     }
 
     const model = {
@@ -436,7 +542,19 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return true
     }
 
-    if (!isNewSession && mode === "normal" && input.shouldQueue?.()) {
+    const exactCtrl =
+      event instanceof KeyboardEvent && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+    const primary = input.preferredFollowup?.() ?? "steer"
+    const delivery =
+      useV2 && !isNewSession && mode === "normal" && input.working()
+        ? exactCtrl
+          ? primary === "steer"
+            ? "queue"
+            : "steer"
+          : primary
+        : undefined
+
+    if (!useV2 && !isNewSession && mode === "normal" && input.shouldQueue?.()) {
       input.onQueue?.(draft)
       clearContext(submission.target())
       clearInput()
@@ -447,6 +565,18 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
     if (mode === "shell") {
       clearInput()
+      if (useV2) {
+        await sdk()
+          .backend.capabilities.sessionExtrasV2!.shell({ sessionID: session.id, command: text })
+          .catch((err) => {
+            showToast({
+              title: language.t("prompt.toast.shellSendFailed.title"),
+              description: errorMessage(err),
+            })
+            restoreInput()
+          })
+        return
+      }
       client.session
         .shell({
           sessionID: session.id,
@@ -470,6 +600,34 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       const customCommand = sync().data.command.find((c) => c.name === commandName)
       if (customCommand) {
         clearInput()
+        if (useV2) {
+          const admission = beginV2Admission(session.id, delivery)
+          await sdk()
+            .backend.common.sessions.command({
+              sessionID: session.id,
+              id: Identifier.ascending("message"),
+              command: commandName,
+              arguments: args.join(" "),
+              agent,
+              model: { providerID: model.providerID, id: model.modelID, variant },
+              files: images.map((attachment) => ({
+                uri: attachment.dataUrl,
+                name: attachment.sourcePath ?? attachment.filename,
+                mime: attachment.mime,
+              })),
+              delivery,
+            })
+            .then(() => settleV2Admission(admission, true))
+            .catch((err) => {
+              settleV2Admission(admission, false)
+              showToast({
+                title: language.t("prompt.toast.commandSendFailed.title"),
+                description: formatServerError(err, language.t, language.t("common.requestFailed")),
+              })
+              restoreInput()
+            })
+          return
+        }
         client.session
           .command({
             sessionID: session.id,
@@ -510,6 +668,29 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
     for (const item of commentItems) submission.target().context.remove(item.key)
     clearInput()
+
+    if (useV2) {
+      const admission = beginV2Admission(session.id, delivery)
+      const request = buildV2Prompt({
+        ...draft,
+        images,
+        text,
+        messageID,
+        delivery,
+      })
+      await sdk()
+        .backend.common.sessions.prompt(request)
+        .then(() => settleV2Admission(admission, true))
+        .catch((err) => {
+          settleV2Admission(admission, false)
+          showToast({
+            title: language.t("prompt.toast.promptSendFailed.title"),
+            description: errorMessage(err),
+          })
+          if (restoreInput()) restoreCommentItems(submission.target(), commentItems)
+        })
+      return
+    }
 
     const waitForWorktree = async () => {
       const worktree = WorktreeState.get(sdk().scope, sessionDirectory)
@@ -589,6 +770,20 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       removeOptimisticMessage()
       if (restoreInput()) restoreCommentItems(submission.target(), commentItems)
     })
+  }
+
+  let submitting = false
+  const handleSubmit = async (event: Event) => {
+    event.preventDefault()
+    if (submitting) return
+    submitting = true
+    input.onSubmittingChange?.(true)
+    try {
+      await performSubmit(event)
+    } finally {
+      submitting = false
+      input.onSubmittingChange?.(false)
+    }
   }
 
   return {

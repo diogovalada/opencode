@@ -618,6 +618,79 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         }),
       )
       .handle(
+        "session.pending.update",
+        Effect.fn(function* (ctx) {
+          return {
+            data: yield* session
+              .updatePending({
+                sessionID: ctx.params.sessionID,
+                messageID: ctx.params.messageID,
+                text: ctx.payload.text,
+                delivery: ctx.payload.delivery,
+              })
+              .pipe(
+                Effect.catchTags({
+                  "Session.NotFoundError": (error) =>
+                    new SessionNotFoundError({
+                      sessionID: error.sessionID,
+                      message: `Session not found: ${error.sessionID}`,
+                    }),
+                  "Session.MessageNotFoundError": (error) =>
+                    new MessageNotFoundError({
+                      sessionID: error.sessionID,
+                      messageID: error.messageID,
+                      message: `Pending message not found: ${error.messageID}`,
+                    }),
+                }),
+              ),
+          }
+        }),
+      )
+      .handle(
+        "session.pending.remove",
+        Effect.fn(function* (ctx) {
+          return {
+            data: yield* session.removePending(ctx.params).pipe(
+              Effect.catchTags({
+                "Session.NotFoundError": (error) =>
+                  new SessionNotFoundError({
+                    sessionID: error.sessionID,
+                    message: `Session not found: ${error.sessionID}`,
+                  }),
+                "Session.MessageNotFoundError": (error) =>
+                  new MessageNotFoundError({
+                    sessionID: error.sessionID,
+                    messageID: error.messageID,
+                    message: `Pending message not found: ${error.messageID}`,
+                  }),
+              }),
+            ),
+          }
+        }),
+      )
+      .handle(
+        "session.pending.reorder",
+        Effect.fn(function* (ctx) {
+          return {
+            data: yield* session.reorderPending({ sessionID: ctx.params.sessionID, ids: ctx.payload.ids }).pipe(
+              Effect.catchTags({
+                "Session.NotFoundError": (error) =>
+                  new SessionNotFoundError({
+                    sessionID: error.sessionID,
+                    message: `Session not found: ${error.sessionID}`,
+                  }),
+                "Session.PendingInputConflictError": (error) =>
+                  new ConflictError({
+                    message:
+                      "Pending input order must contain each current mutable input exactly once and preserve delivery lanes",
+                    resource: error.sessionID,
+                  }),
+              }),
+            ),
+          }
+        }),
+      )
+      .handle(
         "session.instructions.entry.list",
         Effect.fn(function* (ctx) {
           const instructions = yield* InstructionEntry.Service

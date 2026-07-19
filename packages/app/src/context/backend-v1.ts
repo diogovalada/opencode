@@ -634,9 +634,14 @@ function toSession(input: Session): AppSession {
 function toModel(input: Model): AppModel {
   return {
     id: input.id,
+    apiID: input.api.id,
     providerID: input.providerID,
     name: input.name,
     family: input.family,
+    package: input.api.npm,
+    settings: input.options,
+    headers: input.headers,
+    status: input.status,
     releaseDate: input.release_date,
     cost: {
       input: input.cost.input,
@@ -646,7 +651,9 @@ function toModel(input: Model): AppModel {
     },
     capabilities: {
       reasoning: input.capabilities.reasoning,
+      tools: input.capabilities.toolcall,
       input: input.capabilities.input,
+      output: input.capabilities.output,
     },
     limit: input.limit,
     variants: input.variants,
@@ -715,7 +722,7 @@ function toReference(input: import("@opencode-ai/sdk-v1/v2/client").ReferenceInf
 }
 
 function toActivity(input: import("@opencode-ai/sdk-v1/v2/client").SessionStatus): SessionActivity | undefined {
-  if (input.type === "idle") return
+  if (input.type === "idle") return input
   if (input.type === "busy") return { type: "running" }
   return input
 }

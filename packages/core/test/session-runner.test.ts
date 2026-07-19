@@ -2580,6 +2580,49 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
+  it.effect("promotes steers admitted during tool execution before queued turns", () =>
+    Effect.gen(function* () {
+      const session = yield* setup
+      yield* admit(session, "Start working")
+
+      responses = [
+        reply.tool("call-echo", "echo", { text: "hello" }),
+        reply.stop(),
+        reply.stop(),
+        reply.stop(),
+      ]
+      toolExecutionGate = yield* Deferred.make<void>()
+      toolExecutionsStarted = yield* Deferred.make<void>()
+      toolExecutionsReady = 1
+
+      const run = yield* session.resume(sessionID).pipe(Effect.forkChild)
+      yield* Deferred.await(toolExecutionsStarted)
+      yield* session.prompt({ sessionID, text: "First steer", resume: false })
+      yield* session.prompt({ sessionID, text: "Second steer", resume: false })
+      yield* session.prompt({ sessionID, text: "Queue first", delivery: "queue", resume: false })
+      yield* session.prompt({ sessionID, text: "Queue second", delivery: "queue", resume: false })
+      yield* Deferred.succeed(toolExecutionGate, undefined)
+      yield* Fiber.join(run)
+
+      expect(requests).toHaveLength(4)
+      expect(userTexts(requests[0]!)).toEqual(["Start working"])
+      expect(userTexts(requests[1]!)).toEqual(["Start working", "First steer", "Second steer"])
+      expect(userTexts(requests[2]!)).toEqual([
+        "Start working",
+        "First steer",
+        "Second steer",
+        "Queue first",
+      ])
+      expect(userTexts(requests[3]!)).toEqual([
+        "Start working",
+        "First steer",
+        "Second steer",
+        "Queue first",
+        "Queue second",
+      ])
+    }),
+  )
+
   it.effect("promotes queued input after continuation ends", () =>
     Effect.gen(function* () {
       const session = yield* setup

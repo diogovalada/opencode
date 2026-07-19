@@ -75,6 +75,8 @@ import { createPromptInputTransientState } from "./prompt-input/transient-state"
 import { showToast } from "@/utils/toast"
 import { ImagePreview } from "@opencode-ai/ui/image-preview"
 import type { ReferenceInfo } from "@opencode-ai/sdk/v2/client"
+import type { SessionBackendKind } from "@/context/session-v2-runtime"
+import { useSettings } from "@/context/settings"
 
 export type PromptInputState = ReturnType<typeof usePrompt>
 
@@ -86,6 +88,29 @@ export type PromptInputHistory = {
 export type PromptInputSubmission = {
   abort: () => Promise<void> | void
   handleSubmit: (event: Event) => Promise<void> | void
+}
+
+export function composerHasDraft(input: { prompt: Prompt; contextCount: number }) {
+  return !isPromptEqual(input.prompt, DEFAULT_PROMPT) || input.contextCount > 0
+}
+
+export function dispatchComposerEditLoad(input: {
+  blocked: boolean
+  onLoaded?: () => void
+  onCancel?: () => void
+}) {
+  if (input.blocked) {
+    input.onCancel?.()
+    return
+  }
+  input.onLoaded?.()
+}
+
+export function sessionEditActive(
+  edit: { sessionID?: string; id?: string },
+  sessionID: string | undefined,
+) {
+  return !!sessionID && edit.sessionID === sessionID && !!edit.id
 }
 
 export type PromptInputControls = {
@@ -168,9 +193,12 @@ export interface PromptInputProps {
   onNewSessionWorktreeReset?: () => void
   edit?: { id: string; prompt: Prompt; context: FollowupDraft["context"] }
   onEditLoaded?: () => void
+  onEditCancel?: () => void
+  onEditSubmit?: (input: { id: string; text: string }) => Promise<"applied" | "detached" | false>
   shouldQueue?: () => boolean
   onQueue?: (draft: FollowupDraft) => void
-  onAbort?: () => void
+  sessionBackend?: () => SessionBackendKind
+  onAbort?: (backend: "v1" | "v2") => void
   onSubmit?: () => void
   toolbar?: JSX.Element
 }
@@ -216,6 +244,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const permission = usePermission()
   const language = useLanguage()
   const platform = usePlatform()
+  const settings = useSettings()
   const tabs = () => props.controls.session.tabs
   let editorRef!: HTMLDivElement
   let fileInputRef: HTMLInputElement | undefined
@@ -350,6 +379,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     () => prompt.capture(),
     Math.floor(Math.random() * EXAMPLES.length),
   )
+  const [submitting, setSubmitting] = createSignal(false)
   const buttonsSpring = useSpring(() => (store.mode === "normal" ? 1 : 0), { visualDuration: 0.2, bounce: 0 })
   const motion = (value: number) => ({
     opacity: value,
@@ -372,7 +402,29 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       .join("")
     return text.trim().length === 0 && imageAttachments().length === 0 && commentCount() === 0
   })
-  const stopping = createMemo(() => working() && blank())
+  const editing = createMemo(() => !!props.edit?.id)
+  const stopping = createMemo(() => working() && blank() && !editing())
+  const submitDisabled = createMemo(() => submitting() || (editing() ? blank() : !working() && blank()))
+  const submitIcon = createMemo(() => {
+    if (stopping()) return "stop"
+    if (editing()) return "pencil-line"
+    if (store.mode === "shell") return "arrow-undo-down"
+    return "arrow-up"
+  })
+  const submitLabel = createMemo(() => {
+    if (stopping()) return language.t("prompt.action.stop")
+    if (editing()) return language.t("session.followupDock.edit")
+    return language.t("prompt.action.send")
+  })
+  const cancelEdit = () => {
+    props.onEditCancel?.()
+    comments.clear()
+    prompt.reset()
+    for (const item of prompt.context.items()) prompt.context.remove(item.key)
+    setStore("mode", "normal")
+    closePopover()
+    queueScroll()
+  }
   const tip = () => {
     if (stopping()) {
       return (
@@ -385,7 +437,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
     return (
       <div class="flex items-center gap-2">
-        <span>{language.t("prompt.action.send")}</span>
+        <span>{submitLabel()}</span>
         <Icon name="enter" size="small" class="text-icon-base" />
       </div>
     )
@@ -1214,12 +1266,34 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     history.add(prompt, mode, mode === "shell" ? [] : historyComments())
   }
 
+  let loadedEditID: string | undefined
   createEffect(
     on(
       () => props.edit?.id,
       (id) => {
         const edit = props.edit
-        if (!id || !edit) return
+        if (!id || !edit) {
+          if (!loadedEditID) return
+          loadedEditID = undefined
+          comments.clear()
+          prompt.reset()
+          for (const item of prompt.context.items()) prompt.context.remove(item.key)
+          setStore("mode", "normal")
+          closePopover()
+          queueScroll()
+          return
+        }
+
+        const blocked = composerHasDraft({ prompt: prompt.current(), contextCount: prompt.context.items().length })
+        if (blocked) {
+          showToast({ title: language.t("session.followupDock.editBlockedByDraft") })
+          dispatchComposerEditLoad({ blocked, onLoaded: props.onEditLoaded, onCancel: props.onEditCancel })
+          requestAnimationFrame(() => {
+            editorRef.focus()
+            queueScroll()
+          })
+          return
+        }
 
         for (const item of prompt.context.items()) {
           prompt.context.remove(item.key)
@@ -1242,12 +1316,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         setStore("historyIndex", -1)
         setStore("savedPrompt", null)
         prompt.set(edit.prompt, promptLength(edit.prompt))
+        loadedEditID = id
         requestAnimationFrame(() => {
           editorRef.focus()
           setCursorPosition(editorRef, promptLength(edit.prompt))
           queueScroll()
         })
-        props.onEditLoaded?.()
+        dispatchComposerEditLoad({ blocked, onLoaded: props.onEditLoaded, onCancel: props.onEditCancel })
       },
       { defer: true },
     ),
@@ -1333,6 +1408,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       onNewSessionWorktreeReset: props.onNewSessionWorktreeReset,
       shouldQueue: props.shouldQueue,
       onQueue: props.onQueue,
+      sessionBackend: props.sessionBackend,
+      preferredFollowup: settings.general.followup,
+      edit: () => (props.edit ? { id: props.edit.id } : undefined),
+      onEditSubmit: () => props.onEditSubmit,
+      onSubmittingChange: setSubmitting,
       onAbort: props.onAbort,
       onSubmit: props.onSubmit,
       model: props.controls.model.selection,
@@ -1662,7 +1742,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     role="textbox"
                     aria-multiline="true"
                     aria-label={designPlaceholder()}
-                    contenteditable="true"
+                    contenteditable={submitting() ? "false" : "true"}
                     autocapitalize={store.mode === "normal" ? "sentences" : "off"}
                     autocorrect={store.mode === "normal" ? "on" : "off"}
                     spellcheck={store.mode === "normal"}
@@ -1696,7 +1776,22 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               <div class="flex h-11 items-center px-2">
                 <div class="flex min-w-0 flex-1 items-center gap-1">
                   {fileAttachmentInput()}
-                  <TooltipV2
+                  <Show when={editing()}>
+                    <TooltipV2 placement="top" value={language.t("common.cancel")}>
+                      <IconButtonV2
+                        data-action="prompt-edit-cancel"
+                        type="button"
+                        icon={<IconV2 name="close" />}
+                        variant="ghost-muted"
+                        size="large"
+                        style={buttons()}
+                        onClick={cancelEdit}
+                        aria-label={language.t("common.cancel")}
+                      />
+                    </TooltipV2>
+                  </Show>
+                  <Show when={!editing()}>
+                    <TooltipV2
                     placement="top"
                     value={
                       <>
@@ -1736,7 +1831,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                         </MenuV2.Content>
                       </MenuV2.Portal>
                     </MenuV2>
-                  </TooltipV2>
+                    </TooltipV2>
+                  </Show>
                   <Show when={showAgentControl()}>
                     <ComposerAgentControl state={agentControlState()} />
                   </Show>
@@ -1805,20 +1901,20 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     </div>
                   </Show>
                 </div>
-                <TooltipV2 placement="top" inactive={!working() && blank()} value={tip()}>
+                <TooltipV2 placement="top" inactive={submitDisabled()} value={tip()}>
                   <IconButton
                     data-action="prompt-submit"
                     type="submit"
-                    disabled={!working() && blank()}
+                    disabled={submitDisabled()}
                     tabIndex={store.mode === "normal" ? undefined : -1}
-                    icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
+                    icon={submitIcon() as any}
                     variant="primary"
                     class="size-7 rounded-md p-[6px] text-v2-icon-icon-muted shadow-[var(--v2-elevation-button-contrast)] disabled:opacity-50"
                     style={{
                       "background-image":
                         "linear-gradient(180deg,var(--v2-alpha-light-20) 0%,var(--v2-alpha-light-0) 100%),linear-gradient(90deg,var(--v2-background-bg-contrast) 0%,var(--v2-background-bg-contrast) 100%)",
                     }}
-                    aria-label={stopping() ? language.t("prompt.action.stop") : language.t("prompt.action.send")}
+                    aria-label={submitLabel()}
                   />
                 </TooltipV2>
               </div>
@@ -1884,7 +1980,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   role="textbox"
                   aria-multiline="true"
                   aria-label={placeholder()}
-                  contenteditable="true"
+                  contenteditable={submitting() ? "false" : "true"}
                   autocapitalize={store.mode === "normal" ? "sentences" : "off"}
                   autocorrect={store.mode === "normal" ? "on" : "off"}
                   spellcheck={store.mode === "normal"}
@@ -1941,16 +2037,16 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 />
 
                 <div class="flex items-center gap-1 pointer-events-auto">
-                  <Tooltip placement="top" inactive={!working() && blank()} value={tip()}>
+                  <Tooltip placement="top" inactive={submitDisabled()} value={tip()}>
                     <IconButton
                       data-action="prompt-submit"
                       type="submit"
-                      disabled={!working() && blank()}
+                      disabled={submitDisabled()}
                       tabIndex={store.mode === "normal" ? undefined : -1}
-                      icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
+                      icon={submitIcon() as any}
                       variant="primary"
                       class="size-8"
-                      aria-label={stopping() ? language.t("prompt.action.stop") : language.t("prompt.action.send")}
+                      aria-label={submitLabel()}
                     />
                   </Tooltip>
                 </div>
@@ -1964,25 +2060,44 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     "pointer-events": buttonsSpring() > 0.5 ? "auto" : "none",
                   }}
                 >
-                  <TooltipKeybind
-                    placement="top"
-                    title={language.t("prompt.action.attachFile")}
-                    keybind={command.keybind("file.attach")}
+                  <Show
+                    when={editing()}
+                    fallback={
+                      <TooltipKeybind
+                        placement="top"
+                        title={language.t("prompt.action.attachFile")}
+                        keybind={command.keybind("file.attach")}
+                      >
+                        <Button
+                          data-action="prompt-attach"
+                          type="button"
+                          variant="ghost"
+                          class="size-8 p-0"
+                          style={buttons()}
+                          onClick={pick}
+                          disabled={store.mode !== "normal"}
+                          tabIndex={store.mode === "normal" ? undefined : -1}
+                          aria-label={language.t("prompt.action.attachFile")}
+                        >
+                          <Icon name="plus" class="size-4.5" />
+                        </Button>
+                      </TooltipKeybind>
+                    }
                   >
-                    <Button
-                      data-action="prompt-attach"
-                      type="button"
-                      variant="ghost"
-                      class="size-8 p-0"
-                      style={buttons()}
-                      onClick={pick}
-                      disabled={store.mode !== "normal"}
-                      tabIndex={store.mode === "normal" ? undefined : -1}
-                      aria-label={language.t("prompt.action.attachFile")}
-                    >
-                      <Icon name="plus" class="size-4.5" />
-                    </Button>
-                  </TooltipKeybind>
+                    <Tooltip placement="top" value={language.t("common.cancel")}>
+                      <Button
+                        data-action="prompt-edit-cancel"
+                        type="button"
+                        variant="ghost"
+                        class="size-8 p-0"
+                        style={buttons()}
+                        onClick={cancelEdit}
+                        aria-label={language.t("common.cancel")}
+                      >
+                        <Icon name="close" class="size-4.5" />
+                      </Button>
+                    </Tooltip>
+                  </Show>
                 </div>
               </div>
             </div>

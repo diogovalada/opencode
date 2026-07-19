@@ -101,13 +101,8 @@ export function SessionComposerRegion(props: {
                 "margin-top": `${-controller.lift()}px`,
               }}
             >
-              <Show when={controller.followup()?.items.length}>
-                <SessionFollowupDock
-                  items={controller.followup()!.items}
-                  sending={controller.followup()!.sending}
-                  onSend={controller.followup()!.onSend}
-                  onEdit={controller.followup()!.onEdit}
-                />
+              <Show when={controller.followup()} keyed>
+                {(followup) => <SessionFollowupDock {...followup} />}
               </Show>
               <Show
                 when={controller.child()}

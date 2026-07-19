@@ -157,6 +157,7 @@ const layer = Layer.effect(
     const attemptStep = Effect.fn("SessionRunner.attemptStep")(function* (
       sessionID: SessionSchema.ID,
       promotion: SessionPending.Delivery | undefined,
+      promotionRequired: boolean,
       step: number,
       recoverOverflow?: typeof compaction.compact,
       assistantMessageID?: SessionMessage.ID,
@@ -173,13 +174,11 @@ const layer = Layer.effect(
       yield* InstructionState.prepare(db, events, instructions, session.id)
       let currentStep = step
       if (promotion) {
-        let promoted = 0
-        if (promotion === "steer") promoted = yield* SessionPending.promoteSteers(db, events, session.id)
-        if (promotion === "queue") {
-          promoted += Number(yield* SessionPending.promoteNextQueued(db, events, session.id))
-          promoted += yield* SessionPending.promoteSteers(db, events, session.id)
-        }
+        const promoted = yield* SessionPending.promoteForTurn(db, events, session.id, promotion)
         if (promoted > 0) currentStep = 1
+        // Pending-only eligibility is provisional until promotion claims input. Tool-result
+        // continuation may proceed without a successful opportunistic steer promotion.
+        if (promoted === 0 && promotionRequired) return { _tag: "NoWork" } as const
       }
       const resolved = yield* models.resolve(session)
       const model = resolved.model
@@ -439,6 +438,7 @@ const layer = Layer.effect(
     const runStep = Effect.fnUntraced(function* (
       sessionID: SessionSchema.ID,
       promotion: SessionPending.Delivery | undefined,
+      promotionRequired: boolean,
       step: number,
     ) {
       // Compaction restarts rebuild the request from compacted history without re-promoting.
@@ -450,7 +450,14 @@ const layer = Layer.effect(
       let assistantMessageID: SessionMessage.ID | undefined
       while (true) {
         const attempt = yield* Effect.suspend(() =>
-          attemptStep(sessionID, currentPromotion, currentStep, recoverOverflow, assistantMessageID),
+          attemptStep(
+            sessionID,
+            currentPromotion,
+            promotionRequired,
+            currentStep,
+            recoverOverflow,
+            assistantMessageID,
+          ),
         ).pipe(
           Effect.tapError((error) =>
             error instanceof SessionRunnerRetry.RetryableFailure
@@ -472,7 +479,9 @@ const layer = Layer.effect(
               .pipe(Effect.andThen(Effect.fail(error.cause)))
           }),
         )
-        if (attempt._tag === "Completed") return { needsContinuation: attempt.needsContinuation, step: attempt.step }
+        if (attempt._tag === "NoWork") return attempt
+        if (attempt._tag === "Completed")
+          return { _tag: "Completed", needsContinuation: attempt.needsContinuation, step: attempt.step } as const
         if (attempt._tag === "RestartAfterOverflowCompaction") recoverOverflow = undefined
         yield* Effect.yieldNow
         currentPromotion = undefined
@@ -524,6 +533,7 @@ const layer = Layer.effect(
       if (!input.force && !hasSteer && !hasQueue) return
       yield* failInterruptedTools(input.sessionID)
       let promotion: SessionPending.Delivery | undefined = hasSteer ? "steer" : hasQueue ? "queue" : undefined
+      let promotionRequired = promotion !== undefined
       let shouldRun = input.force || hasSteer || hasQueue
       while (shouldRun) {
         let needsContinuation = true
@@ -533,7 +543,11 @@ const layer = Layer.effect(
         // a provider error suppresses it. Pending steers also continue the loop so
         // interjections are answered before the session goes idle.
         while (needsContinuation) {
-          const result = yield* runStep(input.sessionID, promotion, step)
+          const result = yield* runStep(input.sessionID, promotion, promotionRequired, step)
+          if (result._tag === "NoWork") {
+            needsContinuation = false
+            break
+          }
           // Steer/queue promotion inside runStep has already made the pending input a visible
           // user message by this point, so the first-user-message check below is reliable.
           if (!titleAttempted.has(input.sessionID)) {
@@ -544,17 +558,21 @@ const layer = Layer.effect(
           step = result.step + 1
           if (needsContinuation) {
             promotion = (yield* SessionPending.compaction(db, input.sessionID)) ? undefined : "steer"
+            // Tool results genuinely require another model turn; steer promotion is opportunistic.
+            promotionRequired = false
             continue
           }
           yield* runPendingCompaction(input.sessionID)
           promotion = "steer"
           needsContinuation = yield* SessionPending.has(db, input.sessionID, "steer")
+          promotionRequired = needsContinuation
         }
         yield* runPendingCompaction(input.sessionID)
         const hasSteer = yield* SessionPending.has(db, input.sessionID, "steer")
         const hasQueue = hasSteer ? false : yield* SessionPending.has(db, input.sessionID, "queue")
         shouldRun = hasSteer || hasQueue
         promotion = hasSteer ? "steer" : hasQueue ? "queue" : undefined
+        promotionRequired = shouldRun
       }
     })
 

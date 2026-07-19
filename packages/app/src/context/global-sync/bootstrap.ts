@@ -1,5 +1,6 @@
 import type {
   Config,
+  Agent,
   OpencodeClient,
   Path,
   PermissionRequest,
@@ -111,10 +112,14 @@ export async function bootstrapGlobal(input: {
   formatMoreCount: (count: number) => string
   setGlobalStore: SetStoreFunction<GlobalStore>
   queryClient: QueryClient
+  loadProviders?: () => Promise<NormalizedProviderListResponse>
 }) {
   const slow = [
     () => input.queryClient.fetchQuery(loadGlobalConfigQuery(input.scope, input.serverSDK)),
-    () => input.queryClient.fetchQuery(loadProvidersQuery(input.scope, null, input.serverSDK)),
+    () =>
+      input.queryClient.fetchQuery(
+        loadProvidersQueryWith(input.scope, null, input.loadProviders ?? legacyProviderLoader(input.serverSDK)),
+      ),
     () => input.queryClient.fetchQuery(loadPathQuery(input.scope, null, input.serverSDK)),
     () =>
       input.queryClient
@@ -179,16 +184,31 @@ function warmSessions(input: {
 }
 
 export const loadProvidersQuery = (scope: ServerScope, directory: string | null, sdk: OpencodeClient) =>
+  loadProvidersQueryWith(scope, directory, legacyProviderLoader(sdk))
+
+export const loadProvidersQueryWith = (
+  scope: ServerScope,
+  directory: string | null,
+  load: () => Promise<NormalizedProviderListResponse>,
+) =>
   queryOptions({
     queryKey: [scope, directory, "providers"],
-    queryFn: () => retry(() => sdk.provider.list().then((x) => normalizeProviderList(x.data!))),
+    queryFn: () => retry(load),
   })
 
+const legacyProviderLoader = (sdk: OpencodeClient) => () =>
+  sdk.provider.list().then((x) => normalizeProviderList(x.data!))
+
 export const loadAgentsQuery = (scope: ServerScope, directory: string | null, sdk: OpencodeClient) =>
+  loadAgentsQueryWith(scope, directory, legacyAgentLoader(sdk))
+
+export const loadAgentsQueryWith = (scope: ServerScope, directory: string | null, load: () => Promise<Agent[]>) =>
   queryOptions({
     queryKey: [scope, directory, "agents"],
-    queryFn: () => retry(() => sdk.app.agents().then((x) => normalizeAgentList(x.data))),
+    queryFn: () => retry(load),
   })
+
+const legacyAgentLoader = (sdk: OpencodeClient) => () => sdk.app.agents().then((x) => normalizeAgentList(x.data))
 
 export const loadPathQuery = (scope: ServerScope, directory: string | null, sdk: OpencodeClient) =>
   queryOptions<Path>({
@@ -221,6 +241,8 @@ export async function bootstrapDirectory(input: {
   }
   queryClient: QueryClient
   session?: ServerSession
+  loadProviders?: () => Promise<NormalizedProviderListResponse>
+  loadAgents?: () => Promise<Agent[]>
 }) {
   const loading = input.store.status !== "complete"
   const seededProject = projectID(input.directory, input.global.project)
@@ -240,7 +262,9 @@ export async function bootstrapDirectory(input: {
       () => Promise.resolve(input.loadSessions(input.directory)),
       () =>
         input.queryClient
-          .ensureQueryData(loadAgentsQuery(input.scope, input.directory, input.sdk))
+          .ensureQueryData(
+            loadAgentsQueryWith(input.scope, input.directory, input.loadAgents ?? legacyAgentLoader(input.sdk)),
+          )
           .then((data) => input.setStore("agent", data)),
       () =>
         retry(() => input.sdk.config.get().then((x) => input.setStore("config", reconcile(x.data!, { merge: false })))),
@@ -354,14 +378,22 @@ export async function bootstrapDirectory(input: {
       input.mcp && (() => input.queryClient.fetchQuery(loadMcpQuery(input.scope, input.directory, input.sdk))),
       input.mcp && (() => input.queryClient.fetchQuery(loadMcpResourcesQuery(input.scope, input.directory, input.sdk))),
       () =>
-        input.queryClient.fetchQuery(loadProvidersQuery(input.scope, input.directory, input.sdk)).catch((err) => {
-          const project = getFilename(input.directory)
-          showToast({
-            variant: "error",
-            title: input.translate("toast.project.reloadFailed.title", { project }),
-            description: formatServerError(err, input.translate),
-          })
-        }),
+        input.queryClient
+          .fetchQuery(
+            loadProvidersQueryWith(
+              input.scope,
+              input.directory,
+              input.loadProviders ?? legacyProviderLoader(input.sdk),
+            ),
+          )
+          .catch((err) => {
+            const project = getFilename(input.directory)
+            showToast({
+              variant: "error",
+              title: input.translate("toast.project.reloadFailed.title", { project }),
+              description: formatServerError(err, input.translate),
+            })
+          }),
     ].filter(Boolean) as (() => Promise<any>)[]
 
     await waitForPaint()

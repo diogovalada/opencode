@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { coalesceServerEvents, enqueueServerEvent, resumeStreamAfterPageShow } from "./server-sdk"
+import {
+  coalesceServerEvents,
+  createV2SessionHandoffBuffer,
+  enqueueServerEvent,
+  resumeStreamAfterPageShow,
+  selectEventFetch,
+  v2EventChannels,
+} from "./server-sdk"
 import type { Event } from "@opencode-ai/sdk/v2/client"
 
 describe("resumeStreamAfterPageShow", () => {
@@ -11,6 +18,55 @@ describe("resumeStreamAfterPageShow", () => {
     resumeStreamAfterPageShow({ persisted: true } as PageTransitionEvent, start)
 
     expect(starts).toBe(1)
+  })
+})
+
+describe("selectEventFetch", () => {
+  const platformFetch = () => undefined
+
+  test("uses browser fetch for loopback HTTP streams", () => {
+    expect(selectEventFetch("http://127.0.0.1:4096", platformFetch)).toBeUndefined()
+    expect(selectEventFetch("http://localhost:4096", platformFetch)).toBeUndefined()
+    expect(selectEventFetch("http://[::1]:4096", platformFetch)).toBeUndefined()
+  })
+
+  test("uses platform fetch for remote HTTP streams", () => {
+    expect(selectEventFetch("http://example.test:4096", platformFetch)).toBe(platformFetch)
+  })
+
+  test("uses platform fetch for HTTPS and unparseable server URLs", () => {
+    expect(selectEventFetch("https://example.test", platformFetch)).toBe(platformFetch)
+    expect(selectEventFetch("not a server URL", platformFetch)).toBe(platformFetch)
+  })
+})
+
+describe("v2EventChannels", () => {
+  test("forwards locationless lifecycle events to directory consumers", () => {
+    expect(v2EventChannels("/repo")).toEqual(["/repo", "global"])
+    expect(v2EventChannels("global")).toEqual(["global"])
+  })
+
+  test("routes equivalent Windows directory forms through one channel", () => {
+    expect(v2EventChannels("C:\\repo")).toEqual(["C:/repo", "global"])
+    expect(v2EventChannels("C:/repo/")).toEqual(["C:/repo", "global"])
+  })
+})
+
+describe("createV2SessionHandoffBuffer", () => {
+  test("captures a new session while no route subscriber is mounted", () => {
+    const handoff = createV2SessionHandoffBuffer()
+    const event = {
+      type: "session.pending.changed" as const,
+      sessionID: "session",
+    }
+
+    handoff.prepare("session")
+    handoff.record(event)
+
+    expect(handoff.read("session")).toEqual([event])
+    expect(handoff.read("session")).toEqual([event])
+    handoff.complete("session")
+    expect(handoff.read("session")).toEqual([])
   })
 })
 

@@ -122,6 +122,12 @@ export class PromptConflictError extends Schema.TaggedErrorClass<PromptConflictE
   sessionID: SessionSchema.ID,
   messageID: SessionMessage.ID,
 }) {}
+export class PendingInputConflictError extends Schema.TaggedErrorClass<PendingInputConflictError>()(
+  "Session.PendingInputConflictError",
+  {
+    sessionID: SessionSchema.ID,
+  },
+) {}
 export class SyntheticConflictError extends Schema.TaggedErrorClass<SyntheticConflictError>()(
   "Session.SyntheticConflictError",
   {
@@ -154,6 +160,7 @@ export type Error =
   | MessageDecodeError
   | OperationUnavailableError
   | PromptConflictError
+  | PendingInputConflictError
   | SyntheticConflictError
   | AttachmentError
   | CompactionConflictError
@@ -189,10 +196,24 @@ export interface Interface {
   ) => Effect.Effect<SessionMessage.Info[], NotFoundError | MessageDecodeError>
   /**
    * Durable admitted session work not yet visible in projected history,
-   * ordered by admission. Includes unpromoted user and synthetic inputs and
+   * ordered by pending execution order. Includes unpromoted user and synthetic inputs and
    * unhandled compaction barriers.
    */
   readonly pending: (sessionID: SessionSchema.ID) => Effect.Effect<SessionPending.Info[], NotFoundError>
+  readonly updatePending: (input: {
+    sessionID: SessionSchema.ID
+    messageID: SessionMessage.ID
+    text?: string
+    delivery?: SessionPending.Delivery
+  }) => Effect.Effect<SessionPending.Info[], NotFoundError | MessageNotFoundError>
+  readonly removePending: (input: {
+    sessionID: SessionSchema.ID
+    messageID: SessionMessage.ID
+  }) => Effect.Effect<SessionPending.Info[], NotFoundError | MessageNotFoundError>
+  readonly reorderPending: (input: {
+    sessionID: SessionSchema.ID
+    ids: ReadonlyArray<SessionMessage.ID>
+  }) => Effect.Effect<SessionPending.Info[], NotFoundError | PendingInputConflictError>
   /**
    * Durable, ordered session log read. Replays public durable
    * session events after the exclusive `after` cursor, emits a `Synced`
@@ -492,6 +513,41 @@ const layer = Layer.effect(
       pending: Effect.fn("V2Session.pending")(function* (sessionID) {
         yield* result.get(sessionID)
         return yield* SessionPending.list(db, sessionID)
+      }),
+      updatePending: Effect.fn("V2Session.updatePending")(function* (input) {
+        yield* result.get(input.sessionID)
+        return yield* SessionPending.update(db, events, {
+          sessionID: input.sessionID,
+          id: input.messageID,
+          text: input.text,
+          delivery: input.delivery,
+        }).pipe(
+          Effect.catchTag(
+            "SessionPending.PendingNotFound",
+            () => new MessageNotFoundError({ sessionID: input.sessionID, messageID: input.messageID }),
+          ),
+        )
+      }),
+      removePending: Effect.fn("V2Session.removePending")(function* (input) {
+        yield* result.get(input.sessionID)
+        return yield* SessionPending.remove(db, events, {
+          sessionID: input.sessionID,
+          id: input.messageID,
+        }).pipe(
+          Effect.catchTag(
+            "SessionPending.PendingNotFound",
+            () => new MessageNotFoundError({ sessionID: input.sessionID, messageID: input.messageID }),
+          ),
+        )
+      }),
+      reorderPending: Effect.fn("V2Session.reorderPending")(function* (input) {
+        yield* result.get(input.sessionID)
+        return yield* SessionPending.reorder(db, events, input).pipe(
+          Effect.catchTag(
+            "SessionPending.PendingOrderConflict",
+            () => new PendingInputConflictError({ sessionID: input.sessionID }),
+          ),
+        )
       }),
       log: (input) =>
         Stream.unwrap(

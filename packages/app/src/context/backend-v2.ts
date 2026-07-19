@@ -64,10 +64,12 @@ export function createV2Backend(client: OpenCodeClient, defaultLocation?: Locati
       catalog: {
         providers: async (input, options) => {
           const params = { location: location(input) }
-          const [providers, models, selected] = await Promise.all([
+          // model.default waits for plugin/catalog initialization. Listing in
+          // parallel can otherwise observe the pre-initialized empty catalog.
+          const selected = await client.model.default(params, request(options))
+          const [providers, models] = await Promise.all([
             client.provider.list(params, request(options)),
             client.model.list(params, request(options)),
-            client.model.default(params, request(options)),
           ])
           return {
             providers: new Map(
@@ -130,7 +132,7 @@ export function createV2Backend(client: OpenCodeClient, defaultLocation?: Locati
         create: async (input, options) =>
           toSession(
             await client.session.create(
-              { location: input?.location ?? defaultLocation, agent: input?.agent, model: input?.model },
+              { id: input?.id, location: input?.location ?? defaultLocation, agent: input?.agent, model: input?.model },
               request(options),
             ),
           ),
@@ -139,7 +141,9 @@ export function createV2Backend(client: OpenCodeClient, defaultLocation?: Locati
           await client.session.remove({ sessionID: input.sessionID }, request(options))
         },
         fork: async (input, options) =>
-          toSession(await client.session.fork({ sessionID: input.sessionID, messageID: input.messageID }, request(options))),
+          toSession(
+            await client.session.fork({ sessionID: input.sessionID, messageID: input.messageID }, request(options)),
+          ),
         rename: async (input, options) => {
           await client.session.rename({ sessionID: input.sessionID, title: input.title }, request(options))
         },
@@ -223,7 +227,9 @@ export function createV2Backend(client: OpenCodeClient, defaultLocation?: Locati
       },
       permissions: {
         pending: async (input, options) =>
-          (await client.permission.request.list({ location: location(input) }, request(options))).data.map(toPermission),
+          (await client.permission.request.list({ location: location(input) }, request(options))).data.map(
+            toPermission,
+          ),
         reply: async (input, options) => {
           await client.permission.reply(input, request(options))
         },
@@ -232,7 +238,10 @@ export function createV2Backend(client: OpenCodeClient, defaultLocation?: Locati
         pending: async (input, options) =>
           (await client.question.request.list({ location: location(input) }, request(options))).data.map(toQuestion),
         reply: async (input, options) => {
-          await client.question.reply({ ...input, answers: input.answers.map((answer) => [...answer]) }, request(options))
+          await client.question.reply(
+            { ...input, answers: input.answers.map((answer) => [...answer]) },
+            request(options),
+          )
         },
         reject: async (input, options) => {
           await client.question.reject(input, request(options))
@@ -287,11 +296,29 @@ export function createV2Backend(client: OpenCodeClient, defaultLocation?: Locati
       events: {
         subscribe: (options) => ({
           async *[Symbol.asyncIterator]() {
+            const cache = createEventProjectionCache()
             for await (const input of client.event.subscribe(request(options))) {
+              let event: AppEvent
+              try {
+                event = await toEvent(input, loadSession, loadMessage, options, cache)
+              } catch (error) {
+                const sessionID = eventSessionID(input)
+                console.error("[v2-backend] failed to project event", { type: input.type, sessionID, error })
+                event = sessionID ? { type: "session.resync", sessionID } : { type: "unknown", raw: input }
+              }
               yield {
                 location: input.location,
-                event: await toEvent(input, loadSession, loadMessage, options),
+                event,
               }
+              if (input.type === "session.execution.failed")
+                yield {
+                  location: input.location,
+                  event: {
+                    type: "session.activity",
+                    sessionID: input.data.sessionID,
+                    activity: { type: "idle" },
+                  },
+                }
             }
           },
         }),
@@ -383,8 +410,13 @@ export function createV2Backend(client: OpenCodeClient, defaultLocation?: Locati
         },
         context: async (input, options) =>
           (await client.session.context(input, request(options))).map((item) => toTimelineItem(item, input.sessionID)),
-        pending: async (input, options) =>
-          (await client.session.pending.list(input, request(options))).map(toPending),
+        pending: async (input, options) => (await client.session.pending.list(input, request(options))).map(toPending),
+        updatePending: async (input, options) =>
+          (await client.session.pending.update(input, request(options))).map(toPending),
+        removePending: async (input, options) =>
+          (await client.session.pending.remove(input, request(options))).map(toPending),
+        reorderPending: async (input, options) =>
+          (await client.session.pending.reorder({ ...input, ids: [...input.ids] }, request(options))).map(toPending),
         instructionEntries: (input, options) => client.session.instructions.entry.list(input, request(options)),
         putInstructionEntry: async (input, options) => {
           await client.session.instructions.entry.put({ ...input, value: toClientJson(input.value) }, request(options))
@@ -422,7 +454,8 @@ export function createV2Backend(client: OpenCodeClient, defaultLocation?: Locati
       projectCopiesV2: {
         directories: (input, options) =>
           client.project.directories({ projectID: input.projectID, location: location(input) }, request(options)),
-        create: (input, options) => client.projectCopy.create({ ...input, location: location(input) }, request(options)),
+        create: (input, options) =>
+          client.projectCopy.create({ ...input, location: location(input) }, request(options)),
         remove: async (input, options) => {
           await client.projectCopy.remove({ ...input, location: location(input) }, request(options))
         },
@@ -560,13 +593,37 @@ function toModel(input: ModelInfo): AppModel {
   const cost = input.cost[0]
   return {
     id: input.id,
+    apiID: input.modelID,
     providerID: input.providerID,
     name: input.name,
     family: input.family,
+    package: input.package,
+    settings: input.settings,
+    headers: input.headers,
+    status: input.status,
     releaseDate: new Date(input.time.released).toISOString().slice(0, 10),
-    cost: cost && { input: cost.input, output: cost.output, cacheRead: cost.cache.read, cacheWrite: cost.cache.write },
+    cost: cost && {
+      input: cost.input,
+      output: cost.output,
+      cacheRead: cost.cache.read,
+      cacheWrite: cost.cache.write,
+      tiers: input.cost.flatMap((item) =>
+        item.tier
+          ? [
+              {
+                input: item.input,
+                output: item.output,
+                cacheRead: item.cache.read,
+                cacheWrite: item.cache.write,
+                context: item.tier.size,
+              },
+            ]
+          : [],
+      ),
+    },
     capabilities: {
       reasoning: input.capabilities.output.includes("reasoning"),
+      tools: input.capabilities.tools,
       input: {
         text: input.capabilities.input.includes("text"),
         image: input.capabilities.input.includes("image"),
@@ -574,8 +631,15 @@ function toModel(input: ModelInfo): AppModel {
         video: input.capabilities.input.includes("video"),
         pdf: input.capabilities.input.includes("pdf"),
       },
+      output: {
+        text: input.capabilities.output.includes("text"),
+        image: input.capabilities.output.includes("image"),
+        audio: input.capabilities.output.includes("audio"),
+        video: input.capabilities.output.includes("video"),
+        pdf: input.capabilities.output.includes("pdf"),
+      },
     },
-    limit: { context: input.limit.context, output: input.limit.output },
+    limit: input.limit,
     variants: Object.fromEntries(input.variants.map((variant) => [variant.id, variant])),
   }
 }
@@ -619,11 +683,7 @@ function toTimelineItem(input: SessionMessageInfo, sessionID: string): TimelineI
   }
   if (input.type === "assistant") return toAssistant(input, sessionID)
   const type =
-    input.type === "agent-switched"
-      ? "agent-switch"
-      : input.type === "model-switched"
-        ? "model-switch"
-        : input.type
+    input.type === "agent-switched" ? "agent-switch" : input.type === "model-switched" ? "model-switch" : input.type
   return { type, id: input.id, sessionID, created: input.time.created, raw: input }
 }
 
@@ -716,7 +776,13 @@ function toQuestion(input: QuestionV2Request): AppQuestionRequest {
   return { id: input.id, sessionID: input.sessionID, questions: input.questions }
 }
 
-function toFileDiff(input: { file: string; patch: string; additions: number; deletions: number; status: "added" | "deleted" | "modified" }): AppFileDiff {
+function toFileDiff(input: {
+  file: string
+  patch: string
+  additions: number
+  deletions: number
+  status: "added" | "deleted" | "modified"
+}): AppFileDiff {
   return input
 }
 
@@ -737,10 +803,11 @@ function toIntegration(input: IntegrationInfo) {
       if (method.type === "key") return { type: "key", label: method.label ?? "API key" }
       return { type: "environment", label: method.names.join(", ") }
     }),
-    connections: input.connections.map((connection): IntegrationConnection =>
-      connection.type === "credential"
-        ? { id: connection.id, label: connection.label }
-        : { id: connection.name, label: connection.name },
+    connections: input.connections.map(
+      (connection): IntegrationConnection =>
+        connection.type === "credential"
+          ? { id: connection.id, label: connection.label }
+          : { id: connection.name, label: connection.name },
     ),
   }
 }
@@ -769,6 +836,8 @@ function toPending(input: SessionPendingInfo): PendingSessionInput {
     sessionID: input.sessionID,
     sequence: input.admittedSeq,
     created: input.timeCreated,
+    type: input.type,
+    text: input.type === "compaction" ? undefined : input.data.text,
     delivery: "delivery" in input ? input.delivery : undefined,
     raw: input,
   }
@@ -861,10 +930,12 @@ async function toEvent(
   loadSession: (sessionID: string, options?: RequestOptions) => Promise<AppSession>,
   loadMessage: (sessionID: string, messageID: string, options?: RequestOptions) => Promise<TimelineItem>,
   options?: RequestOptions,
+  cache?: EventProjectionCache,
 ): Promise<AppEvent> {
   if (input.type === "server.connected") return { type: input.type }
   if (input.type === "session.deleted") return { type: input.type, sessionID: input.data.sessionID }
-  if (input.type === "session.error") return { type: input.type, sessionID: input.data.sessionID, error: input.data.error }
+  if (input.type === "session.error")
+    return { type: input.type, sessionID: input.data.sessionID, error: input.data.error }
   if (input.type === "session.status") {
     const activity = toActivity(input.data.status)
     return activity
@@ -886,7 +957,17 @@ async function toEvent(
     }
   if (input.type === "session.execution.failed")
     return { type: "session.error", sessionID: input.data.sessionID, error: input.data.error }
-  if (input.type === "session.idle") return { type: "unknown", raw: input }
+  if (
+    input.type === "session.input.admitted" ||
+    input.type === "session.input.updated" ||
+    input.type === "session.input.removed" ||
+    input.type === "session.input.reordered"
+  )
+    return { type: "session.pending.changed", sessionID: input.data.sessionID }
+  if (input.type === "session.idle")
+    return { type: "session.activity", sessionID: input.data.sessionID, activity: { type: "idle" } }
+  if (input.type === "session.execution.succeeded" || input.type === "session.execution.interrupted")
+    return { type: "session.activity", sessionID: input.data.sessionID, activity: { type: "idle" } }
   if (input.type === "permission.v2.asked") return { type: "permission.requested", request: toPermission(input.data) }
   if (input.type === "permission.v2.replied")
     return { type: "permission.replied", sessionID: input.data.sessionID, requestID: input.data.requestID }
@@ -901,23 +982,63 @@ async function toEvent(
     return { type: "file.changed", path: input.data.file, change: input.data.event }
   if (input.type === "vcs.branch.updated") return { type: input.type, branch: input.data.branch }
   if (input.type === "pty.exited") return { type: input.type, ptyID: input.data.id }
-  if (input.type === "message.removed")
+  if (input.type === "message.removed") {
+    cache?.messages.delete(messageKey(input.data.sessionID, input.data.messageID))
     return { type: "timeline.removed", sessionID: input.data.sessionID, itemID: input.data.messageID }
+  }
   if (input.type === "message.updated")
     return {
       type: "timeline.updated",
-      item: await loadMessage(input.data.sessionID, input.data.info.id, options),
+      item: await refreshMessage(input.data.sessionID, input.data.info.id, loadMessage, options, cache),
     }
   if (input.type === "message.part.updated")
     return {
       type: "timeline.updated",
-      item: await loadMessage(input.data.sessionID, input.data.part.messageID, options),
+      item: await refreshMessage(input.data.sessionID, input.data.part.messageID, loadMessage, options, cache),
     }
+  if (input.type === "session.input.promoted")
+    return {
+      type: "session.pending.promoted",
+      sessionID: input.data.sessionID,
+      item: await refreshMessage(input.data.sessionID, input.data.inputID, loadMessage, options, cache),
+    }
+
+  if (
+    input.type === "session.text.started" ||
+    input.type === "session.reasoning.started" ||
+    input.type === "session.tool.input.started"
+  )
+    cache?.fragments.set(fragmentKey(input), "")
+
+  if (
+    input.type === "session.text.delta" ||
+    input.type === "session.reasoning.delta" ||
+    input.type === "session.tool.input.delta"
+  ) {
+    const item = await cachedMessage(input.data.sessionID, input.data.assistantMessageID, loadMessage, options, cache)
+    const key = fragmentKey(input)
+    const seed = cache ? (cache.fragments.get(key) ?? fragmentSeed(item, input)) : ""
+    const fragment = `${seed}${input.data.delta}`
+    cache?.fragments.set(key, fragment)
+    const updated = applyMessageDelta(item, input, fragment)
+    cache?.messages.set(messageKey(input.data.sessionID, input.data.assistantMessageID), updated)
+    return { type: "timeline.updated", item: updated }
+  }
+
+  if (
+    input.type === "session.text.ended" ||
+    input.type === "session.reasoning.ended" ||
+    input.type === "session.tool.input.ended"
+  )
+    cache?.fragments.delete(fragmentKey(input))
 
   const sessionID = eventSessionID(input)
   const messageID = eventMessageID(input)
   if (sessionID && messageID)
-    return { type: "timeline.updated", item: await loadMessage(sessionID, messageID, options) }
+    return {
+      type: "timeline.updated",
+      item: await refreshMessage(sessionID, messageID, loadMessage, options, cache),
+    }
   if (sessionID && isSessionProjectionEvent(input.type)) {
     const session = await loadSession(sessionID, options)
     return { type: input.type === "session.created" ? "session.created" : "session.updated", session }
@@ -925,14 +1046,136 @@ async function toEvent(
   return { type: "unknown", raw: input }
 }
 
+type EventProjectionCache = {
+  readonly messages: Map<string, TimelineItem>
+  readonly fragments: Map<string, string>
+}
+
+function createEventProjectionCache(): EventProjectionCache {
+  return { messages: new Map(), fragments: new Map() }
+}
+
+function messageKey(sessionID: string, messageID: string) {
+  return `${sessionID}:${messageID}`
+}
+
+function fragmentKey(
+  input: Extract<
+    OpenCodeEvent,
+    {
+      type:
+        | "session.text.started"
+        | "session.text.delta"
+        | "session.text.ended"
+        | "session.reasoning.started"
+        | "session.reasoning.delta"
+        | "session.reasoning.ended"
+        | "session.tool.input.started"
+        | "session.tool.input.delta"
+        | "session.tool.input.ended"
+    }
+  >,
+) {
+  const part = "callID" in input.data ? input.data.callID : input.data.ordinal
+  const type = input.type.startsWith("session.text")
+    ? "text"
+    : input.type.startsWith("session.reasoning")
+      ? "reasoning"
+      : "tool"
+  return `${messageKey(input.data.sessionID, input.data.assistantMessageID)}:${type}:${part}`
+}
+
+async function refreshMessage(
+  sessionID: string,
+  messageID: string,
+  loadMessage: (sessionID: string, messageID: string, options?: RequestOptions) => Promise<TimelineItem>,
+  options?: RequestOptions,
+  cache?: EventProjectionCache,
+) {
+  const item = await loadMessage(sessionID, messageID, options)
+  cache?.messages.set(messageKey(sessionID, messageID), item)
+  return item
+}
+
+async function cachedMessage(
+  sessionID: string,
+  messageID: string,
+  loadMessage: (sessionID: string, messageID: string, options?: RequestOptions) => Promise<TimelineItem>,
+  options?: RequestOptions,
+  cache?: EventProjectionCache,
+) {
+  return (
+    cache?.messages.get(messageKey(sessionID, messageID)) ??
+    refreshMessage(sessionID, messageID, loadMessage, options, cache)
+  )
+}
+
+function fragmentSeed(
+  item: TimelineItem,
+  input: Extract<
+    OpenCodeEvent,
+    { type: "session.text.delta" | "session.reasoning.delta" | "session.tool.input.delta" }
+  >,
+) {
+  if (item.type !== "assistant") return ""
+  if (input.type === "session.tool.input.delta") {
+    const content = item.content.find((content) => content.type === "tool" && content.id === input.data.callID)
+    return content?.type === "tool" && content.state.status === "pending" ? (content.state.raw ?? "") : ""
+  }
+
+  const type = input.type === "session.text.delta" ? "text" : "reasoning"
+  let ordinal = 0
+  for (const content of item.content) {
+    if (content.type !== type) continue
+    if (ordinal++ === input.data.ordinal) return content.text
+  }
+  return ""
+}
+
+function applyMessageDelta(
+  item: TimelineItem,
+  input: Extract<
+    OpenCodeEvent,
+    { type: "session.text.delta" | "session.reasoning.delta" | "session.tool.input.delta" }
+  >,
+  fragment: string,
+): TimelineItem {
+  if (item.type !== "assistant") return item
+  if (input.type === "session.tool.input.delta") {
+    return {
+      ...item,
+      content: item.content.map((content) => {
+        if (content.type !== "tool" || content.id !== input.data.callID || content.state.status !== "pending")
+          return content
+        return {
+          ...content,
+          state: { ...content.state, raw: fragment },
+        }
+      }),
+    }
+  }
+
+  const type = input.type === "session.text.delta" ? "text" : "reasoning"
+  let ordinal = 0
+  return {
+    ...item,
+    content: item.content.map((content) => {
+      if (content.type !== type) return content
+      if (ordinal++ !== input.data.ordinal) return content
+      return { ...content, text: fragment }
+    }),
+  }
+}
+
 function toActivity(input: import("@opencode-ai/client").SessionStatus): SessionActivity | undefined {
-  if (input.type === "idle") return
+  if (input.type === "idle") return input
   if (input.type === "busy") return { type: "running" }
   return input
 }
 
 function eventSessionID(input: OpenCodeEvent) {
-  if (!("data" in input) || typeof input.data !== "object" || input.data === null || !("sessionID" in input.data)) return
+  if (!("data" in input) || typeof input.data !== "object" || input.data === null || !("sessionID" in input.data))
+    return
   return typeof input.data.sessionID === "string" ? input.data.sessionID : undefined
 }
 
@@ -941,7 +1184,6 @@ function eventMessageID(input: OpenCodeEvent) {
   if ("assistantMessageID" in input.data && typeof input.data.assistantMessageID === "string")
     return input.data.assistantMessageID
   if ("messageID" in input.data && typeof input.data.messageID === "string") return input.data.messageID
-  if (input.type === "session.input.promoted") return input.data.inputID
 }
 
 function isSessionProjectionEvent(type: string) {

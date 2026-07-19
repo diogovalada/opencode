@@ -3,16 +3,27 @@ import { createSimpleContext } from "@opencode-ai/ui/context"
 import { createGlobalEmitter } from "@solid-primitives/event-bus"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { type Accessor, batch, createMemo, onCleanup, onMount } from "solid-js"
-import { createSdkForServer } from "@/utils/server"
+import { createSdkForServer, createV2ClientForServer } from "@/utils/server"
 import { useLanguage } from "./language"
 import { usePlatform } from "./platform"
 import { ServerConnection, useServer } from "./server"
 import { createRefCountMap } from "@/utils/refcount"
+import { pathKey } from "@/utils/path-key"
 import { useGlobal } from "./global"
 import { ServerScope } from "@/utils/server-scope"
+import { createV2Backend } from "./backend-v2"
+import type { AppEvent, LocationRef } from "./backend"
 
 const isAbortError = (error: unknown) =>
   error !== null && typeof error === "object" && "name" in error && error.name === "AbortError"
+
+const describeError = (error: unknown) => {
+  if (!(error instanceof Error)) return String(error)
+  const cause = "cause" in error ? error.cause : undefined
+  if (cause === undefined) return `${error.name}: ${error.message}`
+  if (cause instanceof Error) return `${error.name}: ${error.message}; caused by ${cause.name}: ${cause.message}`
+  return `${error.name}: ${error.message}; caused by ${String(cause)}`
+}
 
 const isStreamClosed = (error: unknown, signal?: AbortSignal) => isAbortError(error) || signal?.aborted === true
 type QueuedServerEvent = { directory: string; payload: Event }
@@ -76,20 +87,77 @@ export function resumeStreamAfterPageShow(event: PageTransitionEvent, start: () 
   start()
 }
 
+export function selectEventFetch<T>(url: string, platformFetch: T | undefined): T | undefined {
+  if (!platformFetch) return
+  try {
+    const parsed = new URL(url)
+    const loopback =
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "::1" ||
+      parsed.hostname === "[::1]"
+    if (parsed.protocol === "http:" && loopback) return
+  } catch {
+    return platformFetch
+  }
+  return platformFetch
+}
+
+export function v2EventChannels(directory: string) {
+  const channel = pathKey(directory)
+  return channel === "global" ? [channel] : [channel, "global"]
+}
+
+const MAX_V2_SESSION_HANDOFF_EVENTS = 500
+
+export function createV2SessionHandoffBuffer(limit = MAX_V2_SESSION_HANDOFF_EVENTS) {
+  const sessions = new Map<string, AppEvent[]>()
+
+  return {
+    prepare(sessionID: string) {
+      sessions.set(sessionID, [])
+    },
+    record(event: AppEvent) {
+      const sessionID = v2EventSessionID(event)
+      if (!sessionID) return
+      const events = sessions.get(sessionID)
+      if (!events) return
+      events.push(event)
+      if (events.length > limit) events.splice(0, events.length - limit)
+    },
+    read(sessionID: string) {
+      return [...(sessions.get(sessionID) ?? [])]
+    },
+    complete(sessionID: string) {
+      sessions.delete(sessionID)
+    },
+  }
+}
+
+function v2EventSessionID(event: AppEvent) {
+  if (event.type === "timeline.updated") return event.item.sessionID
+  if (
+    event.type === "timeline.removed" ||
+    event.type === "session.resync" ||
+    event.type === "session.activity" ||
+    event.type === "session.pending.changed" ||
+    event.type === "session.pending.promoted" ||
+    event.type === "session.deleted" ||
+    event.type === "session.error"
+  )
+    return event.sessionID
+  if (event.type === "session.created" || event.type === "session.updated") return event.session.id
+  if (event.type === "permission.requested") return event.request.sessionID
+  if (event.type === "permission.replied" || event.type === "question.replied" || event.type === "question.rejected")
+    return event.sessionID
+  if (event.type === "question.requested") return event.request.sessionID
+}
+
 function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerScope) {
   const platform = usePlatform()
   const abort = new AbortController()
 
-  const eventFetch = (() => {
-    if (!platform.fetch || !server) return
-    try {
-      const url = new URL(server.http.url)
-      const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1"
-      if (url.protocol === "http:" && !loopback) return platform.fetch
-    } catch {
-      return
-    }
-  })()
+  const eventFetch = selectEventFetch(server.http.url, platform.fetch)
 
   const eventSdk = createSdkForServer({
     signal: abort.signal,
@@ -124,7 +192,7 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
     last = Date.now()
     const output = coalesceServerEvents(events)
     batch(() => {
-      output.forEach((event) => emitter.emit(event.directory, event.payload))
+      output.forEach((event) => emitter.emit(pathKey(event.directory), event.payload))
     })
 
     buffer.length = 0
@@ -237,8 +305,11 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
   }
 
   onMount(() => {
-    makeEventListener(window, "pagehide", stop)
-    makeEventListener(window, "pageshow", (event) => resumeStreamAfterPageShow(event, start))
+    makeEventListener(window, "pagehide", () => {
+      stop()
+      stopV2()
+    })
+    makeEventListener(window, "pageshow", (event) => resumeStreamAfterPageShow(event, startAll))
     makeEventListener(document, "visibilitychange", () => {
       if (document.visibilityState !== "visible") return
       if (!started) return
@@ -249,6 +320,7 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
 
   onCleanup(() => {
     stop()
+    stopV2()
     abort.abort()
     flush()
   })
@@ -258,6 +330,74 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
     fetch: platform.fetch,
     throwOnError: true,
   })
+  const v2Client = createV2ClientForServer({
+    server: server.http,
+    fetch: platform.fetch,
+  })
+  const v2Backend = createV2Backend(v2Client)
+  const v2EventClient = createV2ClientForServer({
+    server: server.http,
+    fetch: eventFetch,
+  })
+  const v2EventBackend = createV2Backend(v2EventClient)
+  const v2Emitter = createGlobalEmitter<{ [key: string]: AppEvent }>()
+  const v2Handoff = createV2SessionHandoffBuffer()
+  let v2Started = false
+  let v2Run: Promise<void> | undefined
+  let v2Attempt: AbortController | undefined
+  let v2StreamErrorLogged = false
+  let v2Generation = 0
+
+  const startV2 = () => {
+    if (v2Started) return v2Run
+    v2Started = true
+    const active = ++v2Generation
+    const previous = v2Run
+    const current = (async () => {
+      if (previous) await previous
+      while (!abort.signal.aborted && v2Started && v2Generation === active) {
+        const attempt = new AbortController()
+        v2Attempt = attempt
+        const onAbort = () => attempt.abort()
+        abort.signal.addEventListener("abort", onAbort)
+        try {
+          for await (const envelope of v2EventBackend.common.events.subscribe({ signal: attempt.signal })) {
+            v2StreamErrorLogged = false
+            const directory = pathKey(envelope.location?.directory ?? "global")
+            v2Handoff.record(envelope.event)
+            v2Emitter.emit(directory, envelope.event)
+          }
+        } catch (error) {
+          if (!isStreamClosed(error, attempt.signal) && !v2StreamErrorLogged) {
+            v2StreamErrorLogged = true
+            console.error(`[v2-backend] event stream failed (${server.http.url}): ${describeError(error)}`)
+          }
+        } finally {
+          abort.signal.removeEventListener("abort", onAbort)
+          if (v2Attempt === attempt) v2Attempt = undefined
+        }
+
+        if (abort.signal.aborted || !v2Started || v2Generation !== active) return
+        await wait(RECONNECT_DELAY_MS)
+      }
+    })().finally(() => {
+      if (v2Run === current) v2Run = undefined
+    })
+    v2Run = current
+    return current
+  }
+
+  const stopV2 = () => {
+    v2Started = false
+    v2Generation++
+    v2Attempt?.abort()
+  }
+
+  const startAll = () => {
+    const legacy = start()
+    const modern = startV2()
+    return Promise.all([legacy, modern])
+  }
 
   return {
     server,
@@ -267,7 +407,17 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
     event: {
       on: emitter.on.bind(emitter),
       listen: emitter.listen.bind(emitter),
-      start,
+      start: startAll,
+    },
+    v2: {
+      backend: v2Backend,
+      createBackend: (location?: LocationRef) => createV2Backend(v2Client, location),
+      handoff: v2Handoff,
+      event: {
+        on: v2Emitter.on.bind(v2Emitter),
+        listen: v2Emitter.listen.bind(v2Emitter),
+        start: startV2,
+      },
     },
     createClient(opts: Omit<Parameters<typeof createSdkForServer>[0], "server" | "fetch">) {
       return createSdkForServer({
@@ -287,7 +437,7 @@ export type ServerSDK = ServerSDKBase & {
 export function createServerSdkContext(server: ServerConnection.Any, scope: ServerScope): ServerSDK {
   const sdk = createServerSdkContextBase(server, scope)
   return Object.assign(sdk, {
-    ensureDirSdkContext: createRefCountMap((dir) => createDirSdkContext(dir, sdk)),
+    ensureDirSdkContext: createRefCountMap((dir) => createDirSdkContext(dir, sdk), undefined, pathKey),
   })
 }
 
@@ -319,17 +469,29 @@ function createDirSdkContext(directory: string, serverSDK: ServerSDKBase) {
   })
 
   const emitter = createGlobalEmitter<SDKEventMap>()
+  const v2Emitter = createGlobalEmitter<{ [key: string]: AppEvent }>()
 
-  const unsub = serverSDK.event.on(directory, (event) => {
+  const unsub = serverSDK.event.on(pathKey(directory), (event) => {
     emitter.emit(event.type, event)
   })
-  onCleanup(unsub)
+  const unsubV2 = v2EventChannels(directory).map((channel) =>
+    serverSDK.v2.event.on(channel, (event) => {
+      v2Emitter.emit(event.type, event)
+    }),
+  )
+  onCleanup(() => {
+    unsub()
+    for (const stop of unsubV2) stop()
+  })
 
   return {
     scope: serverSDK.scope,
     directory,
     client,
     event: emitter,
+    backend: serverSDK.v2.createBackend({ directory }),
+    v2Event: v2Emitter,
+    v2Handoff: serverSDK.v2.handoff,
     get url() {
       return serverSDK.url
     },

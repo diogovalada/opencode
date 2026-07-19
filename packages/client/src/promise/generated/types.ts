@@ -132,6 +132,8 @@ export type InstructionEntryKey = string
 
 export type SessionPendingSyntheticData1 = { text: string; description?: string; metadata?: { [x: string]: any } }
 
+export type SessionPendingOrder = Array<string>
+
 export type ShellInfo = {
   id: string
   status: "running" | "exited" | "timeout" | "killed"
@@ -589,6 +591,26 @@ export type SessionInputPromoted = {
   created: number
   metadata?: { [x: string]: any }
   type: "session.input.promoted"
+  durable: { aggregateID: string; seq: number; version: 1 }
+  location?: LocationRef
+  data: { sessionID: string; inputID: string }
+}
+
+export type SessionInputUpdated = {
+  id: string
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.input.updated"
+  durable: { aggregateID: string; seq: number; version: 1 }
+  location?: LocationRef
+  data: { sessionID: string; inputID: string; text?: string; delivery?: "steer" | "queue" }
+}
+
+export type SessionInputRemoved = {
+  id: string
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.input.removed"
   durable: { aggregateID: string; seq: number; version: 1 }
   location?: LocationRef
   data: { sessionID: string; inputID: string }
@@ -1262,6 +1284,16 @@ export type SessionPendingSyntheticMessage = {
   type: "synthetic"
   data: SessionPendingSyntheticData1
   delivery: "steer" | "queue"
+}
+
+export type SessionInputReordered = {
+  id: string
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.input.reordered"
+  durable: { aggregateID: string; seq: number; version: 1 }
+  location?: LocationRef
+  data: { sessionID: string; inputIDs: SessionPendingOrder }
 }
 
 export type SessionShellStarted = {
@@ -2151,6 +2183,9 @@ export type SessionEventDurable =
   | SessionForked
   | SessionInputPromoted
   | SessionInputAdmitted
+  | SessionInputUpdated
+  | SessionInputRemoved
+  | SessionInputReordered
   | SessionExecutionStarted
   | SessionExecutionSucceeded
   | SessionExecutionFailed
@@ -2246,6 +2281,9 @@ export type V2Event =
   | SessionForked
   | SessionInputPromoted
   | SessionInputAdmitted
+  | SessionInputUpdated
+  | SessionInputRemoved
+  | SessionInputReordered
   | SessionExecutionStarted
   | SessionExecutionSucceeded
   | SessionExecutionFailed
@@ -3123,6 +3161,29 @@ export type SessionContextOutput = { data: Array<SessionMessageInfo> }["data"]
 export type SessionPendingListInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 
 export type SessionPendingListOutput = { data: Array<SessionPendingInfo> }["data"]
+
+export type SessionPendingUpdateInput = {
+  readonly sessionID: { readonly sessionID: string; readonly messageID: string }["sessionID"]
+  readonly messageID: { readonly sessionID: string; readonly messageID: string }["messageID"]
+  readonly text?: { readonly text?: string; readonly delivery?: "steer" | "queue" }["text"]
+  readonly delivery?: { readonly text?: string; readonly delivery?: "steer" | "queue" }["delivery"]
+}
+
+export type SessionPendingUpdateOutput = { data: Array<SessionPendingInfo> }["data"]
+
+export type SessionPendingRemoveInput = {
+  readonly sessionID: { readonly sessionID: string; readonly messageID: string }["sessionID"]
+  readonly messageID: { readonly sessionID: string; readonly messageID: string }["messageID"]
+}
+
+export type SessionPendingRemoveOutput = { data: Array<SessionPendingInfo> }["data"]
+
+export type SessionPendingReorderInput = {
+  readonly sessionID: { readonly sessionID: string }["sessionID"]
+  readonly ids: { readonly ids: ReadonlyArray<string> }["ids"]
+}
+
+export type SessionPendingReorderOutput = { data: Array<SessionPendingInfo> }["data"]
 
 export type SessionInstructionsEntryListInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 

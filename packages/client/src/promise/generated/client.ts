@@ -50,6 +50,12 @@ import type {
   SessionContextOutput,
   SessionPendingListInput,
   SessionPendingListOutput,
+  SessionPendingUpdateInput,
+  SessionPendingUpdateOutput,
+  SessionPendingRemoveInput,
+  SessionPendingRemoveOutput,
+  SessionPendingReorderInput,
+  SessionPendingReorderOutput,
   SessionInstructionsEntryListInput,
   SessionInstructionsEntryListOutput,
   SessionInstructionsEntryPutInput,
@@ -678,6 +684,41 @@ export function make(options: ClientOptions) {
               path: `/api/session/${encodeURIComponent(input.sessionID)}/pending`,
               successStatus: 200,
               declaredStatuses: [404, 400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        update: (input: SessionPendingUpdateInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: SessionPendingUpdateOutput }>(
+            {
+              method: "PATCH",
+              path: `/api/session/${encodeURIComponent(input.sessionID)}/pending/${encodeURIComponent(input.messageID)}`,
+              body: { text: input["text"], delivery: input["delivery"] },
+              successStatus: 200,
+              declaredStatuses: [404, 400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        remove: (input: SessionPendingRemoveInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: SessionPendingRemoveOutput }>(
+            {
+              method: "DELETE",
+              path: `/api/session/${encodeURIComponent(input.sessionID)}/pending/${encodeURIComponent(input.messageID)}`,
+              successStatus: 200,
+              declaredStatuses: [404, 400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        reorder: (input: SessionPendingReorderInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: SessionPendingReorderOutput }>(
+            {
+              method: "POST",
+              path: `/api/session/${encodeURIComponent(input.sessionID)}/pending/reorder`,
+              body: { ids: input["ids"] },
+              successStatus: 200,
+              declaredStatuses: [409, 404, 400, 401],
               empty: false,
             },
             requestOptions,

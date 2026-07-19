@@ -302,6 +302,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
                     data: row.data,
                     delivery: row.delivery,
                     admitted_seq: row.admitted_seq,
+                    order_seq: row.order_seq,
                     time_created: row.time_created,
                   },
                 ]
@@ -652,6 +653,26 @@ const layer = Layer.effectDiscard(
           input: event.data.input,
           timeCreated: event.created,
         })
+      }),
+    )
+    yield* events.project(SessionEvent.InputUpdated, (event) =>
+      SessionPending.projectUpdated(db, {
+        id: event.data.inputID,
+        sessionID: event.data.sessionID,
+        text: event.data.text,
+        delivery: event.data.delivery,
+      }),
+    )
+    yield* events.project(SessionEvent.InputRemoved, (event) =>
+      SessionPending.projectRemoved(db, {
+        id: event.data.inputID,
+        sessionID: event.data.sessionID,
+      }),
+    )
+    yield* events.project(SessionEvent.InputReordered, (event) =>
+      SessionPending.projectReordered(db, {
+        sessionID: event.data.sessionID,
+        ids: event.data.inputIDs,
       }),
     )
     yield* events.project(SessionEvent.Compaction.Admitted, (event) =>

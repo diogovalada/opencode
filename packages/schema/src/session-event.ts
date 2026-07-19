@@ -140,6 +140,38 @@ export const InputAdmitted = Event.durable({
 })
 export type InputAdmitted = typeof InputAdmitted.Type
 
+export const InputUpdated = Event.durable({
+  type: "session.input.updated",
+  ...options,
+  schema: {
+    ...Base,
+    inputID: SessionMessage.ID,
+    text: Schema.String.pipe(optional),
+    delivery: SessionPending.Delivery.pipe(optional),
+  },
+})
+export type InputUpdated = typeof InputUpdated.Type
+
+export const InputRemoved = Event.durable({
+  type: "session.input.removed",
+  ...options,
+  schema: {
+    ...Base,
+    inputID: SessionMessage.ID,
+  },
+})
+export type InputRemoved = typeof InputRemoved.Type
+
+export const InputReordered = Event.durable({
+  type: "session.input.reordered",
+  ...options,
+  schema: {
+    ...Base,
+    inputIDs: SessionPending.Order,
+  },
+})
+export type InputReordered = typeof InputReordered.Type
+
 export namespace Execution {
   export const Started = Event.durable({ type: "session.execution.started", ...options, schema: Base })
   export type Started = typeof Started.Type
@@ -531,6 +563,9 @@ export const Definitions = Event.inventory(
   Forked,
   InputPromoted,
   InputAdmitted,
+  InputUpdated,
+  InputRemoved,
+  InputReordered,
   Execution.Started,
   Execution.Succeeded,
   Execution.Failed,

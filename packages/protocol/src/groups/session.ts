@@ -499,6 +499,56 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         ),
     )
     .add(
+      HttpApiEndpoint.patch("session.pending.update", "/api/session/:sessionID/pending/:messageID", {
+        params: { sessionID: Session.ID, messageID: SessionMessage.ID },
+        payload: SessionPending.Update,
+        success: Schema.Struct({ data: Schema.Array(SessionPending.Info) }),
+        error: [SessionNotFoundError, MessageNotFoundError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.pending.update",
+            summary: "Update pending session input",
+            description:
+              "Edit the text or delivery lane of one durable user or synthetic input that has not yet been promoted into visible history.",
+          }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.delete("session.pending.remove", "/api/session/:sessionID/pending/:messageID", {
+        params: { sessionID: Session.ID, messageID: SessionMessage.ID },
+        success: Schema.Struct({ data: Schema.Array(SessionPending.Info) }),
+        error: [SessionNotFoundError, MessageNotFoundError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.pending.remove",
+            summary: "Remove pending session input",
+            description:
+              "Remove one durable user or synthetic input that has not yet been promoted and return the updated pending snapshot.",
+          }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.pending.reorder", "/api/session/:sessionID/pending/reorder", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({ ids: SessionPending.Order }),
+        success: Schema.Struct({ data: Schema.Array(SessionPending.Info) }),
+        error: [ConflictError, SessionNotFoundError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.pending.reorder",
+            summary: "Reorder pending session inputs",
+            description:
+              "Replace the mutable pending order with the supplied complete ID list. Items may move only within their current delivery lane.",
+          }),
+        ),
+    )
+    .add(
       HttpApiEndpoint.get("session.instructions.entry.list", "/api/session/:sessionID/instructions/entries", {
         params: { sessionID: Session.ID },
         success: Schema.Struct({ data: Schema.Array(InstructionEntry.Info) }),

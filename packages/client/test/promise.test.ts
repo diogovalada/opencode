@@ -227,8 +227,8 @@ test("session instructions methods use the public HTTP contract", async () => {
   ])
 })
 
-test("session.pending.list uses the public HTTP contract", async () => {
-  const requests: Array<{ method: string; url: string }> = []
+test("session.pending management uses the public HTTP contract", async () => {
+  const requests: Array<{ method: string; url: string; body?: unknown }> = []
   const pending = [
     {
       admittedSeq: 3,
@@ -244,15 +244,44 @@ test("session.pending.list uses the public HTTP contract", async () => {
     baseUrl: "http://localhost:3000",
     fetch: async (input, init) => {
       const request = input instanceof Request ? input : new Request(input, init)
-      requests.push({ method: request.method, url: request.url })
+      requests.push({
+        method: request.method,
+        url: request.url,
+        body: request.body === null ? undefined : await request.json(),
+      })
       return Response.json({ data: pending })
     },
   })
 
   const result = await client.session.pending.list({ sessionID: "ses_test" })
+  await client.session.pending.update({
+    sessionID: "ses_test",
+    messageID: "msg_pending",
+    text: "Fix all failing tests",
+    delivery: "queue",
+  })
+  await client.session.pending.remove({ sessionID: "ses_test", messageID: "msg_pending" })
+  await client.session.pending.reorder({ sessionID: "ses_test", ids: ["msg_second", "msg_pending"] })
 
   expect(result).toEqual(pending)
-  expect(requests).toEqual([{ method: "GET", url: "http://localhost:3000/api/session/ses_test/pending" }])
+  expect(requests).toEqual([
+    { method: "GET", url: "http://localhost:3000/api/session/ses_test/pending", body: undefined },
+    {
+      method: "PATCH",
+      url: "http://localhost:3000/api/session/ses_test/pending/msg_pending",
+      body: { text: "Fix all failing tests", delivery: "queue" },
+    },
+    {
+      method: "DELETE",
+      url: "http://localhost:3000/api/session/ses_test/pending/msg_pending",
+      body: undefined,
+    },
+    {
+      method: "POST",
+      url: "http://localhost:3000/api/session/ses_test/pending/reorder",
+      body: { ids: ["msg_second", "msg_pending"] },
+    },
+  ])
 })
 
 test("event.subscribe exposes the Promise event stream wire projection", async () => {

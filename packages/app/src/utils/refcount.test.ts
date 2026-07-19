@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createRoot } from "solid-js"
+import { createRoot, onCleanup } from "solid-js"
 import { createRefCountMap } from "./refcount"
 import { pathKey } from "./path-key"
 
@@ -32,18 +32,36 @@ describe("createRefCountMap", () => {
       (key) => removed.push(key),
       pathKey,
     )
+    const first = createRoot((dispose) => ({ dispose, item: map("C:\\repo") }))
+    const second = createRoot((dispose) => ({ dispose, item: map("C:/repo/") }))
+
+    expect(first.item).toBe("C:\\repo")
+    expect(second.item).toBe(first.item)
+    first.dispose()
+    expect(removed).toEqual([])
+    second.dispose()
+    expect(removed).toEqual(["C:/repo"])
+  })
+
+  test("keeps the cached item's owner alive until the last consumer is disposed", () => {
+    const cleaned: string[] = []
+    const map = createRefCountMap((key) => {
+      onCleanup(() => cleaned.push(key))
+      return { key }
+    })
     const first = createRoot((dispose) => {
-      map("C:\\repo")
-      return dispose
+      const item = map("/project")
+      return { dispose, item }
     })
     const second = createRoot((dispose) => {
-      map("C:/repo/")
-      return dispose
+      const item = map("/project")
+      return { dispose, item }
     })
 
-    first()
-    expect(removed).toEqual([])
-    second()
-    expect(removed).toEqual(["C:/repo"])
+    expect(first.item).toBe(second.item)
+    first.dispose()
+    expect(cleaned).toEqual([])
+    second.dispose()
+    expect(cleaned).toEqual(["/project"])
   })
 })

@@ -44,6 +44,15 @@ export const Message = Schema.Union([UserMessage, SyntheticMessage]).pipe(
 )
 export type Message = typeof Message.Type
 
+export interface Update extends Schema.Schema.Type<typeof Update> {}
+export const Update = Schema.Struct({
+  text: Schema.String.pipe(optional),
+  delivery: Delivery.pipe(optional),
+}).annotate({ identifier: "SessionPending.Update" })
+
+export const Order = Schema.Array(SessionMessage.ID).annotate({ identifier: "SessionPending.Order" })
+export type Order = typeof Order.Type
+
 const Admitted = {
   admittedSeq: NonNegativeInt,
   id: SessionMessage.ID,

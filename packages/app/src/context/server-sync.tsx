@@ -17,11 +17,11 @@ import {
   bootstrapDirectory,
   bootstrapGlobal,
   clearProviderRev,
-  loadAgentsQuery,
+  loadAgentsQueryWith,
   loadGlobalConfigQuery,
   loadPathQuery,
   loadProjectsQuery,
-  loadProvidersQuery,
+  loadProvidersQueryWith,
   loadReferencesQuery,
 } from "./global-sync/bootstrap"
 import { createChildStoreManager } from "./global-sync/child-store"
@@ -33,7 +33,13 @@ import { SESSION_RECENT_LIMIT } from "./global-sync/types"
 import { formatServerError } from "@/utils/server-errors"
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
 import { createRefreshQueue } from "./global-sync/queue"
-import { directoryKey } from "./global-sync/utils"
+import {
+  directoryKey,
+  normalizeAgentCatalog,
+  normalizeAgentList,
+  normalizeProviderCatalog,
+  normalizeProviderList,
+} from "./global-sync/utils"
 import { PathKey } from "@/utils/path-key"
 import { createDirSyncContext } from "./directory-sync"
 import { createSimpleContext } from "@opencode-ai/ui/context"
@@ -77,19 +83,36 @@ export const loadLspQuery = (scope: ServerScope, directory: string, sdk: Opencod
     queryFn: () => sdk.lsp.status().then((r) => r.data ?? []),
   })
 
-function makeQueryOptionsApi(
-  scope: ServerScope,
-  serverSDK: () => OpencodeClient,
-  sdkFor: (dir: PathKey) => OpencodeClient,
-) {
+function makeQueryOptionsApi(scope: ServerScope, serverSDK: ServerSDK, sdkFor: (dir: PathKey) => OpencodeClient) {
+  const loadProviders = (directory: PathKey | null) => async () => {
+    const legacy = directory === null ? serverSDK.client : sdkFor(directory)
+    const backend = directory === null ? serverSDK.v2.backend : serverSDK.v2.createBackend({ directory })
+    try {
+      return normalizeProviderCatalog(await backend.common.catalog.providers())
+    } catch {
+      return legacy.provider.list().then((result) => normalizeProviderList(result.data!))
+    }
+  }
+
+  const loadAgents = (directory: PathKey) => async () => {
+    const legacy = sdkFor(directory)
+    const backend = serverSDK.v2.createBackend({ directory })
+    try {
+      return normalizeAgentCatalog(await backend.common.catalog.agents())
+    } catch {
+      return legacy.app.agents().then((result) => normalizeAgentList(result.data))
+    }
+  }
+
   return {
-    globalConfig: () => loadGlobalConfigQuery(scope, serverSDK()),
-    projects: () => loadProjectsQuery(scope, serverSDK()),
-    providers: (directory: PathKey | null) =>
-      loadProvidersQuery(scope, directory, directory === null ? serverSDK() : sdkFor(directory)),
+    globalConfig: () => loadGlobalConfigQuery(scope, serverSDK.client),
+    projects: () => loadProjectsQuery(scope, serverSDK.client),
+    providers: (directory: PathKey | null) => loadProvidersQueryWith(scope, directory, loadProviders(directory)),
+    loadProviders,
     path: (directory: PathKey | null) =>
-      loadPathQuery(scope, directory, directory === null ? serverSDK() : sdkFor(directory)),
-    agents: (directory: PathKey) => loadAgentsQuery(scope, directory, sdkFor(directory)),
+      loadPathQuery(scope, directory, directory === null ? serverSDK.client : sdkFor(directory)),
+    agents: (directory: PathKey) => loadAgentsQueryWith(scope, directory, loadAgents(directory)),
+    loadAgents,
     references: (directory: PathKey) => loadReferencesQuery(scope, directory, sdkFor(directory)),
     mcp: (directory: PathKey) => loadMcpQuery(scope, directory, sdkFor(directory)),
     mcpResources: (directory: PathKey) => loadMcpResourcesQuery(scope, directory, sdkFor(directory)),
@@ -121,7 +144,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     return sdk
   }
 
-  const queryOptionsApi = makeQueryOptionsApi(serverSDK.scope, () => serverSDK.client, sdkFor)
+  const queryOptionsApi = makeQueryOptionsApi(serverSDK.scope, serverSDK, sdkFor)
 
   const [configQuery, providerQuery, pathQuery] = useQueries(() => ({
     queries: [queryOptionsApi.globalConfig(), queryOptionsApi.providers(null), queryOptionsApi.path(null)],
@@ -187,6 +210,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
         formatMoreCount: (count) => language.t("common.moreCountSuffix", { count }),
         setGlobalStore: setBootStore,
         queryClient,
+        loadProviders: queryOptionsApi.loadProviders(null),
       })
       bootedAt = Date.now()
       return bootedAt
@@ -358,6 +382,8 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
         translate: language.t,
         queryClient,
         session,
+        loadProviders: queryOptionsApi.loadProviders(key),
+        loadAgents: queryOptionsApi.loadAgents(key),
       })
     })
 

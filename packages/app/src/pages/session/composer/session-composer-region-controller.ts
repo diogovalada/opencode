@@ -3,13 +3,9 @@ import type { PromptInputState } from "@/components/prompt-input"
 import { useSync } from "@/context/sync"
 import { getSessionHandoff, setSessionHandoff } from "@/pages/session/handoff"
 import type { SessionComposerController } from "./session-composer-state"
+import type { SessionFollowupDockProps } from "./session-followup-dock"
 
-export type SessionComposerFollowupDock = {
-  items: { id: string; text: string }[]
-  sending?: string
-  onSend: (id: string) => void
-  onEdit: (id: string) => void
-}
+export type SessionComposerFollowupDock = SessionFollowupDockProps
 
 export type SessionComposerRevertDock = {
   items: { id: string; text: string }[]

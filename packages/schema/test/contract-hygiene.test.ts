@@ -123,6 +123,8 @@ describe("contract hygiene", () => {
       Session.Revert,
       SessionPending.UserData,
       SessionPending.SyntheticData,
+      SessionPending.Update,
+      SessionPending.Order,
       SessionPending.User,
       SessionPending.Synthetic,
     ].map((schema) => schema.ast.annotations?.identifier)
