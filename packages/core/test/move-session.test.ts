@@ -29,6 +29,7 @@ const recordingExecution = Layer.succeed(
   SessionExecution.Service.of({
     active: Effect.succeed(new Set()),
     resume: () => Effect.void,
+    prepareResume: () => Effect.succeed(Effect.void),
     wake: () => Effect.void,
     interrupt: (sessionID) => Effect.sync(() => void executionCalls.push(`interrupt:${sessionID}`)),
     awaitIdle: (sessionID) => Effect.sync(() => void executionCalls.push(`awaitIdle:${sessionID}`)),

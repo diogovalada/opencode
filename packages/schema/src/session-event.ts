@@ -129,6 +129,13 @@ export const InputPromoted = Event.durable({
 })
 export type InputPromoted = typeof InputPromoted.Type
 
+export const PendingPauseChanged = Event.durable({
+  type: "session.pending.pause_changed",
+  ...options,
+  schema: { ...Base, paused: Schema.Boolean },
+})
+export type PendingPauseChanged = typeof PendingPauseChanged.Type
+
 export const InputAdmitted = Event.durable({
   type: "session.input.admitted",
   ...options,
@@ -546,14 +553,19 @@ export namespace RevertEvent {
     schema: { ...Base, revert: Revert },
   })
   export const Cleared = Event.durable({ type: "session.revert.cleared", ...options, schema: Base })
-  export const Committed = Event.durable({
+  export const CommittedV1 = Event.durable({
     type: "session.revert.committed",
     ...options,
     schema: { ...Base, to: SessionMessage.ID },
   })
+  export const Committed = Event.durable({
+    type: "session.revert.committed",
+    durable: { aggregate: "sessionID", version: 2 },
+    schema: { ...Base, to: SessionMessage.ID, pendingFromSeq: NonNegativeInt },
+  })
 }
 
-export const Definitions = Event.inventory(
+const ControlDefinitions = Event.inventory(
   AgentSelected,
   ModelSelected,
   Moved,
@@ -562,6 +574,7 @@ export const Definitions = Event.inventory(
   Deleted,
   Forked,
   InputPromoted,
+  PendingPauseChanged,
   InputAdmitted,
   InputUpdated,
   InputRemoved,
@@ -578,6 +591,9 @@ export const Definitions = Event.inventory(
   Step.Started,
   Step.Ended,
   Step.Failed,
+)
+
+const OutputDefinitions = Event.inventory(
   Text.Started,
   Text.Delta,
   Text.Ended,
@@ -599,8 +615,11 @@ export const Definitions = Event.inventory(
   Compaction.Failed,
   RevertEvent.Staged,
   RevertEvent.Cleared,
+  RevertEvent.CommittedV1,
   RevertEvent.Committed,
 )
+
+export const Definitions = Event.inventory(...ControlDefinitions, ...OutputDefinitions)
 
 export const DurableDefinitions = Event.inventory(
   ...Definitions.filter((definition) => definition.durability === "durable"),
@@ -611,6 +630,8 @@ export const Durable = Schema.Union(DurableDefinitions, { mode: "oneOf" })
   .annotate({ identifier: "Session.Event.Durable" })
 export type DurableEvent = typeof Durable.Type
 
-export const All = Schema.Union(Definitions, { mode: "oneOf" }).pipe(Schema.toTaggedUnion("type"))
-export type Event = typeof All.Type
+const ControlEvents = Schema.Union(ControlDefinitions, { mode: "oneOf" })
+const OutputEvents = Schema.Union(OutputDefinitions, { mode: "oneOf" })
+export const All = Schema.Union([ControlEvents, OutputEvents], { mode: "oneOf" }).pipe(Schema.toTaggedUnion("type"))
+export type Event = typeof ControlEvents.Type | typeof OutputEvents.Type
 export type Type = Event["type"]

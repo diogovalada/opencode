@@ -162,24 +162,47 @@ const layer = Layer.effect(
       recoverOverflow?: typeof compaction.compact,
       assistantMessageID?: SessionMessage.ID,
     ) {
-      const session = yield* getSession(sessionID)
+      let session = yield* getSession(sessionID)
       if (!isCurrentLocation(session)) return yield* Effect.interrupt
       yield* plugins.flush
-      const agent = yield* agents.select(session.agent)
-      const agentInfo = agent.info
-      if (!agentInfo) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
-      // Establish what the model knows before admitting what the user said, so
-      // a blocked first step leaves pending inputs untouched.
-      const instructions = yield* loadInstructions(agent, session.id)
-      yield* InstructionState.prepare(db, events, instructions, session.id)
+      let prepared:
+        | {
+            readonly agent: AgentV2.Selection
+            readonly instructions: Instructions.Instructions
+          }
+        | undefined
+      let appliedSelection = false
       let currentStep = step
       if (promotion) {
-        const promoted = yield* SessionPending.promoteForTurn(db, events, session.id, promotion)
-        if (promoted > 0) currentStep = 1
+        const promoted = yield* SessionPending.promoteForTurn(db, events, session.id, promotion, (selection) =>
+          Effect.gen(function* () {
+            appliedSelection = selection !== undefined
+            const agent = yield* agents.select(selection?.agent ?? session.agent)
+            const agentInfo = agent.info
+            if (!agentInfo)
+              return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
+            const instructions = yield* loadInstructions(agent, session.id)
+            yield* InstructionState.prepare(db, events, instructions, session.id)
+            prepared = { agent, instructions }
+          }),
+        )
+        if (promoted > 0) {
+          currentStep = 1
+          if (appliedSelection) session = yield* getSession(sessionID)
+        }
         // Pending-only eligibility is provisional until promotion claims input. Tool-result
         // continuation may proceed without a successful opportunistic steer promotion.
         if (promoted === 0 && promotionRequired) return { _tag: "NoWork" } as const
       }
+      const agent = yield* agents.select(session.agent)
+      const agentInfo = agent.info
+      if (!agentInfo) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
+      const instructions =
+        prepared?.agent.id === agent.id
+          ? prepared.instructions
+          : yield* loadInstructions(agent, session.id).pipe(
+              Effect.tap((instructions) => InstructionState.prepare(db, events, instructions, session.id)),
+            )
       const resolved = yield* models.resolve(session)
       const model = resolved.model
       const providerMetadataKey = model.route.providerMetadataKey ?? model.provider
@@ -450,14 +473,7 @@ const layer = Layer.effect(
       let assistantMessageID: SessionMessage.ID | undefined
       while (true) {
         const attempt = yield* Effect.suspend(() =>
-          attemptStep(
-            sessionID,
-            currentPromotion,
-            promotionRequired,
-            currentStep,
-            recoverOverflow,
-            assistantMessageID,
-          ),
+          attemptStep(sessionID, currentPromotion, promotionRequired, currentStep, recoverOverflow, assistantMessageID),
         ).pipe(
           Effect.tapError((error) =>
             error instanceof SessionRunnerRetry.RetryableFailure
@@ -492,6 +508,7 @@ const layer = Layer.effect(
     const runPendingCompaction = Effect.fn("SessionRunner.runPendingCompaction")(function* (
       sessionID: SessionSchema.ID,
     ) {
+      if (yield* SessionPending.paused(db, sessionID)) return
       const pending = yield* SessionPending.compaction(db, sessionID)
       if (!pending) return
       const session = yield* getSession(sessionID)
@@ -527,6 +544,7 @@ const layer = Layer.effect(
       readonly sessionID: SessionSchema.ID
       readonly force: boolean
     }) {
+      if (yield* SessionPending.paused(db, input.sessionID)) return
       yield* runPendingCompaction(input.sessionID)
       const hasSteer = yield* SessionPending.has(db, input.sessionID, "steer")
       const hasQueue = hasSteer ? false : yield* SessionPending.has(db, input.sessionID, "queue")

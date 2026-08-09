@@ -101,6 +101,12 @@ export interface PublishOptions {
   readonly commit?: (seq: number) => Effect.Effect<void>
 }
 
+export interface PublishRequest<D extends Definition = Definition> {
+  readonly definition: D
+  readonly data: Data<D>
+  readonly options?: Omit<PublishOptions, "commit">
+}
+
 /** Marker/event union emitted by `log`. */
 export type LogItem = Payload | EventLog.Synced
 
@@ -130,6 +136,8 @@ export interface Interface {
     data: Data<D>,
     options?: PublishOptions,
   ) => Effect.Effect<Payload<D>>
+  /** Atomically commit and then publish durable events for one aggregate in request order. */
+  readonly publishAll: (requests: ReadonlyArray<PublishRequest>) => Effect.Effect<ReadonlyArray<Payload>>
   readonly subscribe: Subscribe
   /**
    * Durable, ordered per-aggregate log read. Forked aggregates may reserve an
@@ -438,6 +446,136 @@ export const layerWith = (options?: LayerOptions) =>
         })
       }
 
+      function publishAll(requests: ReadonlyArray<PublishRequest>) {
+        if (requests.length === 0) return Effect.succeed([] as ReadonlyArray<Payload>)
+        return Effect.uninterruptible(Effect.gen(function* () {
+          const serviceLocation = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
+          const now = yield* DateTime.now
+          const prepared = requests.map(({ definition, data, options }) => {
+            const location =
+              options?.location ??
+              (serviceLocation
+                ? { directory: serviceLocation.directory, workspaceID: serviceLocation.workspaceID }
+                : undefined)
+            return {
+              definition,
+              event: {
+                id: options?.id ?? ID.create(),
+                created: now,
+                ...(options?.metadata ? { metadata: options.metadata } : {}),
+                type: definition.type,
+                ...(location ? { location } : {}),
+                data,
+              } as Payload,
+            }
+          })
+          const first = prepared[0]!
+          const firstDurable = first.definition.durable
+          if (!firstDurable)
+            return yield* Effect.die(
+              new InvalidDurableEventError({
+                type: first.event.type,
+                message: "Atomic publish requires durable events",
+              }),
+            )
+          const aggregateID = (first.event.data as Record<string, unknown>)[firstDurable.aggregate]
+          if (typeof aggregateID !== "string")
+            return yield* Effect.die(
+              new InvalidDurableEventError({
+                type: first.event.type,
+                message: `Expected string aggregate field ${firstDurable.aggregate}`,
+              }),
+            )
+          for (const item of prepared) {
+            const durable = item.definition.durable
+            if (!durable)
+              return yield* Effect.die(
+                new InvalidDurableEventError({
+                  type: item.event.type,
+                  message: "Atomic publish requires durable events",
+                }),
+              )
+            if ((item.event.data as Record<string, unknown>)[durable.aggregate] !== aggregateID)
+              return yield* Effect.die(
+                new InvalidDurableEventError({
+                  type: item.event.type,
+                  message: `Atomic publish aggregate mismatch for ${aggregateID}`,
+                }),
+              )
+          }
+          const committed = yield* db
+            .transaction(
+              () =>
+                Effect.gen(function* () {
+                  const row = yield* db
+                    .select({ seq: EventSequenceTable.seq })
+                    .from(EventSequenceTable)
+                    .where(eq(EventSequenceTable.aggregate_id, aggregateID))
+                    .get()
+                    .pipe(Effect.orDie)
+                  const latest = row?.seq ?? -1
+                  const result: Payload[] = []
+                  for (const [index, item] of prepared.entries()) {
+                    const durable = item.definition.durable!
+                    const stored = yield* db
+                      .select({ aggregateID: EventTable.aggregate_id, seq: EventTable.seq })
+                      .from(EventTable)
+                      .where(eq(EventTable.id, item.event.id))
+                      .get()
+                      .pipe(Effect.orDie)
+                    if (stored)
+                      return yield* Effect.die(
+                        new InvalidDurableEventError({
+                          type: item.event.type,
+                          message: `Event ${item.event.id} already exists at aggregate ${stored.aggregateID} sequence ${stored.seq}`,
+                        }),
+                      )
+                    const seq = latest + index + 1
+                    const event = {
+                      ...item.event,
+                      durable: envelope(aggregateID, seq, durable.version),
+                    } as Payload
+                    const projectorsForEvent =
+                      projectors.get(versionedType(item.definition.type, durable.version)) ?? []
+                    for (const projector of projectorsForEvent) yield* projector(event)
+                    yield* db
+                      .insert(EventSequenceTable)
+                      .values([{ aggregate_id: aggregateID, seq }])
+                      .onConflictDoUpdate({
+                        target: EventSequenceTable.aggregate_id,
+                        set: { seq: sql`max(${EventSequenceTable.seq}, ${seq})` },
+                      })
+                      .run()
+                      .pipe(Effect.orDie)
+                    yield* db
+                      .insert(EventTable)
+                      .values([
+                        {
+                          id: event.id,
+                          aggregate_id: aggregateID,
+                          seq,
+                          created: DateTime.toEpochMillis(event.created ?? DateTime.makeUnsafe(0)),
+                          type: versionedType(item.definition.type, durable.version),
+                          data: Schema.encodeUnknownSync(item.definition.data)(event.data) as Record<string, unknown>,
+                        },
+                      ])
+                      .run()
+                      .pipe(Effect.orDie)
+                    result.push(event)
+                  }
+                  return result
+                }),
+              { behavior: "immediate" },
+            )
+            .pipe(Effect.orDie)
+          yield* Effect.forEach(pubsub.durable.get(aggregateID) ?? [], (wake) => PubSub.publish(wake, undefined), {
+            discard: true,
+          })
+          yield* Effect.forEach(committed, (event) => notify(event, true), { discard: true })
+          return committed
+        }))
+      }
+
       function replay(
         event: SerializedEvent,
         options?: { readonly publish?: boolean; readonly ownerID?: string; readonly strictOwner?: boolean },
@@ -697,6 +835,7 @@ export const layerWith = (options?: LayerOptions) =>
 
       return Service.of({
         publish,
+        publishAll,
         subscribe,
         log,
         sequences,

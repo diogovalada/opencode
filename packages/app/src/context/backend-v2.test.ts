@@ -28,6 +28,8 @@ function json(data: unknown) {
 const session = {
   id: "ses_1",
   projectID: "project",
+  agent: "review",
+  model: { providerID: "openai", id: "gpt-5", variant: "high" },
   cost: 1.5,
   tokens: { input: 1, output: 2, reasoning: 3, cache: { read: 4, write: 5 } },
   time: { created: 10, updated: 20 },
@@ -99,6 +101,8 @@ describe("createV2Backend", () => {
           id: "ses_1",
           parentID: undefined,
           projectID: "project",
+          agent: "review",
+          model: { providerID: "openai", id: "gpt-5", variant: "high" },
           location: { directory: "/repo", workspaceID: "workspace" },
           title: "Session",
           cost: 1.5,
@@ -118,6 +122,39 @@ describe("createV2Backend", () => {
     expect(url.searchParams.get("cursor")).toBe("cursor")
   })
 
+  test("preserves V2 shell data for timeline projection", async () => {
+    const shell = {
+      id: "msg_shell",
+      type: "shell",
+      time: { created: 30, completed: 40 },
+      shellID: "sh_1",
+      command: "printf hello",
+      status: "exited",
+      exit: 0,
+      output: { output: "hello", cursor: 5, size: 5, truncated: false },
+    }
+    const setupResult = setup(() => json({ data: [shell], cursor: {} }))
+
+    const result = await setupResult.backend.common.sessions.history({ sessionID: "ses_1" })
+
+    expect(result.items).toEqual([
+      {
+        type: "shell",
+        id: "msg_shell",
+        sessionID: "ses_1",
+        created: 30,
+        completed: 40,
+        shellID: "sh_1",
+        command: "printf hello",
+        status: "exited",
+        exit: 0,
+        output: "hello",
+        truncated: false,
+        raw: shell,
+      },
+    ])
+  })
+
   test("uses the default location and maps binary file responses", async () => {
     const setupResult = setup(() => new Response(Uint8Array.from([0, 1, 2])))
 
@@ -130,7 +167,62 @@ describe("createV2Backend", () => {
     expect(url.searchParams.get("location[workspace]")).toBe("default-workspace")
   })
 
-  test("switches prompt selection before admission", async () => {
+  test("preserves pending request data needed by the session UI projection", async () => {
+    const setupResult = setup((request) => {
+      const path = new URL(request.url).pathname
+      if (path === "/api/permission/request")
+        return json({
+          data: [
+            {
+              id: "per_1",
+              sessionID: "ses_1",
+              action: "bash",
+              resources: ["git status"],
+              save: ["git *"],
+              metadata: { cwd: "/repo" },
+              source: { type: "tool", messageID: "msg_1", callID: "call_1" },
+            },
+          ],
+        })
+      return json({
+        data: [
+          {
+            id: "que_1",
+            sessionID: "ses_1",
+            questions: [{ question: "Continue?", header: "Confirm", options: [] }],
+            tool: { messageID: "msg_1", callID: "call_1" },
+          },
+        ],
+      })
+    })
+
+    const [permissions, questions] = await Promise.all([
+      setupResult.backend.common.permissions.pending(),
+      setupResult.backend.common.questions.pending(),
+    ])
+
+    expect(permissions).toEqual([
+      {
+        id: "per_1",
+        sessionID: "ses_1",
+        action: "bash",
+        resources: ["git status"],
+        save: ["git *"],
+        metadata: { cwd: "/repo" },
+        source: { type: "tool", messageID: "msg_1", callID: "call_1" },
+      },
+    ])
+    expect(questions).toEqual([
+      {
+        id: "que_1",
+        sessionID: "ses_1",
+        questions: [{ question: "Continue?", header: "Confirm", options: [] }],
+        tool: { messageID: "msg_1", callID: "call_1" },
+      },
+    ])
+  })
+
+  test("admits prompt selection in one request", async () => {
     const setupResult = setup((request) =>
       request.url.endsWith("/prompt")
         ? json({
@@ -152,17 +244,16 @@ describe("createV2Backend", () => {
       id: "msg_1",
       text: "hello",
       selection: { agent: "build", model: { id: "model", providerID: "provider", variant: "high" } },
+      delivery: "queue",
       files: [{ uri: "data:text/plain;base64,aGk=", name: "hi.txt", source: { text: "hi", start: 0, end: 2 } }],
     })
 
-    expect(setupResult.requests.map((item) => new URL(item.url).pathname)).toEqual([
-      "/api/session/ses_1/agent",
-      "/api/session/ses_1/model",
-      "/api/session/ses_1/prompt",
-    ])
-    expect(await setupResult.requests[2].json()).toEqual({
+    expect(setupResult.requests.map((item) => new URL(item.url).pathname)).toEqual(["/api/session/ses_1/prompt"])
+    expect(await setupResult.requests[0].json()).toEqual({
       id: "msg_1",
       text: "hello",
+      delivery: "queue",
+      selection: { agent: "build", model: { id: "model", providerID: "provider", variant: "high" } },
       files: [
         {
           uri: "data:text/plain;base64,aGk=",
@@ -232,10 +323,7 @@ describe("createV2Backend", () => {
     await waitingForPrompt
     await waitingForFollowup
     const paths = setupResult.requests.map((item) => new URL(item.url).pathname)
-    expect(paths).toContain("/api/session/ses_1/agent")
-    expect(paths).toContain("/api/session/ses_1/model")
-    expect(paths).toContain("/api/session/ses_1/prompt")
-    expect(paths).toContain("/api/session/ses_1/command")
+    expect(paths).toEqual(["/api/session/ses_1/prompt", "/api/session/ses_1/command"])
 
     releasePrompt()
     await Promise.all([foreground, followup])
@@ -288,6 +376,145 @@ describe("createV2Backend", () => {
     expect(setupResult.requests).toHaveLength(1)
   })
 
+  test("projects live shell start and end events with one stable timeline message ID", async () => {
+    const started = {
+      id: "evt_shell_message",
+      created: 10,
+      type: "session.shell.started",
+      durable: { aggregateID: "ses_1", seq: 3, version: 1 },
+      location: { directory: "/repo" },
+      data: {
+        sessionID: "ses_1",
+        shell: {
+          id: "sh_1",
+          status: "running",
+          command: "printf hello",
+          cwd: "/repo",
+          shell: "/bin/sh",
+          file: "/tmp/sh_1.out",
+          pid: 42,
+          metadata: {},
+          time: { started: 10 },
+        },
+      },
+    }
+    const ended = {
+      id: "evt_shell_ended",
+      created: 20,
+      type: "session.shell.ended",
+      durable: { aggregateID: "ses_1", seq: 4, version: 1 },
+      location: { directory: "/repo" },
+      data: {
+        sessionID: "ses_1",
+        shell: {
+          ...started.data.shell,
+          status: "exited",
+          exit: 0,
+          time: { started: 10, completed: 20 },
+        },
+        output: { output: "hello", cursor: 5, size: 5, truncated: false },
+      },
+    }
+    const setupResult = setup(
+      () =>
+        new Response([started, ended].map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+          headers: { "content-type": "text/event-stream" },
+        }),
+    )
+    const iterator = setupResult.backend.common.events.subscribe()[Symbol.asyncIterator]()
+
+    expect((await iterator.next()).value).toMatchObject({
+      location: { directory: "/repo" },
+      event: {
+        type: "timeline.updated",
+        item: {
+          type: "shell",
+          id: "msg_shell_message",
+          sessionID: "ses_1",
+          created: 10,
+          completed: undefined,
+          shellID: "sh_1",
+          command: "printf hello",
+          status: "running",
+        },
+      },
+    })
+    expect((await iterator.next()).value).toMatchObject({
+      location: { directory: "/repo" },
+      event: {
+        type: "timeline.updated",
+        item: {
+          type: "shell",
+          id: "msg_shell_message",
+          sessionID: "ses_1",
+          created: 10,
+          completed: 20,
+          shellID: "sh_1",
+          command: "printf hello",
+          status: "exited",
+          exit: 0,
+          output: "hello",
+          truncated: false,
+        },
+      },
+    })
+    expect(setupResult.requests.map((request) => new URL(request.url).pathname)).toEqual(["/api/event"])
+  })
+
+  test("resyncs when a shell end event arrives without its start cache entry", async () => {
+    const setupResult = setup(
+      () =>
+        new Response(
+          `data: ${JSON.stringify({
+            id: "evt_shell_ended",
+            created: 20,
+            type: "session.shell.ended",
+            durable: { aggregateID: "ses_1", seq: 4, version: 1 },
+            data: {
+              sessionID: "ses_1",
+              shell: {
+                id: "sh_1",
+                status: "exited",
+                command: "printf hello",
+                cwd: "/repo",
+                shell: "/bin/sh",
+                file: "/tmp/sh_1.out",
+                exit: 0,
+                metadata: {},
+                time: { started: 10, completed: 20 },
+              },
+              output: { output: "hello", cursor: 5, size: 5, truncated: false },
+            },
+          })}\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    )
+
+    const result = await setupResult.backend.common.events.subscribe()[Symbol.asyncIterator]().next()
+
+    expect(result.value).toEqual({ event: { type: "session.resync", sessionID: "ses_1" } })
+  })
+
+  test("invalidates pending projection after a committed revert", async () => {
+    const setupResult = setup(
+      () =>
+        new Response(
+          `data: ${JSON.stringify({
+            id: "evt_revert",
+            created: 1,
+            type: "session.revert.committed",
+            durable: { aggregateID: "ses_1", seq: 3, version: 1 },
+            data: { sessionID: "ses_1", to: "msg_1" },
+          })}\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    )
+
+    const result = await setupResult.backend.common.events.subscribe()[Symbol.asyncIterator]().next()
+
+    expect(result.value).toEqual({ event: { type: "session.resync", sessionID: "ses_1" } })
+  })
+
   test("projects failed executions as an error followed by idle", async () => {
     const error = { type: "unknown", message: "boom" }
     const setupResult = setup(
@@ -309,6 +536,33 @@ describe("createV2Backend", () => {
     expect((await iterator.next()).value).toEqual({
       location: { directory: "/repo" },
       event: { type: "session.error", sessionID: "ses_1", error },
+    })
+    expect((await iterator.next()).value).toEqual({
+      location: { directory: "/repo" },
+      event: { type: "session.activity", sessionID: "ses_1", activity: { type: "idle" } },
+    })
+  })
+
+  test("resyncs canonical state before projecting an interrupted execution as idle", async () => {
+    const setupResult = setup(
+      () =>
+        new Response(
+          `data: ${JSON.stringify({
+            id: "evt_interrupted",
+            created: 1,
+            type: "session.execution.interrupted",
+            durable: { aggregateID: "ses_1", seq: 4, version: 1 },
+            location: { directory: "/repo" },
+            data: { sessionID: "ses_1", reason: "cancelled" },
+          })}\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    )
+    const iterator = setupResult.backend.common.events.subscribe()[Symbol.asyncIterator]()
+
+    expect((await iterator.next()).value).toEqual({
+      location: { directory: "/repo" },
+      event: { type: "session.resync", sessionID: "ses_1" },
     })
     expect((await iterator.next()).value).toEqual({
       location: { directory: "/repo" },

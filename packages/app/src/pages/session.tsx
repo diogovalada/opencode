@@ -58,8 +58,8 @@ import { createSessionV2Runtime } from "@/context/session-v2-runtime"
 import { useTabs } from "@/context/tabs"
 import { TerminalProvider, useTerminal } from "@/context/terminal"
 import { composerHasDraft, PromptInput, sessionEditActive } from "@/components/prompt-input"
-import { saveSessionV2PendingEdit } from "@/pages/session/session-v2-edit"
-import { type FollowupDraft, sendFollowupDraft } from "@/components/prompt-input/submit"
+import { saveSessionV2PendingEdit, sessionEditMovedAway } from "@/pages/session/session-v2-edit"
+import { promptSubmissionBlocked, type FollowupDraft, sendFollowupDraft } from "@/components/prompt-input/submit"
 import {
   createPromptInputController,
   createSessionComposerController,
@@ -71,7 +71,12 @@ import { MessageTimeline } from "@/pages/session/timeline/message-timeline"
 import { createTimelineModel } from "@/pages/session/timeline/model"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
 import { useSessionLayout } from "@/pages/session/session-layout"
-import { restorePromptModel, syncPromptModel, syncSessionModel } from "@/pages/session/session-model-helpers"
+import {
+  restorePromptModel,
+  syncCanonicalSessionModel,
+  syncPromptModel,
+  syncSessionModel,
+} from "@/pages/session/session-model-helpers"
 import {
   clampSessionPanelWidth,
   SESSION_PANEL_WIDTH_MIN,
@@ -517,6 +522,7 @@ export default function Page() {
 
   const info = createMemo(() => (params.id ? sync().session.get(params.id) : undefined))
   const sessionV2 = createSessionV2Runtime({ sessionID: () => params.id })
+  const submissionBlocked = () => promptSubmissionBlocked(composer.blocked(), sessionV2.mode())
   const isChildSession = createMemo(() => !!info()?.parentID)
   const diffs = createMemo(() => (params.id ? list(sync().data.session_diff[params.id]) : []))
   const canReview = createMemo(() => !!sync().project)
@@ -551,14 +557,22 @@ export default function Page() {
 
   createEffect(
     on(
-      () => lastUserMessage()?.id,
-      () => {
+      () => [lastUserMessage()?.id, sessionV2.mode()] as const,
+      ([, mode]) => {
+        if (mode !== "v1") return
         const msg = lastUserMessage()
         if (!msg) return
         syncSessionModel(local, msg)
       },
     ),
   )
+
+  createEffect(() => {
+    if (sessionV2.mode() !== "v2") return
+    const session = sessionV2.session()
+    if (!session) return
+    syncCanonicalSessionModel(local, session)
+  })
 
   let restoredModelSession: string | undefined
   createEffect(() => {
@@ -608,7 +622,9 @@ export default function Page() {
     id: undefined as string | undefined,
     text: "",
     loaded: false,
+    detached: false,
   })
+  const editingV2Session = () => sessionEditActive(v2Edit, params.id)
 
   createComputed((prev) => {
     const key = sessionKey()
@@ -935,6 +951,7 @@ export default function Page() {
     preview?: string
     origin?: "review" | "file"
   }) => {
+    if (editingV2Session()) return
     const selection = selectionFromLines(input.selection)
     const preview = input.preview ?? selectionPreview(input.file, selection)
     const saved = comments.add({
@@ -1023,7 +1040,7 @@ export default function Page() {
     }
 
     if (event.key.length === 1 && event.key !== "Unidentified" && !(event.ctrlKey || event.metaKey)) {
-      if (composer.blocked() || isChildSession()) return
+      if (submissionBlocked() || isChildSession()) return
       inputRef?.focus()
     }
   }
@@ -1687,7 +1704,9 @@ export default function Page() {
   const editingFollowup = createMemo(() => {
     const id = params.id
     if (!id) return
-    return followup.edit[id]
+    const edit = followup.edit[id]
+    if (!edit) return
+    return { ...edit, sessionID: id }
   })
 
   const followupMutation = useMutation(() => ({
@@ -1731,7 +1750,6 @@ export default function Page() {
     const id = params.id
     if (!id) return false
     return (
-      sessionV2.mode() === "v1" &&
       settings.general.followup() === "queue" &&
       busy(id) &&
       !composer.blocked() &&
@@ -1772,7 +1790,6 @@ export default function Page() {
     composerHasDraft({ prompt: prompt.current(), contextCount: prompt.context.items().length }),
   )
   const v2PendingText = (id: string) => v2PendingItems().find((item) => item.id === id)?.text ?? ""
-  const editingV2Session = () => sessionEditActive(v2Edit, params.id)
   const v2PendingRows = (lane: "steer" | "queue") => {
     const items = v2PendingItems().filter((item) => item.delivery === lane)
     return items.map((item, index) => ({
@@ -1805,19 +1822,31 @@ export default function Page() {
     const sessionID = params.id
     if (!sessionID || sessionV2.pending.mutating() || editBlockedByDraft()) return
     const text = v2PendingText(id)
-    setV2Edit({ sessionID, id, text, loaded: false })
+    setV2Edit({ sessionID, id, text, loaded: false, detached: false })
   }
 
   const v2EditingFollowup = createMemo(() => {
     if (!editingV2Session()) return
     return {
       id: v2Edit.id!,
+      sessionID: v2Edit.sessionID!,
       prompt: [{ type: "text" as const, content: v2Edit.text, start: 0, end: v2Edit.text.length }],
       context: [],
     }
   })
 
-  const clearV2Edit = () => setV2Edit({ sessionID: undefined, id: undefined, text: "", loaded: false })
+  const clearV2Edit = (options?: { preserveDraft?: boolean }) =>
+    setV2Edit({
+      sessionID: undefined,
+      id: undefined,
+      text: "",
+      loaded: false,
+      detached: options?.preserveDraft ?? false,
+    })
+
+  createEffect(() => {
+    if (sessionEditMovedAway(v2Edit, params.id)) clearV2Edit()
+  })
 
   const saveV2Edit = async (input: { id: string; text: string }) => {
     const sessionID = params.id
@@ -1841,7 +1870,7 @@ export default function Page() {
     if (!id || !v2Edit.loaded || !editingV2Session()) return
     if (sessionV2.pending.loading()) return
     if (v2PendingItems().some((item) => item.id === id)) return
-    clearV2Edit()
+    clearV2Edit({ preserveDraft: true })
   })
 
   const sendFollowup = (sessionID: string, id: string, opts?: { manual?: boolean }) => {
@@ -1867,6 +1896,8 @@ export default function Page() {
       context: item.context,
     })
   }
+
+  let preserveLegacyEditDraft = false
 
   const finishFollowupEdit = () => {
     const sessionID = params.id
@@ -2068,12 +2099,14 @@ export default function Page() {
       followup: () =>
         params.id && !isChildSession()
           ? sessionV2.mode() === "v2"
-            ? v2PendingItems().length
+            ? v2PendingItems().length || (sessionV2.pending.paused() && sessionV2.pending.items().length)
               ? {
                   kind: "pending" as const,
                   steer: v2PendingRows("steer"),
                   queue: v2PendingRows("queue"),
+                  paused: sessionV2.pending.paused(),
                   disabled: sessionV2.pending.loading() || sessionV2.pending.mutating() || editingV2Session(),
+                  resumeDisabled: sessionV2.pending.loading() || sessionV2.pending.mutating(),
                   editDisabled: editBlockedByDraft(),
                   editDisabledReason: language.t("session.followupDock.editBlockedByDraft"),
                   onMoveUp: (id: string) => reorderV2Pending(id, -1),
@@ -2082,6 +2115,7 @@ export default function Page() {
                     mutateV2Pending(sessionV2.pending.update(id, { delivery: lane })),
                   onEdit: startV2Edit,
                   onDelete: (id: string) => mutateV2Pending(sessionV2.pending.remove(id)),
+                  onResume: () => mutateV2Pending(sessionV2.pending.resume()),
                 }
               : undefined
             : followupDock().length
@@ -2143,13 +2177,25 @@ export default function Page() {
                 setV2Edit("loaded", true)
                 return
               }
+              preserveLegacyEditDraft = true
               finishFollowupEdit()
             }}
             onEditCancel={sessionV2.mode() === "v2" ? clearV2Edit : clearFollowupEdit}
             onEditSubmit={sessionV2.mode() === "v2" ? saveV2Edit : undefined}
+            preserveDraftOnEditEnd={() =>
+              sessionV2.mode() === "v2" ? v2Edit.detached : preserveLegacyEditDraft
+            }
+            onEditDetached={() => {
+              if (sessionV2.mode() === "v2") {
+                setV2Edit("detached", false)
+                return
+              }
+              preserveLegacyEditDraft = false
+            }}
             shouldQueue={queueEnabled}
             onQueue={queueFollowup}
             sessionBackend={sessionV2.mode}
+            blocked={submissionBlocked}
             onAbort={(backend) => {
               if (backend !== "v1") return
               const id = params.id

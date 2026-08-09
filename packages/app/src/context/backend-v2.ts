@@ -14,6 +14,7 @@ import type {
   SessionMessageAssistant,
   SessionMessageInfo,
   SessionPendingInfo,
+  SessionPendingSnapshot,
   ShellInfo1,
 } from "@opencode-ai/client"
 import type {
@@ -35,6 +36,7 @@ import type {
   LocationInput,
   LocationRef,
   PendingSessionInput,
+  PendingSessionSnapshot as AppPendingSessionSnapshot,
   PromptFile,
   RequestOptions,
   SessionActivity,
@@ -167,16 +169,6 @@ export function createV2Backend(client: OpenCodeClient, defaultLocation?: Locati
         },
         message: (input, options) => loadMessage(input.sessionID, input.messageID, options),
         prompt: async (input, options) => {
-          if (input.selection?.agent)
-            await client.session.switchAgent(
-              { sessionID: input.sessionID, agent: input.selection.agent },
-              request(options),
-            )
-          if (input.selection?.model)
-            await client.session.switchModel(
-              { sessionID: input.sessionID, model: input.selection.model },
-              request(options),
-            )
           await client.session.prompt(
             {
               sessionID: input.sessionID,
@@ -191,6 +183,7 @@ export function createV2Backend(client: OpenCodeClient, defaultLocation?: Locati
                     : { start: agent.start, end: agent.end, text: agent.text },
               })),
               delivery: input.delivery,
+              selection: input.selection,
             },
             request(options),
           )
@@ -306,6 +299,11 @@ export function createV2Backend(client: OpenCodeClient, defaultLocation?: Locati
                 console.error("[v2-backend] failed to project event", { type: input.type, sessionID, error })
                 event = sessionID ? { type: "session.resync", sessionID } : { type: "unknown", raw: input }
               }
+              if (input.type === "session.execution.interrupted")
+                yield {
+                  location: input.location,
+                  event: { type: "session.resync", sessionID: input.data.sessionID },
+                }
               yield {
                 location: input.location,
                 event,
@@ -410,13 +408,16 @@ export function createV2Backend(client: OpenCodeClient, defaultLocation?: Locati
         },
         context: async (input, options) =>
           (await client.session.context(input, request(options))).map((item) => toTimelineItem(item, input.sessionID)),
-        pending: async (input, options) => (await client.session.pending.list(input, request(options))).map(toPending),
+        pending: async (input, options) =>
+          toPendingSnapshot(await client.session.pending.list(input, request(options))),
         updatePending: async (input, options) =>
-          (await client.session.pending.update(input, request(options))).map(toPending),
+          toPendingSnapshot(await client.session.pending.update(input, request(options))),
         removePending: async (input, options) =>
-          (await client.session.pending.remove(input, request(options))).map(toPending),
+          toPendingSnapshot(await client.session.pending.remove(input, request(options))),
         reorderPending: async (input, options) =>
-          (await client.session.pending.reorder({ ...input, ids: [...input.ids] }, request(options))).map(toPending),
+          toPendingSnapshot(await client.session.pending.reorder({ ...input, ids: [...input.ids] }, request(options))),
+        resumePending: async (input, options) =>
+          toPendingSnapshot(await client.session.pending.resume(input, request(options))),
         instructionEntries: (input, options) => client.session.instructions.entry.list(input, request(options)),
         putInstructionEntry: async (input, options) => {
           await client.session.instructions.entry.put({ ...input, value: toClientJson(input.value) }, request(options))
@@ -426,10 +427,11 @@ export function createV2Backend(client: OpenCodeClient, defaultLocation?: Locati
         },
         log: (input, options) => ({
           async *[Symbol.asyncIterator]() {
+            const cache = createEventProjectionCache()
             for await (const item of client.session.log(input, request(options))) {
               yield {
                 sequence: "durable" in item ? item.durable.seq : (item.seq ?? 0),
-                event: await toLogEvent(item, loadSession, loadMessage, options),
+                event: await toLogEvent(item, loadSession, loadMessage, options, cache),
               } satisfies SessionLogItem
             }
           },
@@ -580,6 +582,8 @@ function toSession(input: SessionInfo): AppSession {
     id: input.id,
     parentID: input.parentID,
     projectID: input.projectID,
+    agent: input.agent,
+    model: input.model,
     location: input.location,
     title: input.title,
     cost: input.cost,
@@ -682,6 +686,21 @@ function toTimelineItem(input: SessionMessageInfo, sessionID: string): TimelineI
     }
   }
   if (input.type === "assistant") return toAssistant(input, sessionID)
+  if (input.type === "shell")
+    return {
+      type: "shell",
+      id: input.id,
+      sessionID,
+      created: input.time.created,
+      completed: input.time.completed,
+      shellID: input.shellID,
+      command: input.command,
+      status: input.status,
+      exit: input.exit,
+      output: input.output?.output,
+      truncated: input.output?.truncated,
+      raw: input,
+    }
   const type =
     input.type === "agent-switched" ? "agent-switch" : input.type === "model-switched" ? "model-switch" : input.type
   return { type, id: input.id, sessionID, created: input.time.created, raw: input }
@@ -768,12 +787,14 @@ function toPermission(input: PermissionV2Request): AppPermissionRequest {
     sessionID: input.sessionID,
     action: input.action,
     resources: input.resources,
+    save: input.save,
     metadata: input.metadata,
+    source: input.source,
   }
 }
 
 function toQuestion(input: QuestionV2Request): AppQuestionRequest {
-  return { id: input.id, sessionID: input.sessionID, questions: input.questions }
+  return { id: input.id, sessionID: input.sessionID, questions: input.questions, tool: input.tool }
 }
 
 function toFileDiff(input: {
@@ -841,6 +862,10 @@ function toPending(input: SessionPendingInfo): PendingSessionInput {
     delivery: "delivery" in input ? input.delivery : undefined,
     raw: input,
   }
+}
+
+function toPendingSnapshot(input: SessionPendingSnapshot): AppPendingSessionSnapshot {
+  return { paused: input.paused, items: input.items.map(toPending) }
 }
 
 function toForm(input: FormInfo) {
@@ -961,13 +986,25 @@ async function toEvent(
     input.type === "session.input.admitted" ||
     input.type === "session.input.updated" ||
     input.type === "session.input.removed" ||
-    input.type === "session.input.reordered"
+    input.type === "session.input.reordered" ||
+    input.type === "session.pending.pause_changed"
   )
     return { type: "session.pending.changed", sessionID: input.data.sessionID }
+  if (input.type === "session.revert.committed") return { type: "session.resync", sessionID: input.data.sessionID }
   if (input.type === "session.idle")
     return { type: "session.activity", sessionID: input.data.sessionID, activity: { type: "idle" } }
   if (input.type === "session.execution.succeeded" || input.type === "session.execution.interrupted")
     return { type: "session.activity", sessionID: input.data.sessionID, activity: { type: "idle" } }
+  if (input.type === "session.shell.started") {
+    const messageID = messageIDFromEvent(input.id)
+    cache?.shells.set(shellKey(input.data.sessionID, input.data.shell.id), messageID)
+    return { type: "timeline.updated", item: toShellTimelineItem(input, messageID) }
+  }
+  if (input.type === "session.shell.ended") {
+    const messageID = cache?.shells.get(shellKey(input.data.sessionID, input.data.shell.id))
+    if (!messageID) return { type: "session.resync", sessionID: input.data.sessionID }
+    return { type: "timeline.updated", item: toShellTimelineItem(input, messageID) }
+  }
   if (input.type === "permission.v2.asked") return { type: "permission.requested", request: toPermission(input.data) }
   if (input.type === "permission.v2.replied")
     return { type: "permission.replied", sessionID: input.data.sessionID, requestID: input.data.requestID }
@@ -1049,14 +1086,44 @@ async function toEvent(
 type EventProjectionCache = {
   readonly messages: Map<string, TimelineItem>
   readonly fragments: Map<string, string>
+  readonly shells: Map<string, string>
 }
 
 function createEventProjectionCache(): EventProjectionCache {
-  return { messages: new Map(), fragments: new Map() }
+  return { messages: new Map(), fragments: new Map(), shells: new Map() }
 }
 
 function messageKey(sessionID: string, messageID: string) {
   return `${sessionID}:${messageID}`
+}
+
+function shellKey(sessionID: string, shellID: string) {
+  return `${sessionID}:${shellID}`
+}
+
+function messageIDFromEvent(eventID: string) {
+  return eventID.replace(/^evt_/, "msg_")
+}
+
+function toShellTimelineItem(
+  input: Extract<OpenCodeEvent, { type: "session.shell.started" | "session.shell.ended" }>,
+  messageID: string,
+): TimelineItem {
+  const ended = input.type === "session.shell.ended"
+  return {
+    type: "shell",
+    id: messageID,
+    sessionID: input.data.sessionID,
+    created: ended ? input.data.shell.time.started : input.created,
+    completed: ended ? input.created : undefined,
+    shellID: input.data.shell.id,
+    command: input.data.shell.command,
+    status: input.data.shell.status,
+    exit: input.data.shell.exit,
+    output: ended ? input.data.output.output : undefined,
+    truncated: ended ? input.data.output.truncated : undefined,
+    raw: input,
+  }
 }
 
 function fragmentKey(
@@ -1197,7 +1264,6 @@ function isSessionProjectionEvent(type: string) {
     "session.usage.updated",
     "session.revert.staged",
     "session.revert.cleared",
-    "session.revert.committed",
   ].includes(type)
 }
 
@@ -1206,7 +1272,8 @@ async function toLogEvent(
   loadSession: (sessionID: string, options?: RequestOptions) => Promise<AppSession>,
   loadMessage: (sessionID: string, messageID: string, options?: RequestOptions) => Promise<TimelineItem>,
   options?: RequestOptions,
+  cache?: EventProjectionCache,
 ): Promise<AppEvent> {
   if (input.type === "log.synced") return { type: "unknown", raw: input }
-  return toEvent(input, loadSession, loadMessage, options)
+  return toEvent(input, loadSession, loadMessage, options, cache)
 }

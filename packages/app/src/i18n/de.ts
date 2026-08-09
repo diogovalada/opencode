@@ -607,6 +607,8 @@ export const dict = {
   "session.followupDock.sendNow": "Jetzt senden",
   "session.followupDock.edit": "Bearbeiten",
   "session.followupDock.editBlockedByDraft": "Sende oder leere den aktuellen Entwurf, bevor du eine ausstehende Nachricht bearbeitest.",
+  "session.followupDock.paused": "Follow-ups sind pausiert",
+  "session.followupDock.resume": "Fortsetzen",
   "session.followupDock.moveUp": "Nach oben verschieben",
   "session.followupDock.moveDown": "Nach unten verschieben",
   "session.followupDock.editingState": "Wird bearbeitet",

@@ -648,6 +648,8 @@ export const dict = {
   "session.followupDock.sendNow": "Send nu",
   "session.followupDock.edit": "Rediger",
   "session.followupDock.editBlockedByDraft": "Send eller ryd den aktuelle kladde, før du redigerer en ventende besked.",
+  "session.followupDock.paused": "Opfølgninger er sat på pause",
+  "session.followupDock.resume": "Fortsæt",
   "session.followupDock.moveUp": "Flyt op",
   "session.followupDock.moveDown": "Flyt ned",
   "session.followupDock.editingState": "Redigerer",

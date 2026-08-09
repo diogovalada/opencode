@@ -80,6 +80,7 @@ const executionNode = makeGlobalNode({
       return SessionExecution.Service.of({
         active: Effect.succeed(new Set()),
         resume: complete,
+        prepareResume: (sessionID) => Effect.succeed(complete(sessionID)),
         wake: () => Effect.void,
         interrupt: () => Effect.void,
         awaitIdle: (sessionID) => complete(sessionID).pipe(Effect.exit, Effect.asVoid),

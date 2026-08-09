@@ -24,6 +24,7 @@ import renameInstructionsMigration from "@opencode-ai/core/database/migration/20
 import addSessionForkMigration from "@opencode-ai/core/database/migration/20260706223930_add-session-fork"
 import timeSuspendedMigration from "@opencode-ai/core/database/migration/20260709163752_time_suspended"
 import instructionSyncMigration from "@opencode-ai/core/database/migration/20260710025429_instruction_sync"
+import pendingInputOrderMigration from "@opencode-ai/core/database/migration/20260718161945_pending-input-order"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { EventV2 } from "@opencode-ai/core/event"
@@ -896,6 +897,52 @@ describe("DatabaseMigration", () => {
         expect(
           (yield* db.all<{ name: string }>(sql`PRAGMA table_info(session_pending)`)).map((column) => column.name),
         ).toEqual(["id", "session_id", "type", "data", "delivery", "admitted_seq", "time_created"])
+        expect(
+          (yield* db.all<{ name: string; unique: number }>(sql`PRAGMA index_list(session_pending)`))
+            .filter((index) => index.name.startsWith("session_"))
+            .map((index) => ({ name: index.name, unique: index.unique }))
+            .sort((a, b) => a.name.localeCompare(b.name)),
+        ).toEqual([
+          { name: "session_pending_session_admitted_seq_idx", unique: 1 },
+          { name: "session_pending_session_compaction_idx", unique: 1 },
+          { name: "session_pending_session_delivery_seq_idx", unique: 0 },
+        ])
+      }),
+    )
+  })
+
+  test("backfills pending order without leaving a schema default", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session (id text PRIMARY KEY)`)
+        yield* db.run(sql`INSERT INTO session (id) VALUES ('session')`)
+        yield* db.run(
+          sql`CREATE TABLE session_pending (id text PRIMARY KEY, session_id text NOT NULL REFERENCES session(id) ON DELETE CASCADE, type text NOT NULL, data text NOT NULL, delivery text, admitted_seq integer NOT NULL, time_created integer NOT NULL)`,
+        )
+        yield* db.run(
+          sql`CREATE INDEX session_pending_session_delivery_seq_idx ON session_pending (session_id, delivery, admitted_seq)`,
+        )
+        yield* db.run(
+          sql`CREATE UNIQUE INDEX session_pending_session_compaction_idx ON session_pending (session_id) WHERE "session_pending"."type" = 'compaction'`,
+        )
+        yield* db.run(
+          sql`CREATE UNIQUE INDEX session_pending_session_admitted_seq_idx ON session_pending (session_id, admitted_seq)`,
+        )
+        yield* db.run(
+          sql`INSERT INTO session_pending (id, session_id, type, data, delivery, admitted_seq, time_created) VALUES ('input', 'session', 'user', '{}', 'queue', 7, 1)`,
+        )
+
+        yield* DatabaseMigration.applyOnly(db, [pendingInputOrderMigration])
+
+        expect(yield* db.all(sql`SELECT id, admitted_seq, order_seq FROM session_pending`)).toEqual([
+          { id: "input", admitted_seq: 7, order_seq: 7 },
+        ])
+        expect(
+          (yield* db.all<{ name: string; dflt_value: string | null }>(sql`PRAGMA table_info(session_pending)`)).find(
+            (column) => column.name === "order_seq",
+          ),
+        ).toMatchObject({ dflt_value: null })
         expect(
           (yield* db.all<{ name: string; unique: number }>(sql`PRAGMA index_list(session_pending)`))
             .filter((index) => index.name.startsWith("session_"))

@@ -4,12 +4,19 @@ import { and, asc, eq, gt } from "drizzle-orm"
 import { Effect, Schema } from "effect"
 import { Database } from "../database/database"
 import { EventV2 } from "../event"
+import { EventTable } from "../event/sql"
 import { RelativePath } from "../schema"
 import { Snapshot } from "../snapshot"
 import { SessionEvent } from "./event"
 import { SessionMessage } from "./message"
 import { SessionSchema } from "./schema"
 import { SessionMessageTable } from "./sql"
+
+const admittedEventType = EventV2.versionedType(
+  SessionEvent.InputAdmitted.type,
+  SessionEvent.InputAdmitted.durable.version,
+)
+const decodeAdmitted = Schema.decodeUnknownOption(SessionEvent.InputAdmitted.data)
 
 export class MessageNotFoundError extends Schema.TaggedErrorClass<MessageNotFoundError>()(
   "Session.MessageNotFoundError",
@@ -106,9 +113,30 @@ export const clear = Effect.fn("SessionRevert.clear")(function* (session: Sessio
 
 export const commit = Effect.fn("SessionRevert.commit")(function* (session: SessionSchema.Info) {
   if (!session.revert) return
+  const db = (yield* Database.Service).db
+  const boundary = yield* db
+    .select({ seq: SessionMessageTable.seq })
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, session.id), eq(SessionMessageTable.id, session.revert.messageID)))
+    .get()
+    .pipe(Effect.orDie)
+  if (!boundary) return yield* new MessageNotFoundError({ sessionID: session.id, messageID: session.revert.messageID })
+  const admissions = yield* db
+    .select({ seq: EventTable.seq, data: EventTable.data })
+    .from(EventTable)
+    .where(and(eq(EventTable.aggregate_id, session.id), eq(EventTable.type, admittedEventType)))
+    .orderBy(asc(EventTable.seq))
+    .all()
+    .pipe(Effect.orDie)
+  const pendingFromSeq =
+    admissions.find((row) => {
+      const decoded = decodeAdmitted(row.data)
+      return decoded._tag === "Some" && decoded.value.inputID === session.revert?.messageID
+    })?.seq ?? boundary.seq
   const events = yield* EventV2.Service
   yield* events.publish(SessionEvent.RevertEvent.Committed, {
     sessionID: session.id,
     to: session.revert.messageID,
+    pendingFromSeq,
   })
 })

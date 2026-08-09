@@ -1,7 +1,7 @@
 // Client data layer: apply server events and cache API reads into a Solid store.
-// Prefer straightforward projection. Do not add generation counters, stale-response
-// merges, live/history overlays, or other race machinery here—last write wins.
-// Reconnect may re-bootstrap; that is enough. UI and the server own ordering concerns.
+// Prefer straightforward event projection. Pending refreshes are revision-guarded because
+// their HTTP response races the durable event stream; an older snapshot must never replace
+// a newer event projection.
 
 import type {
   AgentInfo,
@@ -69,6 +69,7 @@ type Store = {
     status: Record<string, DataSessionStatus>
     message: Record<string, SessionMessageInfo[]>
     pending: Record<string, SessionPendingInfo[]>
+    pendingPaused: Record<string, boolean>
     input: Record<string, string[]>
     compaction: Record<string, string[]>
     permission: Record<string, PermissionV2Request[]>
@@ -99,6 +100,7 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
         status: {},
         message: {},
         pending: {},
+        pendingPaused: {},
         input: {},
         compaction: {},
         permission: {},
@@ -115,6 +117,13 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
       directory: process.cwd(),
     })
     const messageIndex = new Map<string, Map<string, number>>()
+    const messageRefreshes = new Map<string, Promise<void>>()
+    const messageRefreshOverlays = new Map<
+      string,
+      { messages: Map<string, SessionMessageInfo>; removed: Set<string> }
+    >()
+    const messageRevision = new Map<string, number>()
+    const pendingRevision = new Map<string, number>()
     let bootstrapping: Promise<void> | undefined
     let connected = false
 
@@ -142,6 +151,28 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
       )
     }
 
+    function reorderPending(sessionID: string, inputIDs: readonly string[]) {
+      const current = store.session.pending[sessionID] ?? []
+      const byID = new Map(current.map((item) => [item.id, item]))
+      const ordered = inputIDs.flatMap((id) => {
+        const item = byID.get(id)
+        if (!item || item.type === "compaction") return []
+        byID.delete(id)
+        return [item]
+      })
+      let index = 0
+      setStore(
+        "session",
+        "pending",
+        sessionID,
+        current.map((item) => (item.type === "compaction" ? item : (ordered[index++] ?? item))),
+      )
+    }
+
+    function advancePendingRevision(sessionID: string) {
+      pendingRevision.set(sessionID, (pendingRevision.get(sessionID) ?? 0) + 1)
+    }
+
     function removeCompaction(sessionID: string, inputID?: string) {
       if (!inputID || !store.session.compaction[sessionID]?.includes(inputID)) return
       setStore(
@@ -154,6 +185,11 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
 
     const message = {
       update(sessionID: string, fn: (messages: SessionMessageInfo[], index: Map<string, number>) => void) {
+        const overlay = messageRefreshOverlays.get(sessionID)
+        const before = overlay
+          ? new Map((store.session.message[sessionID] ?? []).map((item) => [item.id, JSON.stringify(item)]))
+          : undefined
+        messageRevision.set(sessionID, (messageRevision.get(sessionID) ?? 0) + 1)
         setStore(
           "session",
           "message",
@@ -161,6 +197,19 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
             fn((draft[sessionID] ??= []), index(sessionID))
           }),
         )
+        if (!overlay || !before) return
+        const current = store.session.message[sessionID] ?? []
+        const currentIDs = new Set(current.map((item) => item.id))
+        for (const item of current) {
+          if (before.get(item.id) === JSON.stringify(item)) continue
+          overlay.removed.delete(item.id)
+          overlay.messages.set(item.id, item)
+        }
+        for (const id of before.keys()) {
+          if (currentIDs.has(id)) continue
+          overlay.messages.delete(id)
+          overlay.removed.add(id)
+        }
       },
       append(messages: SessionMessageInfo[], index: Map<string, number>, item: SessionMessageInfo) {
         if (index.has(item.id)) return
@@ -206,6 +255,52 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
       const created = new Map<string, number>()
       messageIndex.set(sessionID, created)
       return created
+    }
+
+    function replaceMessages(sessionID: string, messages: SessionMessageInfo[]) {
+      messageIndex.set(sessionID, new Map(messages.map((item, itemIndex) => [item.id, itemIndex])))
+      setStore("session", "message", sessionID, reconcile(messages))
+    }
+
+    function serializeMessageRefresh(sessionID: string, task: () => Promise<void>) {
+      const previous = messageRefreshes.get(sessionID) ?? Promise.resolve()
+      const current = previous.catch(() => undefined).then(task)
+      messageRefreshes.set(sessionID, current)
+      void current.then(
+        () => {
+          if (messageRefreshes.get(sessionID) === current) messageRefreshes.delete(sessionID)
+        },
+        () => {
+          if (messageRefreshes.get(sessionID) === current) messageRefreshes.delete(sessionID)
+        },
+      )
+      return current
+    }
+
+    function pendingMessages(items: readonly SessionPendingInfo[]): SessionMessageInfo[] {
+      return items.flatMap((item) => {
+        if (item.type === "compaction") return []
+        const message = {
+          id: item.id,
+          ...item.data,
+          time: { created: item.timeCreated },
+          type: item.type,
+        } satisfies SessionMessageInfo
+        return [message]
+      })
+    }
+
+    function syncPendingMessages(
+      sessionID: string,
+      items: readonly SessionPendingInfo[],
+      previousInputIDs: readonly string[] = store.session.input[sessionID] ?? [],
+    ) {
+      const pending = pendingMessages(items)
+      const pendingIDs = new Set([...previousInputIDs, ...pending.map((item) => item.id)])
+      replaceMessages(sessionID, [
+        ...(store.session.message[sessionID] ?? []).filter((item) => !pendingIDs.has(item.id)),
+        ...pending,
+      ])
     }
 
     // Walk parentID upward through loaded session info to the family root. When a
@@ -254,6 +349,8 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
 
     function removeSession(sessionID: string) {
       messageIndex.delete(sessionID)
+      messageRevision.set(sessionID, (messageRevision.get(sessionID) ?? 0) + 1)
+      advancePendingRevision(sessionID)
       setStore(
         "session",
         produce((draft) => {
@@ -261,6 +358,7 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
           delete draft.status[sessionID]
           delete draft.message[sessionID]
           delete draft.pending[sessionID]
+          delete draft.pendingPaused[sessionID]
           delete draft.input[sessionID]
           delete draft.compaction[sessionID]
           delete draft.permission[sessionID]
@@ -350,12 +448,15 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
           }
           break
         case "session.input.promoted": {
+          advancePendingRevision(event.data.sessionID)
           removePending(event.data.sessionID, event.data.inputID)
+          let projected = false
           message.update(event.data.sessionID, (draft, index) => {
             const position = index.get(event.data.inputID)
             if (position === undefined) return
             const existing = draft[position]
             if (!existing || !store.session.input[event.data.sessionID]?.includes(event.data.inputID)) return
+            projected = true
             existing.time.created = event.created
             draft.splice(position, 1)
             draft.push(existing)
@@ -368,9 +469,15 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
             event.data.sessionID,
             (store.session.input[event.data.sessionID] ?? []).filter((id) => id !== event.data.inputID),
           )
+          if (!projected)
+            void result.session.message
+              .refresh(event.data.sessionID)
+              .catch((error) => console.error("Failed to load promoted pending message", error))
           break
         }
         case "session.input.admitted":
+          advancePendingRevision(event.data.sessionID)
+          if (event.data.input.type === "synthetic" && event.data.input.promptID !== undefined) break
           addPending({
             id: event.data.inputID,
             sessionID: event.data.sessionID,
@@ -402,6 +509,77 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
                   },
             )
           })
+          break
+        case "session.input.updated":
+          advancePendingRevision(event.data.sessionID)
+          setStore(
+            "session",
+            "pending",
+            event.data.sessionID,
+            produce((draft) => {
+              const item = draft.find((pending) => pending.id === event.data.inputID)
+              if (!item || item.type === "compaction") return
+              if (event.data.text !== undefined) item.data.text = event.data.text
+              if (event.data.delivery !== undefined) item.delivery = event.data.delivery
+            }),
+          )
+          if (event.data.text !== undefined)
+            message.update(event.data.sessionID, (draft, index) => {
+              const position = index.get(event.data.inputID)
+              const item = position === undefined ? undefined : draft[position]
+              if (item?.type === "user" || item?.type === "synthetic") item.text = event.data.text!
+            })
+          break
+        case "session.input.removed": {
+          advancePendingRevision(event.data.sessionID)
+          const pending = store.session.input[event.data.sessionID]?.includes(event.data.inputID) ?? false
+          removePending(event.data.sessionID, event.data.inputID)
+          setStore(
+            "session",
+            "input",
+            event.data.sessionID,
+            (store.session.input[event.data.sessionID] ?? []).filter((id) => id !== event.data.inputID),
+          )
+          if (pending)
+            message.update(event.data.sessionID, (draft, index) => {
+              const position = index.get(event.data.inputID)
+              if (position === undefined) return
+              draft.splice(position, 1)
+              index.clear()
+              draft.forEach((item, itemIndex) => index.set(item.id, itemIndex))
+            })
+          break
+        }
+        case "session.input.reordered":
+          advancePendingRevision(event.data.sessionID)
+          reorderPending(event.data.sessionID, event.data.inputIDs)
+          syncPendingMessages(event.data.sessionID, store.session.pending[event.data.sessionID] ?? [])
+          break
+        case "session.pending.pause_changed":
+          advancePendingRevision(event.data.sessionID)
+          setStore("session", "pendingPaused", event.data.sessionID, event.data.paused)
+          if (event.data.paused) {
+            setStore(
+              "session",
+              "pending",
+              event.data.sessionID,
+              produce((draft) => {
+                const mutable = draft.filter((item) => item.type !== "compaction")
+                const ordered = [
+                  ...mutable.filter((item) => item.delivery === "steer"),
+                  ...mutable.filter((item) => item.delivery !== "steer"),
+                ]
+                let index = 0
+                for (let slot = 0; slot < draft.length; slot++) {
+                  if (draft[slot]?.type === "compaction") continue
+                  const item = ordered[index++]!
+                  item.delivery = "queue"
+                  draft[slot] = item
+                }
+              }),
+            )
+            syncPendingMessages(event.data.sessionID, store.session.pending[event.data.sessionID] ?? [])
+          }
           break
         case "session.instructions.updated":
           message.update(event.data.sessionID, (draft, index) => {
@@ -661,6 +839,7 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
           setSessionStatus(event.data.sessionID, "running")
           break
         case "session.compaction.admitted":
+          advancePendingRevision(event.data.sessionID)
           addPending({
             id: event.data.inputID,
             sessionID: event.data.sessionID,
@@ -671,6 +850,7 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
           addCompaction(event.data.sessionID, event.data.inputID)
           break
         case "session.compaction.started":
+          advancePendingRevision(event.data.sessionID)
           removePending(event.data.sessionID, event.data.inputID)
           removeCompaction(event.data.sessionID, event.data.inputID)
           message.update(event.data.sessionID, (draft, index) => {
@@ -702,22 +882,41 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
           if (store.session.info[event.data.sessionID])
             setStore("session", "info", event.data.sessionID, "revert", undefined)
           break
-        case "session.revert.committed":
+        case "session.revert.committed": {
           if (store.session.info[event.data.sessionID]) {
             setStore("session", "info", event.data.sessionID, "revert", undefined)
           }
-          setStore(
-            "session",
-            "input",
-            event.data.sessionID,
-            (store.session.input[event.data.sessionID] ?? []).filter((id) => id < event.data.to),
-          )
+          const previousInputIDs = store.session.input[event.data.sessionID] ?? []
+          const currentPending = store.session.pending[event.data.sessionID] ?? []
+          const pendingFromSeq = "pendingFromSeq" in event.data ? event.data.pendingFromSeq : undefined
+          const pending =
+            pendingFromSeq !== undefined
+              ? currentPending.filter((item) => item.admittedSeq < pendingFromSeq)
+              : currentPending
+          if (pendingFromSeq !== undefined) {
+            advancePendingRevision(event.data.sessionID)
+            setStore("session", "pending", event.data.sessionID, reconcile(pending))
+            setStore(
+              "session",
+              "input",
+              event.data.sessionID,
+              reconcile(pending.filter((item) => item.type !== "compaction").map((item) => item.id)),
+            )
+            setStore(
+              "session",
+              "compaction",
+              event.data.sessionID,
+              reconcile(pending.filter((item) => item.type === "compaction").map((item) => item.id)),
+            )
+          }
           message.update(event.data.sessionID, (draft, index) => {
-            const position = draft.findIndex((item) => item.id >= event.data.to)
+            const position = draft.findIndex((item) => item.id === event.data.to)
             if (position === -1) return
             for (const item of draft.splice(position)) index.delete(item.id)
           })
+          syncPendingMessages(event.data.sessionID, pending, previousInputIDs)
           break
+        }
         case "session.compaction.delta":
           message.update(event.data.sessionID, (draft) => {
             const current = message.compaction(draft)
@@ -749,6 +948,7 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
           })
           break
         case "session.compaction.failed":
+          advancePendingRevision(event.data.sessionID)
           removePending(event.data.sessionID, event.data.inputID)
           removeCompaction(event.data.sessionID, event.data.inputID)
           message.update(event.data.sessionID, (draft, index) => {
@@ -896,23 +1096,36 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
         },
         pending: {
           list(sessionID: string) {
-            return store.session.pending[sessionID] ?? []
+            return (store.session.pending[sessionID] ?? []).filter(
+              (item) => item.type !== "synthetic" || item.promptID === undefined,
+            )
+          },
+          paused(sessionID: string) {
+            return store.session.pendingPaused[sessionID] ?? false
           },
           async refresh(sessionID: string) {
-            const pending = await sdk.api.session.pending.list({ sessionID })
-            setStore("session", "pending", sessionID, reconcile(pending))
-            setStore(
-              "session",
-              "input",
-              sessionID,
-              reconcile(pending.filter((item) => item.type !== "compaction").map((item) => item.id)),
-            )
-            setStore(
-              "session",
-              "compaction",
-              sessionID,
-              reconcile(pending.filter((item) => item.type === "compaction").map((item) => item.id)),
-            )
+            while (true) {
+              const revision = pendingRevision.get(sessionID) ?? 0
+              const pending = await sdk.api.session.pending.list({ sessionID })
+              if ((pendingRevision.get(sessionID) ?? 0) !== revision) continue
+              const previousInputIDs = store.session.input[sessionID] ?? []
+              setStore("session", "pending", sessionID, reconcile(pending.items))
+              setStore("session", "pendingPaused", sessionID, pending.paused)
+              setStore(
+                "session",
+                "input",
+                sessionID,
+                reconcile(pending.items.filter((item) => item.type !== "compaction").map((item) => item.id)),
+              )
+              setStore(
+                "session",
+                "compaction",
+                sessionID,
+                reconcile(pending.items.filter((item) => item.type === "compaction").map((item) => item.id)),
+              )
+              syncPendingMessages(sessionID, pending.items, previousInputIDs)
+              return
+            }
           },
         },
         async refresh(sessionID: string) {
@@ -923,15 +1136,55 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
           list(sessionID: string) {
             return store.session.message[sessionID] ?? []
           },
+          history(sessionID: string) {
+            const pending = new Set(store.session.input[sessionID] ?? [])
+            return (store.session.message[sessionID] ?? []).filter((item) => !pending.has(item.id))
+          },
           get(sessionID: string, messageID: string) {
             const messages = store.session.message[sessionID]
             const position = messageIndex.get(sessionID)?.get(messageID)
             return position === undefined ? undefined : messages?.[position]
           },
-          async refresh(sessionID: string) {
-            const messages = (await sdk.api.message.list({ sessionID, limit: 200, order: "desc" })).data.toReversed()
-            messageIndex.set(sessionID, new Map(messages.map((message, index) => [message.id, index])))
-            setStore("session", "message", sessionID, reconcile(messages))
+          refresh(sessionID: string) {
+            return serializeMessageRefresh(sessionID, async () => {
+              const overlay = {
+                messages: new Map<string, SessionMessageInfo>(),
+                removed: new Set<string>(),
+              }
+              messageRefreshOverlays.set(sessionID, overlay)
+              try {
+                while (true) {
+                  const revision = messageRevision.get(sessionID) ?? 0
+                  const messages = (
+                    await sdk.api.message.list({
+                      sessionID,
+                      limit: 200,
+                      order: "desc",
+                    })
+                  ).data.toReversed()
+                  if ((messageRevision.get(sessionID) ?? 0) !== revision) continue
+
+                  const pending = pendingMessages(store.session.pending[sessionID] ?? [])
+                  const pendingIDs = new Set(pending.map((item) => item.id))
+                  const merged = [...messages.filter((item) => !pendingIDs.has(item.id)), ...pending].flatMap(
+                    (item) => {
+                      if (overlay.removed.has(item.id)) return []
+                      const live = overlay.messages.get(item.id)
+                      if (!live) return [item]
+                      overlay.messages.delete(item.id)
+                      return [live]
+                    },
+                  )
+                  for (const item of overlay.messages.values()) {
+                    if (!overlay.removed.has(item.id)) merged.push(item)
+                  }
+                  replaceMessages(sessionID, merged)
+                  return
+                }
+              } finally {
+                if (messageRefreshOverlays.get(sessionID) === overlay) messageRefreshOverlays.delete(sessionID)
+              }
+            })
           },
         },
         permission: {
@@ -1208,14 +1461,23 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
     onCleanup(
       sdk.event.listen(({ details }) => {
         if (details.type === "server.connected") {
-          const messages = connected ? Object.keys(store.session.message) : []
-          const compactions = connected ? Object.keys(store.session.compaction) : []
+          const sessions = connected
+            ? Array.from(
+                new Set([
+                  ...Object.keys(store.session.message),
+                  ...Object.keys(store.session.pending),
+                  ...Object.keys(store.session.compaction),
+                ]),
+              )
+            : []
           connected = true
           refreshActive()
           void Promise.allSettled([
             bootstrap(),
-            ...messages.map(result.session.message.refresh),
-            ...compactions.map(result.session.compaction.refresh),
+            ...sessions.map(async (sessionID) => {
+              await result.session.pending.refresh(sessionID)
+              await result.session.message.refresh(sessionID)
+            }),
           ])
           return
         }

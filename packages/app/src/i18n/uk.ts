@@ -680,6 +680,8 @@ export const dict = {
   "session.followupDock.sendNow": "Надіслати зараз",
   "session.followupDock.edit": "Редагувати",
   "session.followupDock.editBlockedByDraft": "Надішліть або очистьте поточну чернетку перед редагуванням повідомлення в очікуванні.",
+  "session.followupDock.paused": "Подальші повідомлення призупинено",
+  "session.followupDock.resume": "Відновити",
   "session.followupDock.moveUp": "Перемістити вгору",
   "session.followupDock.moveDown": "Перемістити вниз",
   "session.followupDock.editingState": "Редагування",

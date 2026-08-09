@@ -378,6 +378,152 @@ describe("SessionRunCoordinator", () => {
     ),
   )
 
+  it.effect("prepareRun registers forced execution before its waiter is evaluated", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>()
+        const gate = yield* Deferred.make<void>()
+        const forces: boolean[] = []
+        const coordinator = yield* SessionRunCoordinator.make<string, never>({
+          drain: (_key, force) =>
+            Effect.sync(() => forces.push(force)).pipe(
+              Effect.andThen(Deferred.succeed(started, undefined)),
+              Effect.andThen(Deferred.await(gate)),
+            ),
+        })
+
+        const wait = yield* coordinator.prepareRun("session")
+        expect(Array.from(yield* coordinator.active)).toEqual(["session"])
+        yield* Deferred.await(started)
+        yield* Deferred.succeed(gate, undefined)
+        yield* wait
+
+        expect(forces).toEqual([true])
+      }),
+    ),
+  )
+
+  it.effect("prepareRun can reserve a non-forced execution", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const forces: boolean[] = []
+        const coordinator = yield* SessionRunCoordinator.make<string, never>({
+          drain: (_key, force) => Effect.sync(() => forces.push(force)),
+        })
+
+        const wait = yield* coordinator.prepareRun("session", { force: false })
+        yield* wait
+
+        expect(forces).toEqual([false])
+      }),
+    ),
+  )
+
+  it.effect("prepareRun reserves one forced successor during interruption cleanup", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const firstStarted = yield* Deferred.make<void>()
+        const cleanupStarted = yield* Deferred.make<void>()
+        const cleanupGate = yield* Deferred.make<void>()
+        const secondStarted = yield* Deferred.make<void>()
+        const forces: boolean[] = []
+        const coordinator = yield* SessionRunCoordinator.make<string, never>({
+          drain: (_key, force) => {
+            forces.push(force)
+            return forces.length === 1
+              ? Deferred.succeed(firstStarted, undefined).pipe(
+                  Effect.andThen(Effect.never),
+                  Effect.onInterrupt(() =>
+                    Deferred.succeed(cleanupStarted, undefined).pipe(Effect.andThen(Deferred.await(cleanupGate))),
+                  ),
+                )
+              : Deferred.succeed(secondStarted, undefined)
+          },
+        })
+
+        yield* coordinator.wake("session")
+        yield* Deferred.await(firstStarted)
+        const interrupt = yield* coordinator.interrupt("session").pipe(Effect.forkChild)
+        yield* Deferred.await(cleanupStarted)
+        const wait = yield* coordinator.prepareRun("session")
+        yield* Deferred.succeed(cleanupGate, undefined)
+        yield* Effect.all([Fiber.join(interrupt), wait])
+        yield* Deferred.await(secondStarted)
+
+        expect(forces).toEqual([false, true])
+      }),
+    ),
+  )
+
+  it.effect("prepareRun preserves a non-forced successor during interruption cleanup", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const firstStarted = yield* Deferred.make<void>()
+        const cleanupStarted = yield* Deferred.make<void>()
+        const cleanupGate = yield* Deferred.make<void>()
+        const forces: boolean[] = []
+        const coordinator = yield* SessionRunCoordinator.make<string, never>({
+          drain: (_key, force) => {
+            forces.push(force)
+            return forces.length === 1
+              ? Deferred.succeed(firstStarted, undefined).pipe(
+                  Effect.andThen(Effect.never),
+                  Effect.onInterrupt(() =>
+                    Deferred.succeed(cleanupStarted, undefined).pipe(Effect.andThen(Deferred.await(cleanupGate))),
+                  ),
+                )
+              : Effect.void
+          },
+        })
+
+        yield* coordinator.wake("session")
+        yield* Deferred.await(firstStarted)
+        const interrupt = yield* coordinator.interrupt("session").pipe(Effect.forkChild)
+        yield* Deferred.await(cleanupStarted)
+        const wait = yield* coordinator.prepareRun("session", { force: false })
+        yield* Deferred.succeed(cleanupGate, undefined)
+        yield* Effect.all([Fiber.join(interrupt), wait])
+
+        expect(forces).toEqual([false, false])
+      }),
+    ),
+  )
+
+  it.effect("prepareRun rings a non-forced successor during settlement", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const settlementStarted = yield* Deferred.make<void>()
+        const releaseSettlement = yield* Deferred.make<void>()
+        const successorStarted = yield* Deferred.make<void>()
+        const forces: boolean[] = []
+        const coordinator = yield* SessionRunCoordinator.make<string, never>({
+          drain: (_key, force) =>
+            Effect.sync(() => forces.push(force)).pipe(
+              Effect.andThen(
+                Effect.suspend(() =>
+                  forces.length === 2 ? Deferred.succeed(successorStarted, undefined) : Effect.void,
+                ),
+              ),
+            ),
+          settled: () =>
+            forces.length === 1
+              ? Deferred.succeed(settlementStarted, undefined).pipe(Effect.andThen(Deferred.await(releaseSettlement)))
+              : Effect.void,
+        })
+
+        yield* coordinator.wake("session")
+        yield* Deferred.await(settlementStarted)
+        const wait = yield* coordinator.prepareRun("session", { force: false })
+        yield* Deferred.succeed(releaseSettlement, undefined)
+        yield* wait
+        yield* Deferred.await(successorStarted)
+        yield* coordinator.awaitIdle("session")
+
+        expect(forces).toEqual([false, false])
+      }),
+    ),
+  )
+
   it.effect("starts one follow-up when a wake races with failure", () =>
     Effect.scoped(
       Effect.gen(function* () {

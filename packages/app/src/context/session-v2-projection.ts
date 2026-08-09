@@ -5,6 +5,7 @@ export const DEFAULT_SESSION_V2_PROJECTION_LIMIT = 200
 
 type UserTimelineItem = Extract<TimelineItem, { readonly type: "user" }>
 type AssistantTimelineItem = Extract<TimelineItem, { readonly type: "assistant" }>
+type ShellTimelineItem = Extract<TimelineItem, { readonly type: "shell" }>
 type VisibleTimelineItem = UserTimelineItem | AssistantTimelineItem
 
 export type SessionV2Projection = {
@@ -96,13 +97,19 @@ export async function loadSessionV2ProjectionPage(input: {
 
 export function reduceSessionV2Projection(projection: SessionV2Projection, event: AppEvent): SessionV2Projection {
   if (event.type === "timeline.updated" || event.type === "session.pending.promoted") {
-    const updated = event.item
-    if (updated.sessionID !== projection.sessionID || !visible(updated)) return projection
-    const index = projection.items.findIndex((item) => item.id === updated.id)
+    if (event.item.sessionID !== projection.sessionID) return projection
+    const updated = projectedItems(event.item)
+    if (updated.length === 0) return projection
+    const ids = new Set(updated.map((item) => item.id))
+    const index = projection.items.findIndex((item) => ids.has(item.id))
     const items: VisibleTimelineItem[] =
       index === -1
-        ? [...projection.items, updated]
-        : projection.items.map((item, itemIndex) => (itemIndex === index ? updated : item))
+        ? [...projection.items, ...updated]
+        : projection.items.flatMap((item, itemIndex) => {
+            if (itemIndex === index) return updated
+            if (ids.has(item.id)) return []
+            return [item]
+          })
     return buildProjection(
       projection.sessionID,
       stableItems(projection.sessionID, items),
@@ -111,11 +118,12 @@ export function reduceSessionV2Projection(projection: SessionV2Projection, event
     )
   }
   if (event.type === "timeline.removed") {
-    if (event.sessionID !== projection.sessionID || !projection.items.some((item) => item.id === event.itemID))
-      return projection
+    if (event.sessionID !== projection.sessionID) return projection
+    const ids = new Set([event.itemID, shellUserID(event.itemID), shellAssistantID(event.itemID)])
+    if (!projection.items.some((item) => ids.has(item.id))) return projection
     return buildProjection(
       projection.sessionID,
-      projection.items.filter((item) => item.id !== event.itemID),
+      projection.items.filter((item) => !ids.has(item.id)),
       projection.status,
       projection.limit,
     )
@@ -377,13 +385,11 @@ function normalizeItems(sessionID: string, items: readonly TimelineItem[], limit
 }
 
 function historyItems(sessionID: string, items: readonly TimelineItem[]) {
-  return stableItems(sessionID, items).toReversed()
+  return stableItems(sessionID, items.toReversed())
 }
 
 function stableItems(sessionID: string, items: readonly TimelineItem[]) {
-  const visibleItems = items.filter(
-    (item): item is VisibleTimelineItem => item.sessionID === sessionID && visible(item),
-  )
+  const visibleItems = items.flatMap((item) => (item.sessionID === sessionID ? projectedItems(item) : []))
   const positions = new Map<string, number>()
   const unique = visibleItems.reduce<VisibleTimelineItem[]>((result, item) => {
     const index = positions.get(item.id)
@@ -410,6 +416,73 @@ function boundItems(items: readonly VisibleTimelineItem[], limit: number): reado
 
 function visible(item: TimelineItem): item is VisibleTimelineItem {
   return item.type === "user" || item.type === "assistant"
+}
+
+function projectedItems(item: TimelineItem): readonly VisibleTimelineItem[] {
+  if (visible(item)) return [item]
+  if (item.type === "shell") return projectShell(item)
+  return []
+}
+
+function projectShell(item: ShellTimelineItem): readonly [UserTimelineItem, AssistantTimelineItem] {
+  const userID = shellUserID(item.id)
+  const input = { command: item.command }
+  const output = item.output ?? ""
+  const metadata = {
+    output,
+    shellID: item.shellID,
+    status: item.status,
+    ...(item.exit === undefined ? {} : { exit: item.exit }),
+    ...(item.truncated === undefined ? {} : { truncated: item.truncated }),
+  }
+  const state: ToolState =
+    item.status === "running"
+      ? { status: "running", input, metadata }
+      : { status: "completed", input, output, title: "", metadata }
+
+  return [
+    {
+      type: "user",
+      id: userID,
+      sessionID: item.sessionID,
+      created: item.created,
+      content: [
+        {
+          type: "text",
+          id: `${userID}:text`,
+          text: "The following tool was executed by the user",
+          synthetic: true,
+        },
+      ],
+      raw: item.raw,
+    },
+    {
+      type: "assistant",
+      id: shellAssistantID(item.id),
+      sessionID: item.sessionID,
+      parentID: userID,
+      created: item.created,
+      completed: item.completed,
+      content: [
+        {
+          type: "tool",
+          id: item.shellID,
+          callID: item.shellID,
+          tool: "bash",
+          state,
+        },
+      ],
+      raw: item.raw,
+    },
+  ]
+}
+
+function shellUserID(id: string) {
+  return `${id}:shell:user`
+}
+
+function shellAssistantID(id: string) {
+  return `${id}:shell:assistant`
 }
 
 function projectionLimit(limit?: number) {

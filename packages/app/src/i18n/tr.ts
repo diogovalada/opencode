@@ -657,6 +657,8 @@ export const dict = {
   "session.followupDock.sendNow": "Şimdi gönder",
   "session.followupDock.edit": "Düzenle",
   "session.followupDock.editBlockedByDraft": "Bekleyen bir iletiyi düzenlemeden önce mevcut taslağı gönderin veya temizleyin.",
+  "session.followupDock.paused": "Takip iletileri duraklatıldı",
+  "session.followupDock.resume": "Sürdür",
   "session.followupDock.moveUp": "Yukarı taşı",
   "session.followupDock.moveDown": "Aşağı taşı",
   "session.followupDock.editingState": "Düzenleniyor",

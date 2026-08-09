@@ -126,18 +126,29 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
         })
     }
 
-    function respondOnce(permission: PermissionRequest, directory?: string) {
+    function respondAutomatically(
+      permission: PermissionRequest,
+      directory?: string,
+      submit?: () => Promise<unknown>,
+    ) {
+      if (!shouldAutoRespond(permission, directory)) return
       const now = Date.now()
       const hit = responded.has(permission.id)
       responded.delete(permission.id)
       responded.set(permission.id, now)
       pruneResponded(now)
-      if (hit) return
-      respond({
-        sessionID: permission.sessionID,
-        permissionID: permission.id,
-        response: "once",
-        directory,
+      if (hit) return Promise.resolve()
+      const request = submit
+        ? Promise.resolve().then(submit)
+        : serverSDK().client.permission.respond({
+            sessionID: permission.sessionID,
+            permissionID: permission.id,
+            response: "once",
+            directory,
+          })
+      return request.then(() => undefined).catch((error) => {
+        responded.delete(permission.id)
+        throw error
       })
     }
 
@@ -167,9 +178,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       if (event?.type !== "permission.asked") return
 
       const perm = event.properties
-      if (!shouldAutoRespond(perm, e.name)) return
-
-      respondOnce(perm, e.name)
+      void respondAutomatically(perm, e.name)?.catch(() => {})
     })
     onCleanup(unsubscribe)
 
@@ -188,7 +197,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
           for (const perm of x.data ?? []) {
             if (!perm?.id) continue
             if (!shouldAutoRespond(perm, directory)) continue
-            respondOnce(perm, directory)
+            void respondAutomatically(perm, directory)?.catch(() => {})
           }
         })
         .catch(() => undefined)
@@ -221,7 +230,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
           for (const perm of x.data ?? []) {
             if (!perm?.id) continue
             if (!shouldAutoRespond(perm, directory)) continue
-            respondOnce(perm, directory)
+            void respondAutomatically(perm, directory)?.catch(() => {})
           }
         })
         .catch(() => undefined)
@@ -245,6 +254,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       autoResponds(permission: PermissionRequest, directory?: string) {
         return shouldAutoRespond(permission, directory)
       },
+      respondAutomatically,
       isAutoAccepting,
       isAutoAcceptingDirectory,
       toggleAutoAccept(sessionID: string, directory: string) {

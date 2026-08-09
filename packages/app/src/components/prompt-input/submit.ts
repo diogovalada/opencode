@@ -20,11 +20,7 @@ import { setCursorPosition } from "./editor-dom"
 import { formatServerError } from "@/utils/server-errors"
 import { ScopedKey } from "@/utils/server-scope"
 import { createPromptSubmissionState } from "./submission-state"
-import {
-  isV2SessionNotFoundError,
-  rememberV2Session,
-  type SessionBackendKind,
-} from "@/context/session-v2-runtime"
+import { isV2SessionNotFoundError, rememberV2Session, type SessionBackendKind } from "@/context/session-v2-runtime"
 import { buildV2Prompt } from "./build-v2-prompt"
 
 type PendingPrompt = {
@@ -201,10 +197,15 @@ type PromptSubmitInput = {
   onEditSubmit?: Accessor<
     ((input: { id: string; text: string }) => Promise<"applied" | "detached" | false>) | undefined
   >
-  onSubmittingChange?: (submitting: boolean) => void
+  onSubmittingChange?: (submitting: boolean, key: string) => void
+  blocked?: Accessor<boolean>
   onAbort?: (backend: "v1" | "v2") => void
   onSubmit?: () => void
   model?: ModelSelection
+}
+
+export function promptSubmissionBlocked(blocked: boolean, backend: SessionBackendKind | undefined) {
+  return blocked && backend !== "v2"
 }
 
 export function createPromptSubmit(input: PromptSubmitInput) {
@@ -546,7 +547,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       event instanceof KeyboardEvent && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
     const primary = input.preferredFollowup?.() ?? "steer"
     const delivery =
-      useV2 && !isNewSession && mode === "normal" && input.working()
+      useV2 && !isNewSession && mode === "normal"
         ? exactCtrl
           ? primary === "steer"
             ? "queue"
@@ -566,7 +567,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     if (mode === "shell") {
       clearInput()
       if (useV2) {
-        await sdk()
+        sdk()
           .backend.capabilities.sessionExtrasV2!.shell({ sessionID: session.id, command: text })
           .catch((err) => {
             showToast({
@@ -772,17 +773,33 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     })
   }
 
-  let submitting = false
+  const submitting = new Set<string>()
+  const submissionKey = () => input.info()?.id ?? params.id ?? search.draftId ?? "new"
+  const stopping = () => {
+    const text = prompt
+      .current()
+      .map((part) => ("content" in part ? part.content : ""))
+      .join("")
+    return (
+      input.working() &&
+      !input.edit?.() &&
+      text.trim().length === 0 &&
+      input.imageAttachments().length === 0 &&
+      input.commentCount() === 0
+    )
+  }
   const handleSubmit = async (event: Event) => {
     event.preventDefault()
-    if (submitting) return
-    submitting = true
-    input.onSubmittingChange?.(true)
+    if (promptSubmissionBlocked(input.blocked?.() ?? false, input.sessionBackend?.()) && !stopping()) return
+    const key = submissionKey()
+    if (submitting.has(key)) return
+    submitting.add(key)
+    input.onSubmittingChange?.(true, key)
     try {
       await performSubmit(event)
     } finally {
-      submitting = false
-      input.onSubmittingChange?.(false)
+      submitting.delete(key)
+      input.onSubmittingChange?.(false, key)
     }
   }
 

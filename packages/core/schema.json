@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "10f21217-1017-4d6a-86c0-8de392242a06",
+  "id": "977edcaa-8b14-43f3-aac8-8154c0fd4be5",
   "prevIds": [
-    "5f0a1db8-d4bf-42c3-becb-96b46fe66bed"
+    "a49c5df6-bdae-4987-9996-a9bcb9cde932"
   ],
   "ddl": [
     {
@@ -1147,6 +1147,16 @@
       "table": "session_pending"
     },
     {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "prompt_id",
+      "entityType": "columns",
+      "table": "session_pending"
+    },
+    {
       "type": "integer",
       "notNull": true,
       "autoincrement": false,
@@ -1503,6 +1513,16 @@
       "default": null,
       "generated": null,
       "name": "time_suspended",
+      "entityType": "columns",
+      "table": "session"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
+      "generated": null,
+      "name": "pending_paused",
       "entityType": "columns",
       "table": "session"
     },
@@ -2187,6 +2207,20 @@
       "where": null,
       "origin": "manual",
       "name": "session_pending_session_admitted_seq_idx",
+      "entityType": "indexes",
+      "table": "session_pending"
+    },
+    {
+      "columns": [
+        {
+          "value": "prompt_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": null,
+      "origin": "manual",
+      "name": "session_pending_prompt_id_idx",
       "entityType": "indexes",
       "table": "session_pending"
     },

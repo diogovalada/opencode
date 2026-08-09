@@ -19,6 +19,10 @@ export function DialogFork(props: { sessionID: string; messageID?: string; onMov
   const [pending, setPending] = createSignal(false)
 
   const fork = async (messageID?: string) => {
+    if (messageID && data.session.input.has(props.sessionID, messageID)) {
+      toast.show({ message: "Pending inputs cannot be forked", variant: "error", duration: 4000 })
+      return dialog.clear()
+    }
     setPending(true)
     const result = await sdk.api.session.fork({ sessionID: props.sessionID, messageID }).catch((error) => {
       toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
@@ -60,7 +64,7 @@ export function DialogFork(props: { sessionID: string; messageID?: string; onMov
       onSelect: () => fork(),
     },
     ...data.session.message
-      .list(props.sessionID)
+      .history(props.sessionID)
       .filter((message) => message.type === "user")
       .toReversed()
       .map((message) => ({

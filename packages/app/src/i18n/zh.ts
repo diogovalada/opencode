@@ -645,6 +645,8 @@ export const dict = {
   "session.followupDock.sendNow": "立即发送",
   "session.followupDock.edit": "编辑",
   "session.followupDock.editBlockedByDraft": "编辑待处理消息前，请先发送或清空当前草稿。",
+  "session.followupDock.paused": "后续消息已暂停",
+  "session.followupDock.resume": "恢复",
   "session.followupDock.moveUp": "上移",
   "session.followupDock.moveDown": "下移",
   "session.followupDock.editingState": "正在编辑",

@@ -65,7 +65,7 @@ import {
   type PromptHistoryStoredEntry,
   promptLength,
 } from "./prompt-input/history"
-import { createPromptSubmit, type FollowupDraft } from "./prompt-input/submit"
+import { createPromptSubmit, promptSubmissionBlocked, type FollowupDraft } from "./prompt-input/submit"
 import { PromptPopover, type AtOption, type SlashCommand } from "./prompt-input/slash-popover"
 import { PromptContextItems } from "./prompt-input/context-items"
 import { PromptImageAttachments } from "./prompt-input/image-attachments"
@@ -94,11 +94,7 @@ export function composerHasDraft(input: { prompt: Prompt; contextCount: number }
   return !isPromptEqual(input.prompt, DEFAULT_PROMPT) || input.contextCount > 0
 }
 
-export function dispatchComposerEditLoad(input: {
-  blocked: boolean
-  onLoaded?: () => void
-  onCancel?: () => void
-}) {
+export function dispatchComposerEditLoad(input: { blocked: boolean; onLoaded?: () => void; onCancel?: () => void }) {
   if (input.blocked) {
     input.onCancel?.()
     return
@@ -106,11 +102,55 @@ export function dispatchComposerEditLoad(input: {
   input.onLoaded?.()
 }
 
-export function sessionEditActive(
-  edit: { sessionID?: string; id?: string },
-  sessionID: string | undefined,
-) {
+export function sessionEditActive(edit: { sessionID?: string; id?: string }, sessionID: string | undefined) {
   return !!sessionID && edit.sessionID === sessionID && !!edit.id
+}
+
+export type ComposerEditAction = "text" | "attachment" | "reference" | "command" | "shell" | "history"
+
+export function composerEditAllowsAction(editing: boolean, action: ComposerEditAction) {
+  return !editing || action === "text"
+}
+
+type ComposerEditDraftTarget = {
+  current: () => Prompt
+  cursor: () => number | undefined
+  set: (prompt: Prompt, cursorPosition?: number) => void
+  reset: () => void
+  context: {
+    items: () => readonly { key: string }[]
+    remove: (key: string) => void
+  }
+}
+
+export function enforceTextOnlyComposerEdit(target: ComposerEditDraftTarget) {
+  const current = target.current()
+  const context = target.context.items()
+  const structured = current.some((part) => part.type !== "text")
+  if (!structured && context.length === 0) return false
+
+  if (structured) {
+    const text = current.map((part) => ("content" in part ? part.content : "")).join("")
+    const cursor = Math.min(target.cursor() ?? text.length, text.length)
+    target.set([{ type: "text", content: text, start: 0, end: text.length }], cursor)
+  }
+  for (const item of context) target.context.remove(item.key)
+  return true
+}
+
+export function releaseComposerEditDraft(input: {
+  target: ComposerEditDraftTarget
+  preserveDraft: boolean
+  onPreserved?: () => void
+}) {
+  if (input.preserveDraft) {
+    input.onPreserved?.()
+    return "preserved" as const
+  }
+
+  input.target.reset()
+  for (const item of input.target.context.items()) input.target.context.remove(item.key)
+  return "cleared" as const
 }
 
 export type PromptInputControls = {
@@ -191,13 +231,16 @@ export interface PromptInputProps {
   ref?: (el: HTMLDivElement) => void
   newSessionWorktree?: string
   onNewSessionWorktreeReset?: () => void
-  edit?: { id: string; prompt: Prompt; context: FollowupDraft["context"] }
+  edit?: { id: string; sessionID: string; prompt: Prompt; context: FollowupDraft["context"] }
   onEditLoaded?: () => void
   onEditCancel?: () => void
   onEditSubmit?: (input: { id: string; text: string }) => Promise<"applied" | "detached" | false>
+  preserveDraftOnEditEnd?: () => boolean
+  onEditDetached?: () => void
   shouldQueue?: () => boolean
   onQueue?: (draft: FollowupDraft) => void
   sessionBackend?: () => SessionBackendKind
+  blocked?: () => boolean
   onAbort?: (backend: "v1" | "v2") => void
   onSubmit?: () => void
   toolbar?: JSX.Element
@@ -379,7 +422,17 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     () => prompt.capture(),
     Math.floor(Math.random() * EXAMPLES.length),
   )
-  const [submitting, setSubmitting] = createSignal(false)
+  const [submittingKeys, setSubmittingKeys] = createSignal<ReadonlySet<string>>(new Set())
+  const submissionKey = createMemo(() => props.controls.session.id ?? "new")
+  const submitting = createMemo(() => submittingKeys().has(submissionKey()))
+  const setSubmitting = (value: boolean, key: string) => {
+    setSubmittingKeys((current) => {
+      const next = new Set(current)
+      if (value) next.add(key)
+      else next.delete(key)
+      return next
+    })
+  }
   const buttonsSpring = useSpring(() => (store.mode === "normal" ? 1 : 0), { visualDuration: 0.2, bounce: 0 })
   const motion = (value: number) => ({
     opacity: value,
@@ -404,7 +457,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   })
   const editing = createMemo(() => !!props.edit?.id)
   const stopping = createMemo(() => working() && blank() && !editing())
-  const submitDisabled = createMemo(() => submitting() || (editing() ? blank() : !working() && blank()))
+  const submissionBlocked = createMemo(() =>
+    promptSubmissionBlocked(props.blocked?.() ?? false, props.sessionBackend?.()),
+  )
+  const submitDisabled = createMemo(
+    () => submitting() || (!stopping() && submissionBlocked()) || (editing() ? blank() : !working() && blank()),
+  )
   const submitIcon = createMemo(() => {
     if (stopping()) return "stop"
     if (editing()) return "pencil-line"
@@ -425,6 +483,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     closePopover()
     queueScroll()
   }
+
+  createEffect(() => {
+    if (!editing()) return
+    enforceTextOnlyComposerEdit(prompt.capture())
+  })
   const tip = () => {
     if (stopping()) {
       return (
@@ -560,6 +623,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const escBlur = () => platform.platform === "desktop" && platform.os === "macos"
 
   const pick = () => {
+    if (!composerEditAllowsAction(editing(), "attachment")) return
     pickAttachmentFiles({
       picker: platform.openAttachmentPickerDialog,
       directory: () => sdk().directory,
@@ -575,6 +639,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
 
   const setMode = (mode: "normal" | "shell") => {
+    if (mode === "shell" && !composerEditAllowsAction(editing(), "shell")) return
     setStore("mode", mode)
     setStore({ popover: null, slashMenu: false, slashMenuQuery: "" })
     requestAnimationFrame(() => editorRef?.focus())
@@ -589,7 +654,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       title: language.t("prompt.action.attachFile"),
       category: language.t("command.category.file"),
       keybind: "mod+u",
-      disabled: store.mode !== "normal",
+      disabled: store.mode !== "normal" || editing(),
       onSelect: pick,
     },
     {
@@ -597,7 +662,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       title: language.t("command.prompt.mode.shell"),
       category: language.t("command.category.session"),
       keybind: shellModeKey,
-      disabled: store.mode === "shell",
+      disabled: store.mode === "shell" || editing(),
       onSelect: () => setMode("shell"),
     },
     {
@@ -739,7 +804,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   )
 
   const handleAtSelect = (option: AtOption | undefined) => {
-    if (!option) return
+    if (!option || !composerEditAllowsAction(editing(), "reference")) return
     if (option.type === "agent") {
       addPart({ type: "agent", name: option.name, content: "@" + option.name, start: 0, end: 0 })
       return
@@ -855,7 +920,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   })
 
   const handleSlashSelect = (cmd: SlashCommand | undefined) => {
-    if (!cmd) return
+    if (!cmd || !composerEditAllowsAction(editing(), "command")) return
     const menu = store.slashMenu
     closePopover()
     const images = imageAttachments()
@@ -1135,7 +1200,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
     const shellMode = store.mode === "shell"
 
-    if (!shellMode) {
+    if (!shellMode && !editing()) {
       const atMatch = rawText.substring(0, cursorPosition).match(/@(\S*)$/)
       const slashMatch = rawText.match(/^\/(\S*)$/)
 
@@ -1161,6 +1226,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const addPart = (part: ContentPart) => {
     if (part.type === "image") return false
+    if (!composerEditAllowsAction(editing(), part.type === "text" ? "text" : "reference")) return false
 
     const selection = window.getSelection()
     if (!selection) return false
@@ -1241,6 +1307,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
 
   const openCommands = () => {
+    if (!composerEditAllowsAction(editing(), "command")) return
     const populated = prompt.dirty() || commentCount() > 0
     requestAnimationFrame(() => {
       if (!populated) {
@@ -1255,6 +1322,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
 
   const openContext = () => {
+    if (!composerEditAllowsAction(editing(), "reference")) return
     requestAnimationFrame(() => {
       if (!addPart({ type: "text", content: "@", start: 0, end: 0 })) return
       atOnInput("")
@@ -1266,23 +1334,35 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     history.add(prompt, mode, mode === "shell" ? [] : historyComments())
   }
 
-  let loadedEditID: string | undefined
+  let loadedEdit:
+    | {
+        key: string
+        target: ReturnType<typeof prompt.capture>
+      }
+    | undefined
+
+  const releaseLoadedEdit = (resetUI = true) => {
+    const loaded = loadedEdit
+    if (!loaded) return
+    loadedEdit = undefined
+    releaseComposerEditDraft({
+      target: loaded.target,
+      preserveDraft: props.preserveDraftOnEditEnd?.() ?? false,
+      onPreserved: props.onEditDetached,
+    })
+    if (!resetUI) return
+    setStore("mode", "normal")
+    closePopover()
+    queueScroll()
+  }
+
   createEffect(
     on(
-      () => props.edit?.id,
-      (id) => {
+      () => (props.edit ? `${props.edit.sessionID}\0${props.edit.id}` : undefined),
+      (key) => {
         const edit = props.edit
-        if (!id || !edit) {
-          if (!loadedEditID) return
-          loadedEditID = undefined
-          comments.clear()
-          prompt.reset()
-          for (const item of prompt.context.items()) prompt.context.remove(item.key)
-          setStore("mode", "normal")
-          closePopover()
-          queueScroll()
-          return
-        }
+        if (loadedEdit?.key !== key) releaseLoadedEdit()
+        if (!key || !edit) return
 
         const blocked = composerHasDraft({ prompt: prompt.current(), contextCount: prompt.context.items().length })
         if (blocked) {
@@ -1295,12 +1375,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           return
         }
 
-        for (const item of prompt.context.items()) {
-          prompt.context.remove(item.key)
+        const target = prompt.capture()
+        for (const item of target.context.items()) {
+          target.context.remove(item.key)
         }
 
         for (const item of edit.context) {
-          prompt.context.add({
+          target.context.add({
             type: item.type,
             path: item.path,
             selection: item.selection,
@@ -1315,8 +1396,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         closePopover()
         setStore("historyIndex", -1)
         setStore("savedPrompt", null)
-        prompt.set(edit.prompt, promptLength(edit.prompt))
-        loadedEditID = id
+        target.set(edit.prompt, promptLength(edit.prompt))
+        loadedEdit = { key, target }
         requestAnimationFrame(() => {
           editorRef.focus()
           setCursorPosition(editorRef, promptLength(edit.prompt))
@@ -1328,7 +1409,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     ),
   )
 
+  onCleanup(() => releaseLoadedEdit(false))
+
   const navigateHistory = (direction: "up" | "down") => {
+    if (!composerEditAllowsAction(editing(), "history")) return false
     const result = navigatePromptHistory({
       direction,
       entries: history.entries(store.mode),
@@ -1356,6 +1440,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     addPart,
     readClipboardImage: platform.readClipboardImage,
     getPathForFile: platform.getPathForFile,
+    disabled: editing,
   })
 
   const fileAttachmentInput = () => (
@@ -1413,6 +1498,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       edit: () => (props.edit ? { id: props.edit.id } : undefined),
       onEditSubmit: () => props.onEditSubmit,
       onSubmittingChange: setSubmitting,
+      blocked: props.blocked,
       onAbort: props.onAbort,
       onSubmit: props.onSubmit,
       model: props.controls.model.selection,
@@ -1421,7 +1507,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const handleKeyDown = (event: KeyboardEvent) => {
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "u") {
       event.preventDefault()
-      if (store.mode !== "normal") return
+      if (store.mode !== "normal" || editing()) return
       pick()
       return
     }
@@ -1444,7 +1530,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       }
     }
 
-    if (event.key === "!" && store.mode === "normal") {
+    if (event.key === "!" && store.mode === "normal" && composerEditAllowsAction(editing(), "shell")) {
       const cursorPosition = getCursorPosition(editorRef)
       if (cursorPosition === 0) {
         setStore("mode", "shell")
@@ -1464,6 +1550,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
       if (store.mode === "shell") {
         setStore("mode", "normal")
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
+
+      if (editing()) {
+        cancelEdit()
         event.preventDefault()
         event.stopPropagation()
         return
@@ -1546,6 +1639,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     }
 
     if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      if (!composerEditAllowsAction(editing(), "history")) return
       if (event.altKey || event.ctrlKey || event.metaKey) return
       const { collapsed } = getCaretState()
       if (!collapsed) return
@@ -1792,45 +1886,45 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   </Show>
                   <Show when={!editing()}>
                     <TooltipV2
-                    placement="top"
-                    value={
-                      <>
-                        {language.t("prompt.menu.addImagesAndFiles")}
-                        <KeybindV2 keys={command.keybindParts("file.attach")} variant="neutral" />
-                      </>
-                    }
-                  >
-                    <MenuV2 gutter={6} modal={false} placement="top-start">
-                      <MenuV2.Trigger
-                        as={IconButtonV2}
-                        data-action="prompt-attach"
-                        type="button"
-                        icon={<IconV2 name="plus" />}
-                        variant="ghost-muted"
-                        size="large"
-                        style={buttons()}
-                        disabled={store.mode !== "normal"}
-                        tabIndex={store.mode === "normal" ? undefined : -1}
-                        aria-label={language.t("prompt.menu.addImagesAndFiles")}
-                      />
-                      <MenuV2.Portal>
-                        <MenuV2.Content style={{ "min-width": "180px" }}>
-                          <MenuV2.Item onSelect={pick} shortcut={command.keybind("file.attach")}>
-                            {language.t("prompt.menu.imagesAndFiles")}
-                          </MenuV2.Item>
-                          <MenuV2.Separator />
-                          <MenuV2.Item onSelect={openCommands} shortcut="/">
-                            {language.t("prompt.menu.commands")}
-                          </MenuV2.Item>
-                          <MenuV2.Item onSelect={openContext} shortcut="@">
-                            {language.t("prompt.menu.context")}
-                          </MenuV2.Item>
-                          <MenuV2.Item onSelect={() => setMode("shell")} shortcut="!">
-                            {language.t("prompt.menu.shellCommand")}
-                          </MenuV2.Item>
-                        </MenuV2.Content>
-                      </MenuV2.Portal>
-                    </MenuV2>
+                      placement="top"
+                      value={
+                        <>
+                          {language.t("prompt.menu.addImagesAndFiles")}
+                          <KeybindV2 keys={command.keybindParts("file.attach")} variant="neutral" />
+                        </>
+                      }
+                    >
+                      <MenuV2 gutter={6} modal={false} placement="top-start">
+                        <MenuV2.Trigger
+                          as={IconButtonV2}
+                          data-action="prompt-attach"
+                          type="button"
+                          icon={<IconV2 name="plus" />}
+                          variant="ghost-muted"
+                          size="large"
+                          style={buttons()}
+                          disabled={store.mode !== "normal"}
+                          tabIndex={store.mode === "normal" ? undefined : -1}
+                          aria-label={language.t("prompt.menu.addImagesAndFiles")}
+                        />
+                        <MenuV2.Portal>
+                          <MenuV2.Content style={{ "min-width": "180px" }}>
+                            <MenuV2.Item onSelect={pick} shortcut={command.keybind("file.attach")}>
+                              {language.t("prompt.menu.imagesAndFiles")}
+                            </MenuV2.Item>
+                            <MenuV2.Separator />
+                            <MenuV2.Item onSelect={openCommands} shortcut="/">
+                              {language.t("prompt.menu.commands")}
+                            </MenuV2.Item>
+                            <MenuV2.Item onSelect={openContext} shortcut="@">
+                              {language.t("prompt.menu.context")}
+                            </MenuV2.Item>
+                            <MenuV2.Item onSelect={() => setMode("shell")} shortcut="!">
+                              {language.t("prompt.menu.shellCommand")}
+                            </MenuV2.Item>
+                          </MenuV2.Content>
+                        </MenuV2.Portal>
+                      </MenuV2>
                     </TooltipV2>
                   </Show>
                   <Show when={showAgentControl()}>

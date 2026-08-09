@@ -89,4 +89,28 @@ describe("session V2 pending edit", () => {
     ).resolves.toBe("applied")
     expect(clears).toBe(1)
   })
+
+  test("detaches a consumed edit while preserving the composer draft", async () => {
+    let clearOptions: { preserveDraft?: boolean } | undefined
+
+    await expect(
+      saveSessionV2PendingEdit({
+        sessionID: "session-a",
+        messageID: "edit-a",
+        text: "unfinished local edit",
+        currentSession: () => "session-a",
+        currentEdit: () => ({ sessionID: "session-a", id: "edit-a" }),
+        hasPending: () => false,
+        update: async () => {
+          throw new Error("must not update a consumed item")
+        },
+        refresh: async () => {},
+        clear: (options) => {
+          clearOptions = options
+        },
+        fail: () => {},
+      }),
+    ).resolves.toBe("detached")
+    expect(clearOptions).toEqual({ preserveDraft: true })
+  })
 })

@@ -205,6 +205,9 @@ import type {
   SessionMessageResponses,
   SessionMessagesErrors,
   SessionMessagesResponses,
+  SessionPendingOrderV2,
+  SessionPendingSelection,
+  SessionPendingUpdate,
   SessionPromptAsyncErrors,
   SessionPromptAsyncResponses,
   SessionPromptErrors,
@@ -407,6 +410,14 @@ import type {
   V2SessionMoveResponses,
   V2SessionPendingListErrors,
   V2SessionPendingListResponses,
+  V2SessionPendingRemoveErrors,
+  V2SessionPendingRemoveResponses,
+  V2SessionPendingReorderErrors,
+  V2SessionPendingReorderResponses,
+  V2SessionPendingResumeErrors,
+  V2SessionPendingResumeResponses,
+  V2SessionPendingUpdateErrors,
+  V2SessionPendingUpdateResponses,
   V2SessionPermissionCreateErrors,
   V2SessionPermissionCreateResponses,
   V2SessionPermissionGetErrors,
@@ -5257,7 +5268,7 @@ export class Pending extends HeyApiClient {
   /**
    * List pending session work
    *
-   * List durable admitted session work not yet visible in projected history, ordered by admission. Includes unpromoted user and synthetic inputs and unhandled compaction barriers. The runner owns consumption; items disappear once promoted or handled.
+   * List durable admitted session work not yet visible in projected history, ordered by current execution order. Includes unpromoted user and synthetic inputs and unhandled compaction barriers. The runner owns consumption; items disappear once promoted or handled.
    */
   public list<ThrowOnError extends boolean = false>(
     parameters: {
@@ -5272,6 +5283,143 @@ export class Pending extends HeyApiClient {
       ThrowOnError
     >({
       url: "/api/session/{sessionID}/pending",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Remove pending session input
+   *
+   * Remove one durable user or synthetic input that has not yet been promoted and return the updated pending snapshot.
+   */
+  public remove<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      messageID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "messageID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).delete<
+      V2SessionPendingRemoveResponses,
+      V2SessionPendingRemoveErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/pending/{messageID}",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Update pending session input
+   *
+   * Edit the text or delivery lane of one durable user or synthetic input that has not yet been promoted into visible history.
+   */
+  public update<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      messageID: string
+      sessionPendingUpdate: SessionPendingUpdate
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "messageID" },
+            { key: "sessionPendingUpdate", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).patch<
+      V2SessionPendingUpdateResponses,
+      V2SessionPendingUpdateErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/pending/{messageID}",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Reorder pending session inputs
+   *
+   * Replace the mutable pending order with the supplied complete ID list. Items may move only within their current delivery lane.
+   */
+  public reorder<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      ids: SessionPendingOrderV2
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "body", key: "ids" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      V2SessionPendingReorderResponses,
+      V2SessionPendingReorderErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/pending/reorder",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Resume pending session work
+   *
+   * Clear the durable pending pause and schedule the session runner.
+   */
+  public resume<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).post<
+      V2SessionPendingResumeResponses,
+      V2SessionPendingResumeErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/pending/resume",
       ...options,
       ...params,
     })
@@ -6151,7 +6299,7 @@ export class Session3 extends HeyApiClient {
   /**
    * Send message
    *
-   * Durably admit one session input and schedule agent-loop execution unless resume is false.
+   * Durably admit a prompt with optional preceding synthetic context and schedule agent-loop execution unless resume is false.
    */
   public prompt<ThrowOnError extends boolean = false>(
     parameters: {
@@ -6163,6 +6311,15 @@ export class Session3 extends HeyApiClient {
       metadata?: {
         [key: string]: unknown
       }
+      selection?: SessionPendingSelection
+      synthetic?: {
+        id?: string | null
+        text: string
+        description?: string
+        metadata?: {
+          [key: string]: unknown
+        }
+      } | null
       delivery?: "steer" | "queue" | null
       resume?: boolean | null
     },
@@ -6179,6 +6336,8 @@ export class Session3 extends HeyApiClient {
             { in: "body", key: "files" },
             { in: "body", key: "agents" },
             { in: "body", key: "metadata" },
+            { in: "body", key: "selection" },
+            { in: "body", key: "synthetic" },
             { in: "body", key: "delivery" },
             { in: "body", key: "resume" },
           ],
@@ -6479,7 +6638,7 @@ export class Session3 extends HeyApiClient {
   /**
    * Interrupt session execution
    *
-   * Interrupt active execution owned by this OpenCode process. Idle interruption is a no-op.
+   * Interrupt active execution owned by this OpenCode process. If the Session exists, also pause pending delivery. Idle or unknown execution interruption is a no-op.
    */
   public interrupt<ThrowOnError extends boolean = false>(
     parameters: {

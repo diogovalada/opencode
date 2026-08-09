@@ -193,6 +193,7 @@ export default {
           \`type\` text NOT NULL,
           \`data\` text NOT NULL,
           \`delivery\` text,
+          \`prompt_id\` text,
           \`admitted_seq\` integer NOT NULL,
           \`order_seq\` integer NOT NULL,
           \`time_created\` integer NOT NULL,
@@ -234,6 +235,7 @@ export default {
           \`time_compacting\` integer,
           \`time_archived\` integer,
           \`time_suspended\` integer,
+          \`pending_paused\` integer DEFAULT false NOT NULL,
           CONSTRAINT \`fk_session_project_id_project_id_fk\` FOREIGN KEY (\`project_id\`) REFERENCES \`project\`(\`id\`) ON DELETE CASCADE
         );
       `)
@@ -277,6 +279,7 @@ export default {
       yield* tx.run(
         `CREATE UNIQUE INDEX \`session_pending_session_admitted_seq_idx\` ON \`session_pending\` (\`session_id\`,\`admitted_seq\`);`,
       )
+      yield* tx.run(`CREATE UNIQUE INDEX \`session_pending_prompt_id_idx\` ON \`session_pending\` (\`prompt_id\`);`)
       yield* tx.run(`CREATE INDEX \`session_project_idx\` ON \`session\` (\`project_id\`);`)
       yield* tx.run(`CREATE INDEX \`session_workspace_idx\` ON \`session\` (\`workspace_id\`);`)
       yield* tx.run(`CREATE INDEX \`session_parent_idx\` ON \`session\` (\`parent_id\`);`)

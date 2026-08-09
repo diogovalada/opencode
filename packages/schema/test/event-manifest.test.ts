@@ -110,6 +110,7 @@ describe("public event manifest", () => {
         "session.input.updated.1",
         "session.input.removed.1",
         "session.input.reordered.1",
+        "session.pending.pause_changed.1",
         "session.execution.started.1",
         "session.execution.succeeded.1",
         "session.execution.failed.1",
@@ -140,6 +141,7 @@ describe("public event manifest", () => {
         "session.revert.staged.1",
         "session.revert.cleared.1",
         "session.revert.committed.1",
+        "session.revert.committed.2",
       ].toSorted(),
     )
     expect(SessionEvent.DurableDefinitions).toEqual(
@@ -155,6 +157,12 @@ describe("public event manifest", () => {
   test("uses the current Session skill event as durable version 1", () => {
     expect(EventManifest.Durable.get("session.skill.activated.1")).toBe(SessionEvent.Skill.Activated)
     expect(EventManifest.Latest.get("session.skill.activated")).toBe(SessionEvent.Skill.Activated)
+  })
+
+  test("keeps the historical revert commit decoder while publishing version 2", () => {
+    expect(EventManifest.Durable.get("session.revert.committed.1")).toBe(SessionEvent.RevertEvent.CommittedV1)
+    expect(EventManifest.Durable.get("session.revert.committed.2")).toBe(SessionEvent.RevertEvent.Committed)
+    expect(EventManifest.Latest.get("session.revert.committed")).toBe(SessionEvent.RevertEvent.Committed)
   })
 
   test("keeps simplified session fragment and tool payloads on durable version 1", () => {

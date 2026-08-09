@@ -4,6 +4,7 @@ import { and, asc, desc, eq, gt, gte, inArray, lt, sql } from "drizzle-orm"
 import { DateTime, Effect, Layer, Schema, Stream } from "effect"
 import { Database } from "../database/database"
 import { EventV2 } from "../event"
+import { EventTable } from "../event/sql"
 import { makeGlobalNode } from "../effect/app-node"
 import { ModelV2 } from "../model"
 import { SessionEvent } from "./event"
@@ -200,6 +201,44 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
     .get()
     .pipe(Effect.orDie)
   const copiedSeq = copied?.seq
+  const copiedSelection =
+    copiedSeq === undefined
+      ? []
+      : yield* db
+          .select()
+          .from(SessionMessageTable)
+          .where(
+            and(
+              eq(SessionMessageTable.session_id, event.data.parentID),
+              lt(SessionMessageTable.seq, copiedSeq + 1),
+              inArray(SessionMessageTable.type, ["agent-switched", "model-switched"]),
+            ),
+          )
+          .orderBy(desc(SessionMessageTable.seq))
+          .all()
+          .pipe(
+            Effect.orDie,
+            Effect.map((rows) => rows.map((row) => decodeMessage({ ...row.data, id: row.id, type: row.type }))),
+          )
+  const agent = copiedSelection.find(
+    (message): message is SessionMessage.AgentSelected => message.type === "agent-switched",
+  )?.agent
+  const model = copiedSelection.find(
+    (message): message is SessionMessage.ModelSelected => message.type === "model-switched",
+  )?.model
+  const created = yield* db
+    .select({ data: EventTable.data })
+    .from(EventTable)
+    .where(
+      and(
+        eq(EventTable.aggregate_id, event.data.parentID),
+        eq(EventTable.type, EventV2.versionedType(SessionV1.Event.Created.type, 1)),
+      ),
+    )
+    .orderBy(asc(EventTable.seq))
+    .get()
+    .pipe(Effect.orDie)
+  const initial = created ? Schema.decodeUnknownSync(SessionV1.Event.Created.data)(created.data).info : undefined
 
   const stored = yield* db
     .insert(SessionTable)
@@ -215,8 +254,8 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
       directory: parent.directory,
       path: parent.path,
       title: forkTitle(parent.title),
-      agent: parent.agent,
-      model: parent.model,
+      agent: agent ?? initial?.agent ?? parent.agent,
+      model: model ?? initial?.model ?? parent.model,
       version: parent.version,
       cost: 0,
       tokens_input: 0,
@@ -293,7 +332,8 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
         .values(
           pendingRows.flatMap((row) => {
             const id = idMap.get(row.id)
-            return id && row.type !== "compaction"
+            const promptID = row.prompt_id ? idMap.get(row.prompt_id) : undefined
+            return id && row.type !== "compaction" && (row.prompt_id === null || promptID !== undefined)
               ? [
                   {
                     id,
@@ -301,6 +341,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
                     type: row.type,
                     data: row.data,
                     delivery: row.delivery,
+                    prompt_id: promptID,
                     admitted_seq: row.admitted_seq,
                     order_seq: row.order_seq,
                     time_created: row.time_created,
@@ -642,6 +683,42 @@ const layer = Layer.effectDiscard(
         )
       }),
     )
+    yield* events.project(SessionEvent.PendingPauseChanged, (event) =>
+      Effect.gen(function* () {
+        const session = yield* db
+          .update(SessionTable)
+          .set({ pending_paused: event.data.paused })
+          .where(eq(SessionTable.id, event.data.sessionID))
+          .returning({ id: SessionTable.id })
+          .get()
+          .pipe(Effect.orDie)
+        if (!session) return yield* Effect.die(new Error(`Session not found: ${event.data.sessionID}`))
+        if (!event.data.paused) return
+        const rows = yield* db
+          .select()
+          .from(SessionPendingTable)
+          .where(eq(SessionPendingTable.session_id, event.data.sessionID))
+          .orderBy(asc(SessionPendingTable.order_seq), asc(SessionPendingTable.admitted_seq))
+          .all()
+          .pipe(Effect.orDie)
+        const mutable = rows.filter((row) => row.type !== "compaction")
+        const ordered = [
+          ...mutable.filter((row) => row.delivery === "steer"),
+          ...mutable.filter((row) => row.delivery !== "steer"),
+        ]
+        yield* Effect.forEach(
+          ordered,
+          (row, index) =>
+            db
+              .update(SessionPendingTable)
+              .set({ delivery: "queue", order_seq: mutable[index]!.order_seq })
+              .where(eq(SessionPendingTable.id, row.id))
+              .run()
+              .pipe(Effect.orDie),
+          { discard: true },
+        )
+      }),
+    )
     yield* events.project(SessionEvent.InputAdmitted, (event) =>
       Effect.gen(function* () {
         if (event.durable === undefined)
@@ -764,7 +841,9 @@ const layer = Layer.effectDiscard(
         .run()
         .pipe(Effect.orDie, Effect.asVoid),
     )
-    yield* events.project(SessionEvent.RevertEvent.Committed, (event) =>
+    const projectCommittedRevert = (
+      event: typeof SessionEvent.RevertEvent.CommittedV1.Type | typeof SessionEvent.RevertEvent.Committed.Type,
+    ) =>
       Effect.gen(function* () {
         const boundary = yield* db
           .select({ seq: SessionMessageTable.seq })
@@ -782,16 +861,17 @@ const layer = Layer.effectDiscard(
           )
           .run()
           .pipe(Effect.orDie)
-        yield* db
-          .delete(SessionPendingTable)
-          .where(
-            and(
-              eq(SessionPendingTable.session_id, event.data.sessionID),
-              gte(SessionPendingTable.admitted_seq, boundary.seq),
-            ),
-          )
-          .run()
-          .pipe(Effect.orDie)
+        if ("pendingFromSeq" in event.data)
+          yield* db
+            .delete(SessionPendingTable)
+            .where(
+              and(
+                eq(SessionPendingTable.session_id, event.data.sessionID),
+                gte(SessionPendingTable.admitted_seq, event.data.pendingFromSeq),
+              ),
+            )
+            .run()
+            .pipe(Effect.orDie)
         yield* db
           .update(SessionTable)
           .set({ revert: null, time_updated: DateTime.toEpochMillis(event.created) })
@@ -799,8 +879,9 @@ const layer = Layer.effectDiscard(
           .run()
           .pipe(Effect.orDie)
         yield* InstructionState.reset(db, event.data.sessionID)
-      }),
-    )
+      })
+    yield* events.project(SessionEvent.RevertEvent.CommittedV1, projectCommittedRevert)
+    yield* events.project(SessionEvent.RevertEvent.Committed, projectCommittedRevert)
     yield* events.subscribe([SessionEvent.Step.Ended, SessionEvent.Step.Failed]).pipe(
       Stream.runForEach((event) => {
         if (

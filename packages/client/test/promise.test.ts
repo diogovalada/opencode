@@ -240,6 +240,7 @@ test("session.pending management uses the public HTTP contract", async () => {
       delivery: "steer",
     },
   ]
+  const snapshot = { paused: true, items: pending }
   const client = OpenCode.make({
     baseUrl: "http://localhost:3000",
     fetch: async (input, init) => {
@@ -249,7 +250,7 @@ test("session.pending management uses the public HTTP contract", async () => {
         url: request.url,
         body: request.body === null ? undefined : await request.json(),
       })
-      return Response.json({ data: pending })
+      return Response.json({ data: snapshot })
     },
   })
 
@@ -262,8 +263,9 @@ test("session.pending management uses the public HTTP contract", async () => {
   })
   await client.session.pending.remove({ sessionID: "ses_test", messageID: "msg_pending" })
   await client.session.pending.reorder({ sessionID: "ses_test", ids: ["msg_second", "msg_pending"] })
+  await client.session.pending.resume({ sessionID: "ses_test" })
 
-  expect(result).toEqual(pending)
+  expect(result).toEqual(snapshot)
   expect(requests).toEqual([
     { method: "GET", url: "http://localhost:3000/api/session/ses_test/pending", body: undefined },
     {
@@ -280,6 +282,11 @@ test("session.pending management uses the public HTTP contract", async () => {
       method: "POST",
       url: "http://localhost:3000/api/session/ses_test/pending/reorder",
       body: { ids: ["msg_second", "msg_pending"] },
+    },
+    {
+      method: "POST",
+      url: "http://localhost:3000/api/session/ses_test/pending/resume",
+      body: undefined,
     },
   ])
 })
@@ -390,6 +397,7 @@ test("session methods use the public HTTP contract", async () => {
   const admitted = await client.session.prompt({
     sessionID: "ses_test",
     text: "Hello",
+    synthetic: { id: "msg_editor", text: "Editor context", description: "editor selection" },
     resume: false,
   })
   const synthetic = await client.session.synthetic({
@@ -433,6 +441,7 @@ test("session methods use the public HTTP contract", async () => {
   if (typeof body !== "string") throw new Error("Expected JSON request body")
   expect(JSON.parse(body)).toEqual({
     text: "Hello",
+    synthetic: { id: "msg_editor", text: "Editor context", description: "editor selection" },
     resume: false,
   })
   const syntheticBody = requests.find((request) => request.url.endsWith("/synthetic"))?.init?.body

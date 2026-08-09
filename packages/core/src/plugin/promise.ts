@@ -70,7 +70,8 @@ export function fromPromise(plugin: Plugin) {
           catalog: {
             provider: {
               list: (input) => run(host.catalog.provider.list(input)),
-              get: (input) => run(host.catalog.provider.get({ ...input, providerID: Provider.ID.make(input.providerID) })),
+              get: (input) =>
+                run(host.catalog.provider.get({ ...input, providerID: Provider.ID.make(input.providerID) })),
             },
             model: {
               list: (input) => run(host.catalog.model.list(input)),
@@ -96,7 +97,9 @@ export function fromPromise(plugin: Plugin) {
               ),
             connect: {
               key: (input) =>
-                run(host.integration.connect.key({ ...input, integrationID: Integration.ID.make(input.integrationID) })),
+                run(
+                  host.integration.connect.key({ ...input, integrationID: Integration.ID.make(input.integrationID) }),
+                ),
               oauth: (input) =>
                 run(
                   host.integration.connect.oauth({
@@ -191,6 +194,21 @@ export function fromPromise(plugin: Plugin) {
                   ...input,
                   sessionID: Session.ID.make(input.sessionID),
                   id: input.id == null ? undefined : SessionMessage.ID.make(input.id),
+                  selection:
+                    input.selection == null
+                      ? undefined
+                      : {
+                          agent:
+                            input.selection.agent == null ? undefined : Agent.ID.make(input.selection.agent),
+                          model: input.selection.model == null ? undefined : model(input.selection.model),
+                        },
+                  synthetic:
+                    input.synthetic == null
+                      ? undefined
+                      : {
+                          ...input.synthetic,
+                          id: input.synthetic.id == null ? undefined : SessionMessage.ID.make(input.synthetic.id),
+                        },
                   delivery: input.delivery ?? undefined,
                   resume: input.resume ?? undefined,
                 }),

@@ -1,5 +1,6 @@
 import { batch, createEffect, on, onCleanup, type Accessor } from "solid-js"
 import { createStore } from "solid-js/store"
+import type { PermissionRequest, QuestionRequest, Session } from "@opencode-ai/sdk/v2/client"
 import { useSDK } from "./sdk"
 import {
   DEFAULT_SESSION_V2_PROJECTION_LIMIT,
@@ -9,12 +10,28 @@ import {
   reduceSessionV2Projection,
   type SessionV2Projection,
 } from "./session-v2-projection"
-import type { AppEvent, PendingSessionInput, TimelineItem } from "./backend"
+import type {
+  AppEvent,
+  AppPermissionRequest,
+  AppQuestionRequest,
+  AppSession,
+  PendingSessionInput,
+  PendingSessionSnapshot,
+  TimelineItem,
+} from "./backend"
+import {
+  projectSessionV2PermissionRequest,
+  projectSessionV2QuestionRequest,
+  replaceSessionRequestsByBackend,
+} from "./session-v2-requests"
 import { useSync } from "./sync"
 
 export type SessionBackendKind = "checking" | "v1" | "v2"
 
 const knownV2Sessions = new Set<string>()
+const INITIAL_LOAD_RETRY_DELAYS = [100, 500] as const
+
+class RequestSessionHydrationError extends Error {}
 
 export function rememberV2Session(sessionID: string) {
   knownV2Sessions.add(sessionID)
@@ -25,11 +42,13 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
   const sync = useSync()
   const [state, setState] = createStore({
     sessionID: undefined as string | undefined,
+    session: undefined as AppSession | undefined,
     mode: "checking" as SessionBackendKind,
     loading: false,
     ready: false,
     error: undefined as unknown,
     pending: [] as PendingSessionInput[],
+    pendingPaused: false,
     historyLoading: false,
     pendingLoading: false,
     pendingMutating: false,
@@ -39,6 +58,7 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
   let projection: SessionV2Projection | undefined
   let buffered: AppEvent[] = []
   let historyCursor: string | undefined
+  let historyLoaded = 0
   let historyRequest = 0
   let pendingRequest = 0
   let mutationTail = Promise.resolve()
@@ -47,6 +67,14 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
   let resyncBuffered: AppEvent[] = []
   let pendingRevision = 0
   let pendingPromotionRevision = 0
+  let requestSessionIDs = new Set<string>()
+  let detachedPendingRefresh:
+    | {
+        readonly generation: number
+        readonly sessionID: string
+        rerun: boolean
+      }
+    | undefined
 
   const apply = (next: SessionV2Projection) => {
     projection = next
@@ -88,12 +116,49 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
     return { items, previous, next }
   }
 
+  const readRequestSessions = async (
+    sessionID: string,
+    requests: {
+      readonly permissions: readonly AppPermissionRequest[]
+      readonly questions: readonly AppQuestionRequest[]
+    },
+  ) => {
+    const seen = new Set([sessionID])
+    let ids = [...new Set([...requests.permissions, ...requests.questions].map((request) => request.sessionID))].filter(
+      (id) => !seen.has(id),
+    )
+    const sessions: AppSession[] = []
+
+    while (ids.length > 0) {
+      for (const id of ids) seen.add(id)
+      let loaded: AppSession[]
+      try {
+        loaded = await Promise.all(ids.map((id) => sdk().backend.common.sessions.get({ sessionID: id })))
+      } catch (error) {
+        throw new RequestSessionHydrationError("Failed to hydrate V2 request session metadata", { cause: error })
+      }
+      sessions.push(...loaded)
+      ids = [
+        ...new Set(
+          loaded
+            .map((item) => item.parentID)
+            .filter((parentID): parentID is string => !!parentID && !seen.has(parentID)),
+        ),
+      ]
+    }
+
+    return sessions
+  }
+
   const readSnapshot = async (sessionID: string, limit = DEFAULT_SESSION_V2_PROJECTION_LIMIT) => {
-    const [history, activity, pending] = await Promise.all([
+    const [history, activity, pending, permissions, questions] = await Promise.all([
       readSnapshotHistory(sessionID, limit),
       sdk().backend.common.sessions.activity(),
       sdk().backend.capabilities.sessionExtrasV2!.pending({ sessionID }),
+      sdk().backend.common.permissions.pending(),
+      sdk().backend.common.questions.pending(),
     ])
+    const requestSessions = await readRequestSessions(sessionID, { permissions, questions })
     let next = createSessionV2Projection({ sessionID, items: history.items, limit })
     const active = activity[sessionID]
     if (active) {
@@ -103,10 +168,18 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
         activity: active,
       })
     }
-    return { history, pending, projection: next }
+    return {
+      history,
+      pending,
+      permissions,
+      questions,
+      requestSessions,
+      projection: next,
+    }
   }
 
   const reduce = (event: AppEvent) => {
+    applyRequestEvent(event)
     if (!projection) {
       buffered.push(event)
       return
@@ -120,9 +193,83 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
     return next
   }
 
-  const replacePending = (sessionID: string, items: readonly PendingSessionInput[]) => {
+  const replacePending = (sessionID: string, snapshot: PendingSessionSnapshot) => {
     if (input.sessionID() !== sessionID) return
-    setState("pending", [...items])
+    batch(() => {
+      setState("pending", [...snapshot.items])
+      setState("pendingPaused", snapshot.paused)
+    })
+  }
+
+  const replaceRequests = (
+    sessionID: string,
+    requests: {
+      readonly permissions: readonly AppPermissionRequest[]
+      readonly questions: readonly AppQuestionRequest[]
+    },
+  ) => {
+    if (input.sessionID() !== sessionID) return
+    const permissions = groupRequests(requests.permissions, projectSessionV2PermissionRequest)
+    const questions = groupRequests(requests.questions, projectSessionV2QuestionRequest)
+    const nextSessionIDs = new Set([...permissions.keys(), ...questions.keys()])
+    const sessionIDs = new Set([...requestSessionIDs, ...nextSessionIDs])
+    batch(() => {
+      for (const requestSessionID of sessionIDs) {
+        sync().set(
+          "permission",
+          requestSessionID,
+          replaceSessionRequestsByBackend(
+            sync().data.permission[requestSessionID],
+            permissions.get(requestSessionID) ?? [],
+            "v2",
+          ),
+        )
+        sync().set(
+          "question",
+          requestSessionID,
+          replaceSessionRequestsByBackend(
+            sync().data.question[requestSessionID],
+            questions.get(requestSessionID) ?? [],
+            "v2",
+          ),
+        )
+      }
+    })
+    requestSessionIDs = nextSessionIDs
+  }
+
+  const rememberRequestSessions = (sessions: readonly AppSession[]) => {
+    for (const session of sessions) {
+      const current = sync().data.session.find((item) => item.id === session.id)
+      if (current?.version === "2") continue
+      sync().session.remember(projectSessionV2Metadata(session))
+    }
+  }
+
+  const applyRequestEvent = (event: AppEvent) => {
+    if (event.type === "permission.requested") {
+      const request = projectSessionV2PermissionRequest(event.request)
+      requestSessionIDs.add(request.sessionID)
+      sync().set("permission", request.sessionID, upsertRequest(sync().data.permission[request.sessionID], request))
+      return
+    }
+    if (event.type === "permission.replied") {
+      sync().set(
+        "permission",
+        event.sessionID,
+        removeRequest(sync().data.permission[event.sessionID], event.requestID),
+      )
+      return
+    }
+    if (event.type === "question.requested") {
+      const request = projectSessionV2QuestionRequest(event.request)
+      requestSessionIDs.add(request.sessionID)
+      sync().set("question", request.sessionID, upsertRequest(sync().data.question[request.sessionID], request))
+      return
+    }
+    if (event.type === "question.replied" || event.type === "question.rejected") {
+      sync().set("question", event.sessionID, removeRequest(sync().data.question[event.sessionID], event.requestID))
+    }
   }
 
   const refreshPending = async (sessionID = input.sessionID()) => {
@@ -132,7 +279,7 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
     const request = ++pendingRequest
     setState("pendingLoading", true)
     try {
-      const items = await sdk().backend.capabilities.sessionExtrasV2!.pending({ sessionID })
+      const pending = await sdk().backend.capabilities.sessionExtrasV2!.pending({ sessionID })
       if (
         request !== pendingRequest ||
         currentGeneration !== generation ||
@@ -140,7 +287,7 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
         input.sessionID() !== sessionID
       )
         return
-      replacePending(sessionID, items)
+      replacePending(sessionID, pending)
       pendingRevision++
     } finally {
       if (
@@ -153,27 +300,64 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
     }
   }
 
-  const mutatePending = (operation: (sessionID: string) => Promise<readonly PendingSessionInput[]>) => {
+  const refreshPendingDetached = (sessionID = input.sessionID()) => {
+    if (!sessionID || state.mode !== "v2") return
+    const currentGeneration = generation
+    if (
+      detachedPendingRefresh?.generation === currentGeneration &&
+      detachedPendingRefresh.sessionID === sessionID
+    ) {
+      detachedPendingRefresh.rerun = true
+      return
+    }
+
+    const job = { generation: currentGeneration, sessionID, rerun: false }
+    detachedPendingRefresh = job
+    void (async () => {
+      let retryFailure = true
+      while (isCurrentPendingRefresh(job)) {
+        job.rerun = false
+        let failed = false
+        try {
+          await refreshPending(sessionID)
+        } catch (error) {
+          failed = true
+          if (!isCurrentPendingRefresh(job)) return
+          console.error("[session-v2] failed to refresh pending inputs", { sessionID, error })
+        }
+        if (!isCurrentPendingRefresh(job)) return
+        if (failed && retryFailure) {
+          retryFailure = false
+          job.rerun = true
+        } else if (!failed) {
+          retryFailure = true
+        }
+        if (!job.rerun) return
+      }
+    })().finally(() => {
+      if (detachedPendingRefresh === job) detachedPendingRefresh = undefined
+    })
+  }
+
+  const isCurrentPendingRefresh = (job: { readonly generation: number; readonly sessionID: string }) =>
+    job.generation === generation && input.sessionID() === job.sessionID && state.mode === "v2"
+
+  const mutatePending = (operation: (sessionID: string) => Promise<PendingSessionSnapshot>) => {
     const sessionID = input.sessionID()
     const mutationGeneration = generation
     const task = mutationTail.then(async () => {
-      if (
-        !sessionID ||
-        mutationGeneration !== generation ||
-        input.sessionID() !== sessionID ||
-        state.mode !== "v2"
-      )
+      if (!sessionID || mutationGeneration !== generation || input.sessionID() !== sessionID || state.mode !== "v2")
         return false
       const currentPending = pendingRevision
       const currentPendingPromotion = pendingPromotionRevision
       setState("pendingMutating", true)
       try {
-        const items = await operation(sessionID)
+        const pending = await operation(sessionID)
         if (mutationGeneration !== generation || input.sessionID() !== sessionID || state.mode !== "v2") return true
 
         pendingRequest++
         if (currentPending === pendingRevision && currentPendingPromotion === pendingPromotionRevision) {
-          replacePending(sessionID, items)
+          replacePending(sessionID, pending)
           pendingRevision++
         }
         try {
@@ -203,11 +387,13 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
   const load = async (sessionID: string, current: number) => {
     setState({
       sessionID,
+      session: undefined,
       mode: "checking",
       loading: true,
       ready: false,
       error: undefined,
       pending: [],
+      pendingPaused: false,
       historyLoading: true,
       pendingLoading: true,
       pendingMutating: false,
@@ -215,72 +401,95 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
     projection = undefined
     buffered = []
     historyCursor = undefined
+    historyLoaded = 0
 
-    try {
-      if (!knownV2Sessions.has(sessionID)) {
-        await sdk().backend.common.sessions.get({ sessionID })
-        knownV2Sessions.add(sessionID)
-      }
+    for (let attempt = 0; ; attempt++) {
+      try {
+        let session: AppSession | undefined
+        try {
+          session = await sdk().backend.common.sessions.get({ sessionID })
+          knownV2Sessions.add(sessionID)
+        } catch (error) {
+          if (!knownV2Sessions.has(sessionID) || !isV2SessionNotFoundError(error)) throw error
+        }
 
-      const snapshotPendingRevision = pendingRevision
-      const snapshot = await readSnapshot(sessionID)
-      if (generation !== current || input.sessionID() !== sessionID) return
+        const snapshotPendingRevision = pendingRevision
+        const snapshot = await readSnapshot(sessionID)
+        if (generation !== current || input.sessionID() !== sessionID) return
 
-      const handoffEvents = sdk().v2Handoff.read(sessionID)
+        const handoffEvents = sdk().v2Handoff.read(sessionID)
 
-      let next = snapshot.projection
-      historyCursor = snapshot.history.next
-      apply(next)
-      if (snapshotPendingRevision === pendingRevision) {
-        replacePending(sessionID, snapshot.pending)
-        pendingRevision++
-      }
-      const events = uniqueEvents([...handoffEvents, ...buffered])
-      const refresh = events.some(
-        (event) => event.type === "session.pending.changed" || event.type === "session.pending.promoted",
-      )
-      for (const event of events) reduce(event)
-      buffered = []
-      setState({
-        sessionID,
-        mode: "v2",
-        loading: false,
-        ready: true,
-        error: undefined,
-        historyLoading: false,
-        pendingLoading: false,
-      })
-      sdk().v2Handoff.complete(sessionID)
-      if (refresh) void refreshPending(sessionID)
-    } catch (error) {
-      if (generation !== current || input.sessionID() !== sessionID) return
-      if (isV2SessionNotFoundError(error)) {
-        projection = undefined
+        let next = snapshot.projection
+        historyCursor = snapshot.history.next
+        historyLoaded = snapshot.history.items.length
+        apply(next)
+        if (snapshotPendingRevision === pendingRevision) {
+          replacePending(sessionID, snapshot.pending)
+          pendingRevision++
+        }
+        rememberRequestSessions(snapshot.requestSessions)
+        replaceRequests(sessionID, snapshot)
+        const events = uniqueEvents([...handoffEvents, ...buffered])
+        const refresh = events.some(
+          (event) => event.type === "session.pending.changed" || event.type === "session.pending.promoted",
+        )
+        for (const event of events) reduce(event)
         buffered = []
         setState({
           sessionID,
-          mode: "v1",
+          session: latestSession(events, session),
+          mode: "v2",
           loading: false,
           ready: true,
           error: undefined,
-          pending: [],
+          historyLoading: false,
+          pendingLoading: false,
+        })
+        sdk().v2Handoff.complete(sessionID)
+        if (refresh) refreshPendingDetached(sessionID)
+        return
+      } catch (error) {
+        if (generation !== current || input.sessionID() !== sessionID) return
+        if (!(error instanceof RequestSessionHydrationError) && isV2SessionNotFoundError(error)) {
+          projection = undefined
+          buffered = []
+          setState({
+            sessionID,
+            session: undefined,
+            mode: "v1",
+            loading: false,
+            ready: true,
+            error: undefined,
+            pending: [],
+            pendingPaused: false,
+            historyLoading: false,
+            pendingLoading: false,
+            pendingMutating: false,
+          })
+          return
+        }
+
+        const delay = INITIAL_LOAD_RETRY_DELAYS[attempt]
+        if (delay !== undefined) {
+          setState("error", error)
+          await new Promise((resolve) => setTimeout(resolve, delay))
+          if (generation !== current || input.sessionID() !== sessionID) return
+          continue
+        }
+
+        setState({
+          sessionID,
+          mode: "checking",
+          loading: false,
+          ready: false,
           historyLoading: false,
           pendingLoading: false,
           pendingMutating: false,
+          error,
         })
+        console.error("[session-v2] failed to load session", { sessionID, error })
         return
       }
-      setState({
-        sessionID,
-        mode: "checking",
-        loading: false,
-        ready: false,
-        historyLoading: false,
-        pendingLoading: false,
-        pendingMutating: false,
-        error,
-      })
-      console.error("[session-v2] failed to load session", { sessionID, error })
     }
   }
 
@@ -300,14 +509,17 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
         projection = undefined
         buffered = []
         historyCursor = undefined
+        historyLoaded = 0
         if (!sessionID) {
           setState({
             sessionID: undefined,
+            session: undefined,
             mode: "v1",
             loading: false,
             ready: true,
             error: undefined,
             pending: [],
+            pendingPaused: false,
             historyLoading: false,
             pendingLoading: false,
             pendingMutating: false,
@@ -332,21 +544,29 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
     setState("pendingLoading", true)
     let refresh = false
     try {
-      const snapshot = await readSnapshot(
-        sessionID,
-        Math.max(DEFAULT_SESSION_V2_PROJECTION_LIMIT, projection?.items.length ?? 0),
-      )
+      const [snapshot, session] = await Promise.all([
+        readSnapshot(sessionID, Math.max(DEFAULT_SESSION_V2_PROJECTION_LIMIT, historyLoaded)),
+        sdk()
+          .backend.common.sessions.get({ sessionID })
+          .catch(() => state.session),
+      ])
       if (request !== resyncRequest || currentGeneration !== generation || input.sessionID() !== sessionID) return
 
       const events = resyncBuffered
       resyncBuffered = []
       const next = reduceMany(snapshot.projection, events)
       historyCursor = snapshot.history.next
+      historyLoaded = snapshot.history.items.length
       apply(next)
+      const currentSession = latestSession(events, session ?? state.session)
+      if (currentSession) setState("session", currentSession)
       if (snapshotPendingRevision === pendingRevision) {
         replacePending(sessionID, snapshot.pending)
         pendingRevision++
       }
+      rememberRequestSessions(snapshot.requestSessions)
+      replaceRequests(sessionID, snapshot)
+      for (const event of events) applyRequestEvent(event)
       refresh = events.some(
         (event) => event.type === "session.pending.changed" || event.type === "session.pending.promoted",
       )
@@ -358,6 +578,7 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
         const next = reduceMany(projection, events)
         if (next !== projection) apply(next)
       }
+      for (const event of events) applyRequestEvent(event)
       refresh = events.some(
         (event) => event.type === "session.pending.changed" || event.type === "session.pending.promoted",
       )
@@ -369,7 +590,7 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
       }
     }
     if (refresh && request === resyncRequest && currentGeneration === generation && input.sessionID() === sessionID)
-      void refreshPending(sessionID)
+      refreshPendingDetached(sessionID)
   }
 
   const loadMore = async (sessionID = input.sessionID()) => {
@@ -400,6 +621,7 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
       )
         return
       historyCursor = page.next
+      historyLoaded += page.items.length
       apply(mergeSessionV2ProjectionHistory(projection, page.items))
     } finally {
       if (request === historyRequest && currentGeneration === generation && input.sessionID() === sessionID)
@@ -426,6 +648,21 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
       void resync(sessionID)
       return
     }
+    if (event.type === "session.created" || event.type === "session.updated") {
+      sync().session.remember(projectSessionV2Metadata(event.session))
+    }
+    if (isRequestEvent(event)) {
+      if (resyncing) {
+        resyncBuffered.push(event)
+        return
+      }
+      if (!projection) {
+        buffered.push(event)
+        return
+      }
+      applyRequestEvent(event)
+      return
+    }
     const sessionID = eventSessionID(event)
     if (!sessionID) return
     if (sessionID !== input.sessionID() || state.mode === "v1") return
@@ -434,6 +671,7 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
       return
     }
     const pendingEvent = event.type === "session.pending.changed" || event.type === "session.pending.promoted"
+    if (event.type === "session.created" || event.type === "session.updated") setState("session", event.session)
     if (pendingEvent) pendingRevision++
     if (event.type === "session.pending.promoted") {
       pendingPromotionRevision++
@@ -447,13 +685,17 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
       return
     }
     reduce(event)
-    if (state.mode === "v2" && pendingEvent) void refreshPending(sessionID)
+    if (state.mode === "v2" && pendingEvent) refreshPendingDetached(sessionID)
   })
-  onCleanup(stop)
+  onCleanup(() => {
+    generation++
+    stop()
+  })
 
   return {
     mode: () => state.mode,
     isV2: () => state.mode === "v2",
+    session: () => state.session,
     loading: () => state.loading,
     ready: () => state.ready,
     error: () => state.error,
@@ -465,6 +707,7 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
     },
     pending: {
       items: () => state.pending,
+      paused: () => state.pendingPaused,
       loading: () => state.pendingLoading,
       mutating: () => state.pendingMutating,
       refresh: () => refreshPending(),
@@ -473,9 +716,13 @@ export function createSessionV2Runtime(input: { sessionID: Accessor<string | und
           sdk().backend.capabilities.sessionExtrasV2!.updatePending({ sessionID, messageID, ...patch }),
         ),
       remove: (messageID: string) =>
-        mutatePending((sessionID) => sdk().backend.capabilities.sessionExtrasV2!.removePending({ sessionID, messageID })),
+        mutatePending((sessionID) =>
+          sdk().backend.capabilities.sessionExtrasV2!.removePending({ sessionID, messageID }),
+        ),
       reorder: (ids: readonly string[]) =>
         mutatePending((sessionID) => sdk().backend.capabilities.sessionExtrasV2!.reorderPending({ sessionID, ids })),
+      resume: () =>
+        mutatePending((sessionID) => sdk().backend.capabilities.sessionExtrasV2!.resumePending({ sessionID })),
     },
   }
 }
@@ -487,6 +734,37 @@ function uniqueEvents(events: readonly AppEvent[]) {
     seen.add(event)
     return true
   })
+}
+
+function latestSession(events: readonly AppEvent[], fallback?: AppSession) {
+  return events.reduce(
+    (session, event) => (event.type === "session.created" || event.type === "session.updated" ? event.session : session),
+    fallback,
+  )
+}
+
+function projectSessionV2Metadata(input: AppSession): Session {
+  return {
+    id: input.id,
+    slug: input.id,
+    projectID: input.projectID,
+    workspaceID: input.location.workspaceID,
+    directory: input.location.directory,
+    parentID: input.parentID,
+    cost: input.cost,
+    tokens: input.tokens,
+    share: input.share,
+    title: input.title,
+    agent: input.agent,
+    model: input.model,
+    version: "2",
+    time: {
+      created: input.time.created,
+      updated: input.time.updated ?? input.time.created,
+      archived: input.time.archived,
+    },
+    revert: input.revert,
+  }
 }
 
 function eventSessionID(event: AppEvent) {
@@ -520,4 +798,38 @@ export function isV2SessionNotFoundError(error: unknown): boolean {
     return visit(record.cause) || visit(record.error) || visit(record.response)
   }
   return visit(error)
+}
+
+function upsertRequest<T extends PermissionRequest | QuestionRequest>(items: readonly T[] | undefined, item: T) {
+  const current = items ?? []
+  const index = current.findIndex((request) => request.id === item.id)
+  if (index === -1) return [...current, item]
+  return current.map((request, requestIndex) => (requestIndex === index ? item : request))
+}
+
+function removeRequest<T extends PermissionRequest | QuestionRequest>(items: readonly T[] | undefined, requestID: string) {
+  return (items ?? []).filter((request) => request.id !== requestID)
+}
+
+function groupRequests<TInput extends { readonly sessionID: string }, TOutput>(
+  requests: readonly TInput[],
+  project: (request: TInput) => TOutput,
+) {
+  const grouped = new Map<string, TOutput[]>()
+  for (const request of requests) {
+    const items = grouped.get(request.sessionID)
+    if (items) items.push(project(request))
+    if (!items) grouped.set(request.sessionID, [project(request)])
+  }
+  return grouped
+}
+
+function isRequestEvent(event: AppEvent) {
+  return (
+    event.type === "permission.requested" ||
+    event.type === "permission.replied" ||
+    event.type === "question.requested" ||
+    event.type === "question.replied" ||
+    event.type === "question.rejected"
+  )
 }

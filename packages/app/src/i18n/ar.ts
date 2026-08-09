@@ -592,6 +592,8 @@ export const dict = {
   "session.followupDock.sendNow": "إرسال الآن",
   "session.followupDock.edit": "تحرير",
   "session.followupDock.editBlockedByDraft": "أرسل المسودة الحالية أو امسحها قبل تحرير رسالة معلّقة.",
+  "session.followupDock.paused": "تم إيقاف رسائل المتابعة مؤقتًا",
+  "session.followupDock.resume": "استئناف",
   "session.followupDock.moveUp": "تحريك لأعلى",
   "session.followupDock.moveDown": "تحريك لأسفل",
   "session.followupDock.editingState": "جارٍ التحرير",

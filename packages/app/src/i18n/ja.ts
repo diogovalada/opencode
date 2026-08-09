@@ -594,6 +594,8 @@ export const dict = {
   "session.followupDock.sendNow": "今すぐ送信",
   "session.followupDock.edit": "編集",
   "session.followupDock.editBlockedByDraft": "保留中のメッセージを編集する前に、現在の下書きを送信または消去してください。",
+  "session.followupDock.paused": "フォローアップは一時停止中です",
+  "session.followupDock.resume": "再開",
   "session.followupDock.moveUp": "上に移動",
   "session.followupDock.moveDown": "下に移動",
   "session.followupDock.editingState": "編集中",

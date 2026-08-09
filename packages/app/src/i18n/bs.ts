@@ -653,6 +653,8 @@ export const dict = {
   "session.followupDock.sendNow": "Pošalji sada",
   "session.followupDock.edit": "Uredi",
   "session.followupDock.editBlockedByDraft": "Pošaljite ili obrišite trenutni nacrt prije uređivanja poruke na čekanju.",
+  "session.followupDock.paused": "Naknadne poruke su pauzirane",
+  "session.followupDock.resume": "Nastavi",
   "session.followupDock.moveUp": "Pomjeri gore",
   "session.followupDock.moveDown": "Pomjeri dolje",
   "session.followupDock.editingState": "Uređivanje",

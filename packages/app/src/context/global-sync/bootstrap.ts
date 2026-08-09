@@ -17,6 +17,7 @@ import { batch } from "solid-js"
 import { produce, reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import type { State, VcsCache } from "./types"
 import type { ServerSession } from "../server-session"
+import { replaceSessionRequestsByBackend } from "../session-v2-requests"
 import { cmp, normalizeAgentList, normalizeProviderList } from "./utils"
 import { formatServerError } from "@/utils/server-errors"
 import { QueryClient, queryOptions } from "@tanstack/solid-query"
@@ -330,12 +331,17 @@ export async function bootstrapDirectory(input: {
                 for (const sessionID of Object.keys(current)) {
                   if (grouped[sessionID]) continue
                   if (input.session?.get(sessionID)?.directory !== input.directory) continue
-                  if (input.session) input.session.set("permission", sessionID, [])
-                  if (!input.session) input.setStore("permission", sessionID, [])
+                  const value = replaceSessionRequestsByBackend(current[sessionID], [], "v1")
+                  if (input.session) input.session.set("permission", sessionID, value)
+                  if (!input.session) input.setStore("permission", sessionID, value)
                 }
                 for (const [sessionID, permissions] of Object.entries(grouped)) {
                   const value = reconcile(
-                    permissions.filter((p) => !!p?.id).sort((a, b) => cmp(a.id, b.id)),
+                    replaceSessionRequestsByBackend(
+                      current[sessionID],
+                      permissions.filter((p) => !!p?.id).sort((a, b) => cmp(a.id, b.id)),
+                      "v1",
+                    ),
                     { key: "id" },
                   )
                   if (input.session) input.session.set("permission", sessionID, value)
@@ -359,12 +365,17 @@ export async function bootstrapDirectory(input: {
                 for (const sessionID of Object.keys(current)) {
                   if (grouped[sessionID]) continue
                   if (input.session?.get(sessionID)?.directory !== input.directory) continue
-                  if (input.session) input.session.set("question", sessionID, [])
-                  if (!input.session) input.setStore("question", sessionID, [])
+                  const value = replaceSessionRequestsByBackend(current[sessionID], [], "v1")
+                  if (input.session) input.session.set("question", sessionID, value)
+                  if (!input.session) input.setStore("question", sessionID, value)
                 }
                 for (const [sessionID, questions] of Object.entries(grouped)) {
                   const value = reconcile(
-                    questions.filter((q) => !!q?.id).sort((a, b) => cmp(a.id, b.id)),
+                    replaceSessionRequestsByBackend(
+                      current[sessionID],
+                      questions.filter((q) => !!q?.id).sort((a, b) => cmp(a.id, b.id)),
+                      "v1",
+                    ),
                     { key: "id" },
                   )
                   if (input.session) input.session.set("question", sessionID, value)

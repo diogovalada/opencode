@@ -35,10 +35,10 @@ export function SessionComposerRegion(props: {
           "md:max-w-200 md:mx-auto 2xl:max-w-[1000px]": controller.centered(),
         }}
       >
-        <Show when={controller.state.questionRequest()} keyed>
-          {(request) => (
+        <Show when={controller.state.questionRequest()?.id} keyed>
+          {(_requestID) => (
             <div>
-              <SessionQuestionDock request={request} onSubmit={controller.onResponseSubmit} />
+              <SessionQuestionDock request={controller.state.questionRequest()!} onSubmit={controller.onResponseSubmit} />
             </div>
           )}
         </Show>
@@ -104,10 +104,7 @@ export function SessionComposerRegion(props: {
               <Show when={controller.followup()} keyed>
                 {(followup) => <SessionFollowupDock {...followup} />}
               </Show>
-              <Show
-                when={controller.child()}
-                fallback={<Show when={!controller.state.blocked()}>{props.promptInput}</Show>}
-              >
+              <Show when={controller.child()} fallback={props.promptInput}>
                 <div
                   ref={controller.setPromptRef}
                   class="w-full rounded-[12px] border border-border-weak-base bg-background-base p-3 text-16-regular text-text-weak"

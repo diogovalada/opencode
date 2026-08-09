@@ -30,11 +30,14 @@ export function createSessionRows(sessionID: Accessor<string>) {
     const messages = data.session.message.list(sessionID())
     const inputs = new Set(data.session.input.list(sessionID()))
     const boundary = revertBoundary()
-    const rows = reduceSessionRows(boundary ? messages.filter((message) => message.id < boundary) : messages, inputs)
+    const position = boundary ? messages.findIndex((message) => message.id === boundary) : -1
+    const visible =
+      position === -1 ? messages : messages.filter((message, index) => index < position || inputs.has(message.id))
+    const rows = reduceSessionRows(visible, inputs)
     partitionPending(rows, pendingPermissions())
-    const position = rows.findIndex((row) => row.type === "message" && inputs.has(row.messageID))
+    const pendingPosition = rows.findIndex((row) => row.type === "message" && inputs.has(row.messageID))
     rows.splice(
-      position === -1 ? rows.length : position,
+      pendingPosition === -1 ? rows.length : pendingPosition,
       0,
       ...data.session.compaction
         .list(sessionID())
@@ -188,12 +191,13 @@ export function createSessionRows(sessionID: Accessor<string>) {
     data: {
       sessionID: string
       inputID: string
-      input: { type: "user" } | { type: "synthetic"; data: { description?: string } }
+      input: { type: "user" } | { type: "synthetic"; promptID?: string; data: { description?: string } }
     }
   }) => {
     if (
       event.data.sessionID === sessionID() &&
-      (event.data.input.type === "user" || event.data.input.data.description?.trim())
+      (event.data.input.type === "user" ||
+        (event.data.input.promptID === undefined && event.data.input.data.description?.trim()))
     )
       appendMessage(event.data.inputID)
   }

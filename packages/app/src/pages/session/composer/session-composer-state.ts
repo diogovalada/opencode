@@ -1,4 +1,4 @@
-import { createMemo } from "solid-js"
+import { createEffect, createMemo } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { PermissionRequest, QuestionRequest } from "@opencode-ai/sdk/v2"
 import { useParams } from "@solidjs/router"
@@ -7,6 +7,7 @@ import { useLanguage } from "@/context/language"
 import { usePermission } from "@/context/permission"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
+import { replySessionPermission } from "@/context/session-v2-requests"
 import { sessionPermissionRequest, sessionQuestionRequest } from "./session-request-tree"
 
 const idle = { type: "idle" as const }
@@ -18,24 +19,44 @@ export function createSessionComposerController() {
   const language = useLanguage()
   const permission = usePermission()
 
+  const [store, setStore] = createStore({
+    responding: undefined as string | undefined,
+    autoResponseFailed: undefined as string | undefined,
+  })
+
   const questionRequest = createMemo((): QuestionRequest | undefined => {
     return sessionQuestionRequest(sync().data.session, sync().data.question, params.id)
   })
 
+  const rawPermissionRequest = createMemo((): PermissionRequest | undefined => {
+    return sessionPermissionRequest(sync().data.session, sync().data.permission, params.id)
+  })
+
+  createEffect(() => {
+    const request = rawPermissionRequest()
+    if (!request || store.autoResponseFailed === request.id) return
+    if (!permission.autoResponds(request, sdk().directory)) return
+    void permission
+      .respondAutomatically(request, sdk().directory, () => replySessionPermission(sdk(), request, "once"))
+      ?.catch((err: unknown) => {
+        setStore("autoResponseFailed", request.id)
+        const description = err instanceof Error ? err.message : String(err)
+        showToast({ title: language.t("common.requestFailed"), description })
+      })
+  })
+
   const permissionRequest = createMemo((): PermissionRequest | undefined => {
-    return sessionPermissionRequest(sync().data.session, sync().data.permission, params.id, (item) => {
-      return !permission.autoResponds(item, sdk().directory)
-    })
+    const request = rawPermissionRequest()
+    if (!request) return
+    if (store.autoResponseFailed === request.id) return request
+    if (permission.autoResponds(request, sdk().directory)) return
+    return request
   })
 
   const blocked = createMemo(() => {
     const id = params.id
     if (!id) return false
     return !!permissionRequest() || !!questionRequest()
-  })
-
-  const [store, setStore] = createStore({
-    responding: undefined as string | undefined,
   })
 
   const permissionResponding = createMemo(() => {
@@ -50,8 +71,7 @@ export function createSessionComposerController() {
     if (store.responding === perm.id) return
 
     setStore("responding", perm.id)
-    sdk()
-      .client.permission.respond({ sessionID: perm.sessionID, permissionID: perm.id, response })
+    replySessionPermission(sdk(), perm, response)
       .catch((err: unknown) => {
         const description = err instanceof Error ? err.message : String(err)
         showToast({ title: language.t("common.requestFailed"), description })

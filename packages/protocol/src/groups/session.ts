@@ -295,6 +295,11 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
           id: SessionMessage.ID.pipe(Schema.optional),
           ...PromptInput.Prompt.fields,
           metadata: SessionPending.UserData.fields.metadata,
+          selection: SessionPending.UserData.fields.selection,
+          synthetic: Schema.Struct({
+            id: SessionMessage.ID.pipe(Schema.optional),
+            ...SessionPending.SyntheticData.fields,
+          }).pipe(Schema.optional),
           delivery: SessionPending.Delivery.pipe(Schema.optional),
           resume: Schema.Boolean.pipe(Schema.optional),
         }),
@@ -306,7 +311,8 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
           OpenApi.annotations({
             identifier: "v2.session.prompt",
             summary: "Send message",
-            description: "Durably admit one session input and schedule agent-loop execution unless resume is false.",
+            description:
+              "Durably admit a prompt with optional preceding synthetic context and schedule agent-loop execution unless resume is false.",
           }),
         ),
     )
@@ -460,7 +466,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
       HttpApiEndpoint.post("session.revert.commit", "/api/session/:sessionID/revert/commit", {
         params: { sessionID: Session.ID },
         success: HttpApiSchema.NoContent,
-        error: [SessionNotFoundError, SessionBusyError],
+        error: [SessionNotFoundError, MessageNotFoundError, SessionBusyError],
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(
@@ -485,7 +491,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
     .add(
       HttpApiEndpoint.get("session.pending.list", "/api/session/:sessionID/pending", {
         params: { sessionID: Session.ID },
-        success: Schema.Struct({ data: Schema.Array(SessionPending.Info) }),
+        success: Schema.Struct({ data: SessionPending.Snapshot }),
         error: SessionNotFoundError,
       })
         .middleware(sessionLocationMiddleware)
@@ -494,7 +500,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
             identifier: "v2.session.pending.list",
             summary: "List pending session work",
             description:
-              "List durable admitted session work not yet visible in projected history, ordered by admission. Includes unpromoted user and synthetic inputs and unhandled compaction barriers. The runner owns consumption; items disappear once promoted or handled.",
+              "List durable admitted session work not yet visible in projected history, ordered by current execution order. Includes unpromoted user and synthetic inputs and unhandled compaction barriers. The runner owns consumption; items disappear once promoted or handled.",
           }),
         ),
     )
@@ -502,7 +508,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
       HttpApiEndpoint.patch("session.pending.update", "/api/session/:sessionID/pending/:messageID", {
         params: { sessionID: Session.ID, messageID: SessionMessage.ID },
         payload: SessionPending.Update,
-        success: Schema.Struct({ data: Schema.Array(SessionPending.Info) }),
+        success: Schema.Struct({ data: SessionPending.Snapshot }),
         error: [SessionNotFoundError, MessageNotFoundError],
       })
         .middleware(sessionLocationMiddleware)
@@ -518,7 +524,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
     .add(
       HttpApiEndpoint.delete("session.pending.remove", "/api/session/:sessionID/pending/:messageID", {
         params: { sessionID: Session.ID, messageID: SessionMessage.ID },
-        success: Schema.Struct({ data: Schema.Array(SessionPending.Info) }),
+        success: Schema.Struct({ data: SessionPending.Snapshot }),
         error: [SessionNotFoundError, MessageNotFoundError],
       })
         .middleware(sessionLocationMiddleware)
@@ -535,7 +541,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
       HttpApiEndpoint.post("session.pending.reorder", "/api/session/:sessionID/pending/reorder", {
         params: { sessionID: Session.ID },
         payload: Schema.Struct({ ids: SessionPending.Order }),
-        success: Schema.Struct({ data: Schema.Array(SessionPending.Info) }),
+        success: Schema.Struct({ data: SessionPending.Snapshot }),
         error: [ConflictError, SessionNotFoundError],
       })
         .middleware(sessionLocationMiddleware)
@@ -545,6 +551,21 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
             summary: "Reorder pending session inputs",
             description:
               "Replace the mutable pending order with the supplied complete ID list. Items may move only within their current delivery lane.",
+          }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.pending.resume", "/api/session/:sessionID/pending/resume", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ data: SessionPending.Snapshot }),
+        error: [SessionNotFoundError, SessionBusyError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.pending.resume",
+            summary: "Resume pending session work",
+            description: "Clear the durable pending pause and schedule the session runner.",
           }),
         ),
     )
@@ -629,7 +650,8 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
           OpenApi.annotations({
             identifier: "v2.session.interrupt",
             summary: "Interrupt session execution",
-            description: "Interrupt active execution owned by this OpenCode process. Idle interruption is a no-op.",
+            description:
+              "Interrupt active execution owned by this OpenCode process. If the Session exists, also pause pending delivery. Idle or unknown execution interruption is a no-op.",
           }),
         ),
     )

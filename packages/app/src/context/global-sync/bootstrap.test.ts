@@ -1,12 +1,20 @@
 import { describe, expect, test } from "bun:test"
 import { createStore } from "solid-js/store"
 import { QueryClient } from "@tanstack/solid-query"
-import type { Config, OpencodeClient, Project, Session } from "@opencode-ai/sdk/v2/client"
+import type {
+  Config,
+  OpencodeClient,
+  PermissionRequest,
+  Project,
+  QuestionRequest,
+  Session,
+} from "@opencode-ai/sdk/v2/client"
 import type { NormalizedProviderListResponse } from "@opencode-ai/session-ui/context"
 import { bootstrapDirectory, loadPathQuery, loadProvidersQuery } from "./bootstrap"
 import type { State, VcsCache } from "./types"
 import { createServerSession } from "../server-session"
 import { ServerScope } from "@/utils/server-scope"
+import { projectSessionV2PermissionRequest, projectSessionV2QuestionRequest } from "../session-v2-requests"
 
 const provider = { all: new Map(), connected: [], default: {} } satisfies NormalizedProviderListResponse
 
@@ -156,6 +164,83 @@ describe("bootstrapDirectory", () => {
 
     expect(session.data.session_status["ses_busy"]?.type).toBe("busy")
     expect(session.data.session_status[stale.id]).toBeUndefined()
+  })
+
+  test("preserves V2 requests when legacy request snapshots are replaced", async () => {
+    const [store, setStore] = directoryState()
+    const sessionID = "ses_mixed"
+    const info = {
+      id: sessionID,
+      slug: sessionID,
+      projectID: "project",
+      directory: "/project",
+      title: "mixed",
+      version: "1",
+      time: { created: 1, updated: 1 },
+    } satisfies Session
+    const legacyPermission = {
+      id: "per_v1",
+      sessionID,
+      permission: "bash",
+      patterns: ["pwd"],
+      always: [],
+      metadata: {},
+    } satisfies PermissionRequest
+    const legacyQuestion = { id: "que_v1", sessionID, questions: [] } satisfies QuestionRequest
+    const v2Permission = projectSessionV2PermissionRequest({
+      id: "per_v2",
+      sessionID,
+      action: "read",
+      resources: ["README.md"],
+    })
+    const v2Question = projectSessionV2QuestionRequest({ id: "que_v2", sessionID, questions: [] })
+    const serverSession = createServerSession({} as OpencodeClient)
+    serverSession.remember(info)
+    serverSession.set("permission", sessionID, [v2Permission])
+    serverSession.set("question", sessionID, [v2Question])
+
+    await bootstrapDirectory({
+      directory: "/project",
+      scope: ServerScope.local,
+      mcp: false,
+      global: {
+        config: {} satisfies Config,
+        path: { state: "", config: "", worktree: "/project", directory: "/project", home: "/home" },
+        project: [{ id: "project", worktree: "/project" } as Project],
+        provider,
+      },
+      sdk: {
+        app: { agents: async () => ({ data: [] }) },
+        config: { get: async () => ({ data: {} }) },
+        session: { status: async () => ({ data: {} }) },
+        vcs: { get: async () => ({ data: undefined }) },
+        command: { list: async () => ({ data: [] }) },
+        permission: { list: async () => ({ data: [legacyPermission] }) },
+        question: { list: async () => ({ data: [legacyQuestion] }) },
+        v2: { reference: { list: async () => ({ data: { data: [] } }) } },
+        mcp: { status: async () => ({ data: {} }) },
+        provider: { list: async () => ({ data: { all: [], connected: [], default: {} } }) },
+      } as unknown as OpencodeClient,
+      store,
+      setStore,
+      vcsCache: { setStore() {} } as unknown as VcsCache,
+      loadSessions() {},
+      translate: (key) => key,
+      queryClient: new QueryClient(),
+      session: serverSession,
+    })
+
+    const deadline = Date.now() + 500
+    while (
+      (!serverSession.data.permission[sessionID]?.some((item) => item.id === legacyPermission.id) ||
+        !serverSession.data.question[sessionID]?.some((item) => item.id === legacyQuestion.id)) &&
+      Date.now() < deadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+
+    expect(serverSession.data.permission[sessionID]?.map((item) => item.id)).toEqual(["per_v1", "per_v2"])
+    expect(serverSession.data.question[sessionID]?.map((item) => item.id)).toEqual(["que_v1", "que_v2"])
   })
 })
 

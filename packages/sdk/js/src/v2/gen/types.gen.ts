@@ -24,7 +24,11 @@ export type Event =
   | EventSessionUsageUpdated
   | EventSessionForked
   | EventSessionInputPromoted
+  | EventSessionPendingPauseChanged
   | EventSessionInputAdmitted
+  | EventSessionInputUpdated
+  | EventSessionInputRemoved
+  | EventSessionInputReordered
   | EventSessionExecutionStarted
   | EventSessionExecutionSucceeded
   | EventSessionExecutionFailed
@@ -598,24 +602,6 @@ export type Part =
   | RetryPart
   | CompactionPart
 
-export type Shell = {
-  id: string
-  status: "running" | "exited" | "timeout" | "killed"
-  command: string
-  cwd: string
-  shell: string
-  file: string
-  pid?: number
-  exit?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
-  metadata: {
-    [key: string]: unknown
-  }
-  time: {
-    started: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
-    completed?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
-  }
-}
-
 export type Pty = {
   id: string
   title: string
@@ -843,11 +829,45 @@ export type GlobalEvent = {
       }
     | {
         id: string
+        type: "session.pending.pause_changed"
+        properties: {
+          sessionID: string
+          paused: boolean
+        }
+      }
+    | {
+        id: string
         type: "session.input.admitted"
         properties: {
           sessionID: string
           inputID: string
           input: SessionPendingMessage
+        }
+      }
+    | {
+        id: string
+        type: "session.input.updated"
+        properties: {
+          sessionID: string
+          inputID: string
+          text?: string
+          delivery?: "steer" | "queue"
+        }
+      }
+    | {
+        id: string
+        type: "session.input.removed"
+        properties: {
+          sessionID: string
+          inputID: string
+        }
+      }
+    | {
+        id: string
+        type: "session.input.reordered"
+        properties: {
+          sessionID: string
+          inputIDs: SessionPendingOrder
         }
       }
     | {
@@ -917,7 +937,7 @@ export type GlobalEvent = {
         type: "session.shell.started"
         properties: {
           sessionID: string
-          shell: Shell
+          shell: ShellInfo
         }
       }
     | {
@@ -925,7 +945,7 @@ export type GlobalEvent = {
         type: "session.shell.ended"
         properties: {
           sessionID: string
-          shell: Shell
+          shell: ShellInfo
           output: {
             output: string
             cursor: number
@@ -1193,6 +1213,7 @@ export type GlobalEvent = {
         properties: {
           sessionID: string
           to: string
+          pendingFromSeq: number
         }
       }
     | {
@@ -1358,7 +1379,7 @@ export type GlobalEvent = {
         id: string
         type: "shell.created"
         properties: {
-          info: Shell
+          info: ShellInfo
         }
       }
     | {
@@ -1366,7 +1387,7 @@ export type GlobalEvent = {
         type: "shell.exited"
         properties: {
           id: string
-          exit?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+          exit?: number
           status: "running" | "exited" | "timeout" | "killed"
         }
       }
@@ -1693,7 +1714,11 @@ export type GlobalEvent = {
     | SyncEventSessionRenamed
     | SyncEventSessionForked
     | SyncEventSessionInputPromoted
+    | SyncEventSessionPendingPauseChanged
     | SyncEventSessionInputAdmitted
+    | SyncEventSessionInputUpdated
+    | SyncEventSessionInputRemoved
+    | SyncEventSessionInputReordered
     | SyncEventSessionExecutionStarted
     | SyncEventSessionExecutionSucceeded
     | SyncEventSessionExecutionFailed
@@ -2890,24 +2915,6 @@ export type InstructionEntryValueTooLargeError = {
   message: string
 }
 
-export type Shell1 = {
-  id: string
-  status: "running" | "exited" | "timeout" | "killed"
-  command: string
-  cwd: string
-  shell: string
-  file: string
-  pid?: number
-  exit?: number | "NaN" | "Infinity" | "-Infinity"
-  metadata: {
-    [key: string]: unknown
-  }
-  time: {
-    started: number | "NaN" | "Infinity" | "-Infinity"
-    completed?: number | "NaN" | "Infinity" | "-Infinity"
-  }
-}
-
 export type SessionLogItem = SessionEventDurable | EventLogSynced
 
 export type SessionLogItemStream = string
@@ -3031,7 +3038,11 @@ export type V2Event =
   | SessionUsageUpdated
   | SessionForked
   | SessionInputPromoted
+  | SessionPendingPauseChanged
   | SessionInputAdmitted
+  | SessionInputUpdated
+  | SessionInputRemoved
+  | SessionInputReordered
   | SessionExecutionStarted
   | SessionExecutionSucceeded
   | SessionExecutionFailed
@@ -3065,7 +3076,7 @@ export type V2Event =
   | SessionCompactionFailed
   | SessionRevertStaged
   | SessionRevertCleared
-  | SessionRevertCommitted
+  | SessionRevertCommitted1
   | MessagePartDelta
   | SessionDiff
   | SessionError
@@ -3152,24 +3163,6 @@ export type VcsFileStatus2 = {
 
 export type EffectHttpApiErrorForbidden = {
   _tag: "Forbidden"
-}
-
-export type Shell2 = {
-  id: string
-  status: "running" | "exited" | "timeout" | "killed"
-  command: string
-  cwd: string
-  shell: string
-  file: string
-  pid?: number
-  exit?: number | "NaN" | "Infinity" | "-Infinity"
-  metadata: {
-    [key: string]: unknown
-  }
-  time: {
-    started: number | "NaN" | "Infinity" | "-Infinity"
-    completed?: number | "NaN" | "Infinity" | "-Infinity"
-  }
 }
 
 export type EventTuiPromptAppend2 = {
@@ -3362,6 +3355,11 @@ export type PromptAgentAttachment = {
   mention?: PromptMention
 }
 
+export type SessionPendingSelection = {
+  agent?: string
+  model?: ModelRef
+}
+
 export type SessionPendingUserData = {
   text: string
   files?: Array<PromptFileAttachment>
@@ -3369,6 +3367,7 @@ export type SessionPendingUserData = {
   metadata?: {
     [key: string]: unknown
   }
+  selection?: SessionPendingSelection
 }
 
 export type SessionPendingUserMessage = {
@@ -3389,13 +3388,34 @@ export type SessionPendingSyntheticMessage = {
   type: "synthetic"
   data: SessionPendingSyntheticData
   delivery: "steer" | "queue"
+  promptID?: string
 }
 
 export type SessionPendingMessage = SessionPendingUserMessage | SessionPendingSyntheticMessage
 
+export type SessionPendingOrder = Array<string>
+
 export type SessionStructuredError = {
   type: string
   message: string
+}
+
+export type ShellInfo = {
+  id: string
+  status: "running" | "exited" | "timeout" | "killed"
+  command: string
+  cwd: string
+  shell: string
+  file: string
+  pid?: number
+  exit?: number
+  metadata: {
+    [key: string]: unknown
+  }
+  time: {
+    started: number
+    completed?: number
+  }
 }
 
 export type SessionMessageProviderState = {
@@ -3825,6 +3845,21 @@ export type SyncEventSessionInputPromoted = {
   }
 }
 
+export type SyncEventSessionPendingPauseChanged = {
+  type: "sync"
+  id: string
+  syncEvent: {
+    type: "session.pending.pause_changed.1"
+    id: string
+    seq: number
+    aggregateID: string
+    data: {
+      sessionID: string
+      paused: boolean
+    }
+  }
+}
+
 export type SyncEventSessionInputAdmitted = {
   type: "sync"
   id: string
@@ -3837,6 +3872,53 @@ export type SyncEventSessionInputAdmitted = {
       sessionID: string
       inputID: string
       input: SessionPendingMessage
+    }
+  }
+}
+
+export type SyncEventSessionInputUpdated = {
+  type: "sync"
+  id: string
+  syncEvent: {
+    type: "session.input.updated.1"
+    id: string
+    seq: number
+    aggregateID: string
+    data: {
+      sessionID: string
+      inputID: string
+      text?: string
+      delivery?: "steer" | "queue"
+    }
+  }
+}
+
+export type SyncEventSessionInputRemoved = {
+  type: "sync"
+  id: string
+  syncEvent: {
+    type: "session.input.removed.1"
+    id: string
+    seq: number
+    aggregateID: string
+    data: {
+      sessionID: string
+      inputID: string
+    }
+  }
+}
+
+export type SyncEventSessionInputReordered = {
+  type: "sync"
+  id: string
+  syncEvent: {
+    type: "session.input.reordered.1"
+    id: string
+    seq: number
+    aggregateID: string
+    data: {
+      sessionID: string
+      inputIDs: SessionPendingOrder
     }
   }
 }
@@ -3962,7 +4044,7 @@ export type SyncEventSessionShellStarted = {
     aggregateID: string
     data: {
       sessionID: string
-      shell: Shell
+      shell: ShellInfo
     }
   }
 }
@@ -3977,7 +4059,7 @@ export type SyncEventSessionShellEnded = {
     aggregateID: string
     data: {
       sessionID: string
-      shell: Shell
+      shell: ShellInfo
       output: {
         output: string
         cursor: number
@@ -4347,13 +4429,14 @@ export type SyncEventSessionRevertCommitted = {
   type: "sync"
   id: string
   syncEvent: {
-    type: "session.revert.committed.1"
+    type: "session.revert.committed.2"
     id: string
     seq: number
     aggregateID: string
     data: {
       sessionID: string
       to: string
+      pendingFromSeq: number
     }
   }
 }
@@ -4489,6 +4572,7 @@ export type SessionPendingSynthetic = {
   type: "synthetic"
   data: SessionPendingSyntheticData
   delivery: "steer" | "queue"
+  promptID?: string
 }
 
 export type SessionPendingCompaction = {
@@ -4767,6 +4851,16 @@ export type SessionMessageInfo =
 
 export type SessionPendingInfo = SessionPendingUser | SessionPendingSynthetic | SessionPendingCompaction
 
+export type SessionPendingSnapshot = {
+  paused: boolean
+  items: Array<SessionPendingInfo>
+}
+
+export type SessionPendingUpdate = {
+  text?: string
+  delivery?: "steer" | "queue"
+}
+
 export type InstructionEntryKey = string
 
 export type InstructionEntryInfo = {
@@ -4909,6 +5003,25 @@ export type SessionInputPromoted = {
   }
 }
 
+export type SessionPendingPauseChanged = {
+  id: string
+  created: number
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.pending.pause_changed"
+  durable: {
+    aggregateID: string
+    seq: number
+    version: 1
+  }
+  location?: LocationRef
+  data: {
+    sessionID: string
+    paused: boolean
+  }
+}
+
 export type SessionInputAdmitted = {
   id: string
   created: number
@@ -4926,6 +5039,65 @@ export type SessionInputAdmitted = {
     sessionID: string
     inputID: string
     input: SessionPendingMessage
+  }
+}
+
+export type SessionInputUpdated = {
+  id: string
+  created: number
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.input.updated"
+  durable: {
+    aggregateID: string
+    seq: number
+    version: 1
+  }
+  location?: LocationRef
+  data: {
+    sessionID: string
+    inputID: string
+    text?: string
+    delivery?: "steer" | "queue"
+  }
+}
+
+export type SessionInputRemoved = {
+  id: string
+  created: number
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.input.removed"
+  durable: {
+    aggregateID: string
+    seq: number
+    version: 1
+  }
+  location?: LocationRef
+  data: {
+    sessionID: string
+    inputID: string
+  }
+}
+
+export type SessionInputReordered = {
+  id: string
+  created: number
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.input.reordered"
+  durable: {
+    aggregateID: string
+    seq: number
+    version: 1
+  }
+  location?: LocationRef
+  data: {
+    sessionID: string
+    inputIDs: SessionPendingOrder
   }
 }
 
@@ -5083,7 +5255,7 @@ export type SessionShellStarted = {
   location?: LocationRef
   data: {
     sessionID: string
-    shell: Shell1
+    shell: ShellInfo
   }
 }
 
@@ -5102,7 +5274,7 @@ export type SessionShellEnded = {
   location?: LocationRef
   data: {
     sessionID: string
-    shell: Shell1
+    shell: ShellInfo
     output: {
       output: string
       cursor: number
@@ -5566,6 +5738,26 @@ export type SessionRevertCommitted = {
   }
 }
 
+export type SessionRevertCommitted1 = {
+  id: string
+  created: number
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.revert.committed"
+  durable: {
+    aggregateID: string
+    seq: number
+    version: 2
+  }
+  location?: LocationRef
+  data: {
+    sessionID: string
+    to: string
+    pendingFromSeq: number
+  }
+}
+
 export type SessionEventDurable =
   | SessionAgentSelected
   | SessionModelSelected
@@ -5574,7 +5766,11 @@ export type SessionEventDurable =
   | SessionDeleted
   | SessionForked
   | SessionInputPromoted
+  | SessionPendingPauseChanged
   | SessionInputAdmitted
+  | SessionInputUpdated
+  | SessionInputRemoved
+  | SessionInputReordered
   | SessionExecutionStarted
   | SessionExecutionSucceeded
   | SessionExecutionFailed
@@ -5605,6 +5801,7 @@ export type SessionEventDurable =
   | SessionRevertStaged
   | SessionRevertCleared
   | SessionRevertCommitted
+  | SessionRevertCommitted1
 
 export type EventLogSynced = {
   type: "log.synced"
@@ -6461,7 +6658,7 @@ export type ShellCreated = {
   type: "shell.created"
   location?: LocationRef
   data: {
-    info: Shell1
+    info: ShellInfo
   }
 }
 
@@ -6475,7 +6672,7 @@ export type ShellExited = {
   location?: LocationRef
   data: {
     id: string
-    exit?: number | "NaN" | "Infinity" | "-Infinity"
+    exit?: number
     status: "running" | "exited" | "timeout" | "killed"
   }
 }
@@ -7201,6 +7398,15 @@ export type EventSessionInputPromoted = {
   }
 }
 
+export type EventSessionPendingPauseChanged = {
+  id: string
+  type: "session.pending.pause_changed"
+  properties: {
+    sessionID: string
+    paused: boolean
+  }
+}
+
 export type EventSessionInputAdmitted = {
   id: string
   type: "session.input.admitted"
@@ -7208,6 +7414,35 @@ export type EventSessionInputAdmitted = {
     sessionID: string
     inputID: string
     input: SessionPendingMessage
+  }
+}
+
+export type EventSessionInputUpdated = {
+  id: string
+  type: "session.input.updated"
+  properties: {
+    sessionID: string
+    inputID: string
+    text?: string
+    delivery?: "steer" | "queue"
+  }
+}
+
+export type EventSessionInputRemoved = {
+  id: string
+  type: "session.input.removed"
+  properties: {
+    sessionID: string
+    inputID: string
+  }
+}
+
+export type EventSessionInputReordered = {
+  id: string
+  type: "session.input.reordered"
+  properties: {
+    sessionID: string
+    inputIDs: SessionPendingOrder
   }
 }
 
@@ -7285,7 +7520,7 @@ export type EventSessionShellStarted = {
   type: "session.shell.started"
   properties: {
     sessionID: string
-    shell: Shell2
+    shell: ShellInfo
   }
 }
 
@@ -7294,7 +7529,7 @@ export type EventSessionShellEnded = {
   type: "session.shell.ended"
   properties: {
     sessionID: string
-    shell: Shell2
+    shell: ShellInfo
     output: {
       output: string
       cursor: number
@@ -7587,6 +7822,7 @@ export type EventSessionRevertCommitted = {
   properties: {
     sessionID: string
     to: string
+    pendingFromSeq: number
   }
 }
 
@@ -7772,7 +8008,7 @@ export type EventShellCreated = {
   id: string
   type: "shell.created"
   properties: {
-    info: Shell2
+    info: ShellInfo
   }
 }
 
@@ -7781,7 +8017,7 @@ export type EventShellExited = {
   type: "shell.exited"
   properties: {
     id: string
-    exit?: number | "NaN" | "Infinity" | "-Infinity"
+    exit?: number
     status: "running" | "exited" | "timeout" | "killed"
   }
 }
@@ -8177,24 +8413,6 @@ export type UnknownErrorV2 = {
   _tag: "UnknownError"
   message: string
   ref?: string | null
-}
-
-export type ShellV2 = {
-  id: string
-  status: "running" | "exited" | "timeout" | "killed"
-  command: string
-  cwd: string
-  shell: string
-  file: string
-  pid?: number
-  exit?: number | "NaN" | "Infinity" | "-Infinity"
-  metadata: {
-    [key: string]: unknown
-  }
-  time: {
-    started: number | "NaN" | "Infinity" | "-Infinity"
-    completed?: number | "NaN" | "Infinity" | "-Infinity"
-  }
 }
 
 export type SessionMessagesResponseV2 = {
@@ -8647,7 +8865,11 @@ export type V2EventV2 =
   | SessionDeletedV2
   | SessionForkedV2
   | SessionInputPromotedV2
+  | SessionPendingPauseChangedV2
   | SessionInputAdmittedV2
+  | SessionInputUpdatedV2
+  | SessionInputRemovedV2
+  | SessionInputReorderedV2
   | SessionExecutionStartedV2
   | SessionExecutionSucceededV2
   | SessionExecutionFailedV2
@@ -8682,6 +8904,7 @@ export type V2EventV2 =
   | SessionRevertStagedV2
   | SessionRevertClearedV2
   | SessionRevertCommittedV2
+  | SessionRevertCommitted1V2
   | FilesystemChangedV2
   | ReferenceUpdatedV2
   | PermissionV2AskedV2
@@ -8820,6 +9043,7 @@ export type SessionPendingSyntheticV2 = {
   type: "synthetic"
   data: SessionPendingSyntheticData
   delivery: "steer" | "queue"
+  promptID?: string
 }
 
 export type SessionPendingCompactionV2 = {
@@ -9005,6 +9229,8 @@ export type SessionMessageCompactionFailedV2 = {
   error: SessionStructuredError
 }
 
+export type SessionPendingOrderV2 = Array<string>
+
 /**
  * Instruction entry key (lowercase alphanumerics plus . _ -)
  */
@@ -9145,6 +9371,25 @@ export type SessionInputPromotedV2 = {
   }
 }
 
+export type SessionPendingPauseChangedV2 = {
+  id: string
+  created: number
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.pending.pause_changed"
+  durable: {
+    aggregateID: string
+    seq: number
+    version: 1
+  }
+  location?: LocationRefV2
+  data: {
+    sessionID: string
+    paused: boolean
+  }
+}
+
 export type SessionPendingUserData1 = {
   text: string
   files?: Array<PromptFileAttachment>
@@ -9152,6 +9397,7 @@ export type SessionPendingUserData1 = {
   metadata?: {
     [key: string]: unknown
   }
+  selection?: SessionPendingSelection
 }
 
 export type SessionPendingUserMessageV2 = {
@@ -9172,6 +9418,7 @@ export type SessionPendingSyntheticMessageV2 = {
   type: "synthetic"
   data: SessionPendingSyntheticData1
   delivery: "steer" | "queue"
+  promptID?: string
 }
 
 export type SessionInputAdmittedV2 = {
@@ -9191,6 +9438,65 @@ export type SessionInputAdmittedV2 = {
     sessionID: string
     inputID: string
     input: SessionPendingMessage
+  }
+}
+
+export type SessionInputUpdatedV2 = {
+  id: string
+  created: number
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.input.updated"
+  durable: {
+    aggregateID: string
+    seq: number
+    version: 1
+  }
+  location?: LocationRefV2
+  data: {
+    sessionID: string
+    inputID: string
+    text?: string
+    delivery?: "steer" | "queue"
+  }
+}
+
+export type SessionInputRemovedV2 = {
+  id: string
+  created: number
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.input.removed"
+  durable: {
+    aggregateID: string
+    seq: number
+    version: 1
+  }
+  location?: LocationRefV2
+  data: {
+    sessionID: string
+    inputID: string
+  }
+}
+
+export type SessionInputReorderedV2 = {
+  id: string
+  created: number
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.input.reordered"
+  durable: {
+    aggregateID: string
+    seq: number
+    version: 1
+  }
+  location?: LocationRefV2
+  data: {
+    sessionID: string
+    inputIDs: SessionPendingOrderV2
   }
 }
 
@@ -9333,6 +9639,24 @@ export type SessionSkillActivatedV2 = {
   }
 }
 
+export type ShellInfoV2 = {
+  id: string
+  status: "running" | "exited" | "timeout" | "killed"
+  command: string
+  cwd: string
+  shell: string
+  file: string
+  pid?: number
+  exit?: number
+  metadata: {
+    [key: string]: unknown
+  }
+  time: {
+    started: number
+    completed?: number
+  }
+}
+
 export type SessionShellStartedV2 = {
   id: string
   created: number
@@ -9348,7 +9672,7 @@ export type SessionShellStartedV2 = {
   location?: LocationRefV2
   data: {
     sessionID: string
-    shell: ShellV2
+    shell: ShellInfoV2
   }
 }
 
@@ -9367,7 +9691,7 @@ export type SessionShellEndedV2 = {
   location?: LocationRefV2
   data: {
     sessionID: string
-    shell: ShellV2
+    shell: ShellInfoV2
     output: {
       output: string
       cursor: number
@@ -9848,6 +10172,26 @@ export type SessionRevertCommittedV2 = {
   data: {
     sessionID: string
     to: string
+  }
+}
+
+export type SessionRevertCommitted1V2 = {
+  id: string
+  created: number
+  metadata?: {
+    [key: string]: unknown
+  }
+  type: "session.revert.committed"
+  durable: {
+    aggregateID: string
+    seq: number
+    version: 2
+  }
+  location?: LocationRefV2
+  data: {
+    sessionID: string
+    to: string
+    pendingFromSeq: number
   }
 }
 
@@ -10514,7 +10858,7 @@ export type ShellCreatedV2 = {
   type: "shell.created"
   location?: LocationRefV2
   data: {
-    info: ShellV2
+    info: ShellInfoV2
   }
 }
 
@@ -10528,7 +10872,7 @@ export type ShellExitedV2 = {
   location?: LocationRefV2
   data: {
     id: string
-    exit?: number | "NaN" | "Infinity" | "-Infinity"
+    exit?: number
     status: "running" | "exited" | "timeout" | "killed"
   }
 }
@@ -10984,6 +11328,24 @@ export type V2EventServerConnected = {
 export type PtyTicketConnectTokenV2 = {
   ticket: string
   expires_in: number
+}
+
+export type ShellInfo1 = {
+  id: string
+  status: "running" | "exited" | "timeout" | "killed"
+  command: string
+  cwd: string
+  shell: string
+  file: string
+  pid?: number
+  exit?: number
+  metadata: {
+    [key: string]: unknown
+  }
+  time: {
+    started: number
+    completed?: number
+  }
 }
 
 export type QuestionV2RequestV2 = {
@@ -15659,6 +16021,15 @@ export type V2SessionPromptData = {
     metadata?: {
       [key: string]: unknown
     }
+    selection?: SessionPendingSelection
+    synthetic?: {
+      id?: string | null
+      text: string
+      description?: string
+      metadata?: {
+        [key: string]: unknown
+      }
+    } | null
     delivery?: "steer" | "queue" | null
     resume?: boolean | null
   }
@@ -16075,9 +16446,9 @@ export type V2SessionRevertCommitErrors = {
    */
   401: UnauthorizedError
   /**
-   * SessionNotFoundError
+   * SessionNotFoundError | MessageNotFoundError
    */
-  404: SessionNotFoundError
+  404: MessageNotFoundError | SessionNotFoundError
   /**
    * SessionBusyError
    */
@@ -16167,11 +16538,171 @@ export type V2SessionPendingListResponses = {
    * Success
    */
   200: {
-    data: Array<SessionPendingInfo>
+    data: SessionPendingSnapshot
   }
 }
 
 export type V2SessionPendingListResponse = V2SessionPendingListResponses[keyof V2SessionPendingListResponses]
+
+export type V2SessionPendingRemoveData = {
+  body?: never
+  path: {
+    sessionID: string
+    messageID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/pending/{messageID}"
+}
+
+export type V2SessionPendingRemoveErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestErrorV2
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError | MessageNotFoundError
+   */
+  404: MessageNotFoundError | SessionNotFoundError
+}
+
+export type V2SessionPendingRemoveError = V2SessionPendingRemoveErrors[keyof V2SessionPendingRemoveErrors]
+
+export type V2SessionPendingRemoveResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: SessionPendingSnapshot
+  }
+}
+
+export type V2SessionPendingRemoveResponse = V2SessionPendingRemoveResponses[keyof V2SessionPendingRemoveResponses]
+
+export type V2SessionPendingUpdateData = {
+  body: SessionPendingUpdate
+  path: {
+    sessionID: string
+    messageID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/pending/{messageID}"
+}
+
+export type V2SessionPendingUpdateErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestErrorV2
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError | MessageNotFoundError
+   */
+  404: MessageNotFoundError | SessionNotFoundError
+}
+
+export type V2SessionPendingUpdateError = V2SessionPendingUpdateErrors[keyof V2SessionPendingUpdateErrors]
+
+export type V2SessionPendingUpdateResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: SessionPendingSnapshot
+  }
+}
+
+export type V2SessionPendingUpdateResponse = V2SessionPendingUpdateResponses[keyof V2SessionPendingUpdateResponses]
+
+export type V2SessionPendingReorderData = {
+  body: {
+    ids: SessionPendingOrderV2
+  }
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/pending/reorder"
+}
+
+export type V2SessionPendingReorderErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestErrorV2
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError
+   */
+  404: SessionNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictErrorV2
+}
+
+export type V2SessionPendingReorderError = V2SessionPendingReorderErrors[keyof V2SessionPendingReorderErrors]
+
+export type V2SessionPendingReorderResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: SessionPendingSnapshot
+  }
+}
+
+export type V2SessionPendingReorderResponse = V2SessionPendingReorderResponses[keyof V2SessionPendingReorderResponses]
+
+export type V2SessionPendingResumeData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/pending/resume"
+}
+
+export type V2SessionPendingResumeErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestErrorV2
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError
+   */
+  404: SessionNotFoundError
+  /**
+   * SessionBusyError
+   */
+  409: SessionBusyError
+}
+
+export type V2SessionPendingResumeError = V2SessionPendingResumeErrors[keyof V2SessionPendingResumeErrors]
+
+export type V2SessionPendingResumeResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: SessionPendingSnapshot
+  }
+}
+
+export type V2SessionPendingResumeResponse = V2SessionPendingResumeResponses[keyof V2SessionPendingResumeResponses]
 
 export type V2SessionInstructionsEntryListData = {
   body?: never
@@ -18318,7 +18849,7 @@ export type V2ShellListResponses = {
    */
   200: {
     location: LocationInfoV2
-    data: Array<ShellV2>
+    data: Array<ShellInfo1>
   }
 }
 
@@ -18362,7 +18893,7 @@ export type V2ShellCreateResponses = {
    */
   200: {
     location: LocationInfoV2
-    data: ShellV2
+    data: ShellInfo1
   }
 }
 
@@ -18445,7 +18976,7 @@ export type V2ShellGetResponses = {
    */
   200: {
     location: LocationInfoV2
-    data: ShellV2
+    data: ShellInfo1
   }
 }
 
@@ -18490,7 +19021,7 @@ export type V2ShellTimeoutResponses = {
    */
   200: {
     location: LocationInfoV2
-    data: ShellV2
+    data: ShellInfo1
   }
 }
 

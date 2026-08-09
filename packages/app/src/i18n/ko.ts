@@ -481,6 +481,8 @@ export const dict = {
   "session.followupDock.sendNow": "지금 전송",
   "session.followupDock.edit": "편집",
   "session.followupDock.editBlockedByDraft": "대기 중인 메시지를 편집하기 전에 현재 초안을 보내거나 지우세요.",
+  "session.followupDock.paused": "후속 메시지가 일시 중지되었습니다",
+  "session.followupDock.resume": "재개",
   "session.followupDock.moveUp": "위로 이동",
   "session.followupDock.moveDown": "아래로 이동",
   "session.followupDock.editingState": "편집 중",

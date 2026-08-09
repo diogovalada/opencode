@@ -17,7 +17,7 @@ export function DialogTimeline(props: {
   })
 
   const options = createMemo((): DialogSelectOption<string>[] => {
-    const messages = data.session.message.list(props.sessionID)
+    const messages = data.session.message.history(props.sessionID)
     const result = [] as DialogSelectOption<string>[]
     for (const message of messages) {
       if (message.type !== "user") continue

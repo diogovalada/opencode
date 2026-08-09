@@ -36,6 +36,7 @@ type PromptAttachmentsCoreInput = {
   warn?: () => void
   readClipboardImage?: () => Promise<File | null>
   getPathForFile?: (file: File) => string
+  disabled?: () => boolean
 }
 
 type PromptAttachmentsInput = {
@@ -47,6 +48,7 @@ type PromptAttachmentsInput = {
   addPart: (part: ContentPart) => boolean
   readClipboardImage?: () => Promise<File | null>
   getPathForFile?: (file: File) => string
+  disabled?: () => boolean
 }
 
 export function createPromptAttachmentsCore(input: PromptAttachmentsCoreInput) {
@@ -58,7 +60,7 @@ export function createPromptAttachmentsCore(input: PromptAttachmentsCoreInput) {
   }
 
   const add = async (file: File, toast = true, target = capture()) => {
-    if (!target) return false
+    if (!target || input.disabled?.()) return false
     const mime = await attachmentMime(file)
     if (!mime) {
       if (toast) input.warn?.()
@@ -66,7 +68,7 @@ export function createPromptAttachmentsCore(input: PromptAttachmentsCoreInput) {
     }
 
     const url = await dataUrl(file, mime)
-    if (!url) return false
+    if (!url || input.disabled?.()) return false
 
     const attachment: ImageAttachmentPart = {
       type: "image",
@@ -123,6 +125,7 @@ export function createPromptAttachmentsCore(input: PromptAttachmentsCoreInput) {
     })
 
     if (files.length > 0) {
+      if (input.disabled?.()) return
       await addAttachments(files, true, target)
       return
     }
@@ -130,7 +133,7 @@ export function createPromptAttachmentsCore(input: PromptAttachmentsCoreInput) {
     const plainText = clipboardData.getData("text/plain") ?? ""
 
     // Desktop: Browser clipboard has no images and no text, try platform's native clipboard for images
-    if (input.readClipboardImage && !plainText) {
+    if (input.readClipboardImage && !plainText && !input.disabled?.()) {
       if (await addClipboardAttachment(input.readClipboardImage(), target)) return
     }
 
@@ -181,6 +184,10 @@ export function createPromptAttachments(input: PromptAttachmentsInput) {
     if (input.isDialogActive()) return
 
     event.preventDefault()
+    if (input.disabled?.()) {
+      input.setDraggingType(null)
+      return
+    }
     const hasFiles = event.dataTransfer?.types.includes("Files")
     const hasText = event.dataTransfer?.types.includes("text/plain")
     if (hasFiles) {
@@ -202,6 +209,7 @@ export function createPromptAttachments(input: PromptAttachmentsInput) {
 
     event.preventDefault()
     input.setDraggingType(null)
+    if (input.disabled?.()) return
 
     const plainText = event.dataTransfer?.getData("text/plain")
     const filePrefix = "file:"

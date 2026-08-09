@@ -11,6 +11,7 @@ import {
 
 type UserTimelineItem = Extract<TimelineItem, { readonly type: "user" }>
 type AssistantTimelineItem = Extract<TimelineItem, { readonly type: "assistant" }>
+type ShellTimelineItem = Extract<TimelineItem, { readonly type: "shell" }>
 
 const user = (id: string, text: string, created: number): UserTimelineItem => ({
   type: "user",
@@ -32,6 +33,20 @@ const assistant = (id: string, created: number, content?: readonly TimelineConte
   agent: "build",
   model: { providerID: "provider", id: "model", variant: "high" },
   tokens: { input: 10, output: 5, reasoning: 2, cache: { read: 3, write: 1 } },
+})
+
+const shell = (status: ShellTimelineItem["status"], output?: string): ShellTimelineItem => ({
+  type: "shell",
+  id: "shell_message",
+  sessionID: "ses_1",
+  created: 1,
+  completed: status === "running" ? undefined : 2,
+  shellID: "shell_process",
+  command: "printf hello",
+  status,
+  exit: status === "exited" ? 0 : undefined,
+  output,
+  truncated: false,
 })
 
 const parentPairs = (items: readonly { role: string; id: string }[]) =>
@@ -126,6 +141,62 @@ describe("session V2 timeline projection", () => {
     expect(
       parts.assistant_1?.filter((part): part is ToolPart => part.type === "tool").map((part) => part.state.status),
     ).toEqual(["pending", "running", "completed", "error"])
+  })
+
+  test("projects shell history and live updates as a legacy-compatible tool turn", () => {
+    const initial = projectSessionV2Timeline({
+      sessionID: "ses_1",
+      items: [shell("running", "hel")],
+    })
+    const initialParts = groupSessionV2Parts(initial.parts)
+
+    expect(initial.messages.map((item) => [item.id, item.role])).toEqual([
+      ["shell_message:shell:user", "user"],
+      ["shell_message:shell:assistant", "assistant"],
+    ])
+    expect(initial.messages[1]).toMatchObject({ parentID: "shell_message:shell:user" })
+    expect(initialParts["shell_message:shell:user"]).toMatchObject([
+      { type: "text", text: "The following tool was executed by the user", synthetic: true },
+    ])
+    expect(initialParts["shell_message:shell:assistant"]).toMatchObject([
+      {
+        type: "tool",
+        id: "shell_process",
+        callID: "shell_process",
+        tool: "bash",
+        state: {
+          status: "running",
+          input: { command: "printf hello" },
+          metadata: { output: "hel", shellID: "shell_process", status: "running" },
+        },
+      },
+    ])
+
+    const completed = reduceSessionV2Projection(initial, {
+      type: "timeline.updated",
+      item: shell("exited", "hello"),
+    })
+    const completedTool = completed.parts.find(
+      (part): part is ToolPart => part.type === "tool" && part.id === "shell_process",
+    )
+    expect(completed.messages.map((item) => item.id)).toEqual([
+      "shell_message:shell:user",
+      "shell_message:shell:assistant",
+    ])
+    expect(completedTool?.state).toMatchObject({
+      status: "completed",
+      input: { command: "printf hello" },
+      output: "hello",
+      metadata: { output: "hello", exit: 0, status: "exited" },
+    })
+
+    const removed = reduceSessionV2Projection(completed, {
+      type: "timeline.removed",
+      sessionID: "ses_1",
+      itemID: "shell_message",
+    })
+    expect(removed.messages).toEqual([])
+    expect(removed.parts).toEqual([])
   })
 
   test("parents one response to the latest of two coalesced steer inputs", () => {

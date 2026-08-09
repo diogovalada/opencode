@@ -1,6 +1,8 @@
 export * as SessionPending from "./session-pending.js"
 
 import { Schema } from "effect"
+import { Agent } from "./agent.js"
+import { Model } from "./model.js"
 import { optional } from "./schema.js"
 import { Prompt } from "./prompt.js"
 import { DateTimeUtcFromMillis, NonNegativeInt } from "./schema.js"
@@ -11,10 +13,17 @@ import { SessionMessage } from "./session-message.js"
 export const Delivery = SessionDelivery.Delivery
 export type Delivery = SessionDelivery.Delivery
 
+export interface Selection extends Schema.Schema.Type<typeof Selection> {}
+export const Selection = Schema.Struct({
+  agent: Agent.ID.pipe(optional),
+  model: Model.Ref.pipe(optional),
+}).annotate({ identifier: "SessionPending.Selection" })
+
 export interface UserData extends Schema.Schema.Type<typeof UserData> {}
 export const UserData = Schema.Struct({
   ...Prompt.fields,
   metadata: Schema.Record(Schema.String, Schema.Unknown).pipe(optional),
+  selection: Selection.pipe(optional),
 }).annotate({ identifier: "SessionPending.UserData" })
 
 export interface SyntheticData extends Schema.Schema.Type<typeof SyntheticData> {}
@@ -36,6 +45,7 @@ export const SyntheticMessage = Schema.Struct({
   type: Schema.tag("synthetic"),
   data: SyntheticData,
   delivery: Delivery,
+  promptID: SessionMessage.ID.pipe(optional),
 }).annotate({ identifier: "SessionPending.SyntheticMessage" })
 
 export const Message = Schema.Union([UserMessage, SyntheticMessage]).pipe(
@@ -83,3 +93,9 @@ export const Info = Schema.Union([User, Synthetic, Compaction]).pipe(
   Schema.annotate({ identifier: "SessionPending.Info" }),
 )
 export type Info = typeof Info.Type
+
+export interface Snapshot extends Schema.Schema.Type<typeof Snapshot> {}
+export const Snapshot = Schema.Struct({
+  paused: Schema.Boolean,
+  items: Schema.Array(Info),
+}).annotate({ identifier: "SessionPending.Snapshot" })

@@ -17,6 +17,11 @@ export interface Interface {
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   /** Starts execution while idle or joins the active execution. */
   readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, SessionRunner.RunError>
+  /** Registers an execution synchronously and returns an effect that joins it. */
+  readonly prepareResume: (
+    sessionID: SessionSchema.ID,
+    options?: { readonly wakeActive?: boolean; readonly force?: boolean },
+  ) => Effect.Effect<Effect.Effect<void, SessionRunner.RunError>>
   /** Registers newly recorded work. Repeated wakeups may coalesce. */
   readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Interrupt active work owned by this process. Idle interruption is a no-op. */
@@ -109,6 +114,7 @@ export const layer = Layer.effect(
       active: coordinator.active,
       interrupt: (sessionID) => coordinator.interrupt(sessionID, "user"),
       resume: coordinator.run,
+      prepareResume: coordinator.prepareRun,
       wake: coordinator.wake,
       awaitIdle: coordinator.awaitIdle,
     })
@@ -127,6 +133,7 @@ export const noopLayer = Layer.succeed(
   Service.of({
     active: Effect.succeed(new Set()),
     resume: () => Effect.void,
+    prepareResume: () => Effect.succeed(Effect.void),
     wake: () => Effect.void,
     interrupt: () => Effect.void,
     awaitIdle: () => Effect.void,

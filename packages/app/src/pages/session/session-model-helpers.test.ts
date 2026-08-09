@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
-import { resetSessionModel, restorePromptModel, syncPromptModel, syncSessionModel } from "./session-model-helpers"
+import {
+  resetSessionModel,
+  restorePromptModel,
+  syncCanonicalSessionModel,
+  syncPromptModel,
+  syncSessionModel,
+} from "./session-model-helpers"
 
 const message = (input?: { agent?: string; model?: UserMessage["model"] }) =>
   ({
@@ -31,6 +37,68 @@ describe("syncSessionModel", () => {
     expect(calls).toEqual([
       message({ model: { providerID: "anthropic", modelID: "claude-sonnet-4", variant: "high" } }),
     ])
+  })
+})
+
+describe("syncCanonicalSessionModel", () => {
+  test("restores canonical V2 session selection in the legacy model shape", () => {
+    const calls: unknown[] = []
+
+    const restored = syncCanonicalSessionModel(
+      {
+        session: {
+          restore(value) {
+            calls.push(value)
+          },
+          reset() {},
+        },
+      },
+      {
+        id: "session",
+        projectID: "project",
+        location: { directory: "/repo" },
+        title: "Session",
+        cost: 0,
+        time: { created: 1 },
+        agent: "review",
+        model: { providerID: "openai", id: "gpt-5", variant: "high" },
+      },
+    )
+
+    expect(restored).toBe(true)
+    expect(calls).toEqual([
+      {
+        sessionID: "session",
+        agent: "review",
+        model: { providerID: "openai", modelID: "gpt-5", variant: "high" },
+      },
+    ])
+  })
+
+  test("does not fabricate selection when SessionInfo is incomplete", () => {
+    const calls: unknown[] = []
+
+    const restored = syncCanonicalSessionModel(
+      {
+        session: {
+          restore(value) {
+            calls.push(value)
+          },
+          reset() {},
+        },
+      },
+      {
+        id: "session",
+        projectID: "project",
+        location: { directory: "/repo" },
+        title: "Session",
+        cost: 0,
+        time: { created: 1 },
+      },
+    )
+
+    expect(restored).toBe(false)
+    expect(calls).toEqual([])
   })
 })
 

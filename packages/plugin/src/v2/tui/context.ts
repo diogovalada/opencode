@@ -41,6 +41,7 @@ export interface Data {
     status(sessionID: string): "idle" | "running"
     readonly pending: {
       list(sessionID: string): SessionPendingInfo[]
+      paused(sessionID: string): boolean
       refresh(sessionID: string): Promise<void>
     }
     refresh(sessionID: string): Promise<void>

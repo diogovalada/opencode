@@ -603,6 +603,8 @@ export const dict = {
   "session.followupDock.sendNow": "Envoyer maintenant",
   "session.followupDock.edit": "Modifier",
   "session.followupDock.editBlockedByDraft": "Envoyez ou effacez le brouillon actuel avant de modifier un message en attente.",
+  "session.followupDock.paused": "Les suivis sont en pause",
+  "session.followupDock.resume": "Reprendre",
   "session.followupDock.moveUp": "Déplacer vers le haut",
   "session.followupDock.moveDown": "Déplacer vers le bas",
   "session.followupDock.editingState": "Modification",

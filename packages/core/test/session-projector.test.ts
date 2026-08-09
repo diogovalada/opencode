@@ -30,6 +30,8 @@ import {
 } from "@opencode-ai/core/session/sql"
 import { testEffect } from "./lib/effect"
 import { Snapshot } from "@opencode-ai/core/snapshot"
+import { Instructions } from "@opencode-ai/core/instructions"
+import { InstructionState } from "@opencode-ai/core/session/instruction-state"
 
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([Database.node, EventV2.node, SessionProjector.node])))
 const sessionsLayer = AppNodeBuilder.build(SessionV2.node, [[SessionExecution.node, SessionExecution.noopLayer]])
@@ -57,6 +59,21 @@ const assistantRow = (
 }
 
 describe("SessionProjector", () => {
+  it.effect("rolls back a pending pause event when the session no longer exists", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const events = yield* EventV2.Service
+      const missing = SessionV2.ID.make("ses_deleted_before_pause")
+
+      const defect = yield* events
+        .publish(SessionEvent.PendingPauseChanged, { sessionID: missing, paused: true })
+        .pipe(Effect.catchDefect(Effect.succeed))
+
+      expect(defect).toBeInstanceOf(Error)
+      expect(yield* db.select().from(EventTable).where(eq(EventTable.aggregate_id, missing)).all()).toEqual([])
+    }),
+  )
+
   it.effect("does not settle a pending manual compaction on an auto failure", () =>
     Effect.gen(function* () {
       const db = (yield* Database.Service).db
@@ -229,13 +246,31 @@ describe("SessionProjector", () => {
         sessionID,
         revert: { messageID: boundary, files: [] },
       })
+      const preservedPending = SessionMessage.ID.make("msg_pending_before_boundary")
+      const discardedPending = SessionMessage.ID.make("msg_pending_after_boundary")
+      yield* SessionPending.projectAdmitted(db, {
+        admittedSeq: 2,
+        id: preservedPending,
+        sessionID,
+        input: { type: "user", data: { text: "preserve" }, delivery: "queue" },
+        timeCreated: created,
+      })
+      yield* SessionPending.projectAdmitted(db, {
+        admittedSeq: 10,
+        id: discardedPending,
+        sessionID,
+        input: { type: "user", data: { text: "discard" }, delivery: "queue" },
+        timeCreated: created,
+      })
       yield* events.publish(SessionEvent.RevertEvent.Committed, {
         sessionID,
         to: boundary,
+        pendingFromSeq: 10,
       })
       expect(
         (yield* db.select({ id: SessionMessageTable.id }).from(SessionMessageTable).all()).map((row) => row.id),
       ).toEqual([earlier])
+      expect((yield* SessionPending.list(db, sessionID)).map((item) => item.id)).toEqual([preservedPending])
       expect(yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get()).toMatchObject({
         cost: Money.USD.make(1.25),
         tokens_input: 10,
@@ -246,6 +281,39 @@ describe("SessionProjector", () => {
       })
       // A committed revert resets the fold cache so the next boundary establishes a new epoch.
       expect(yield* db.select().from(InstructionStateTable).get().pipe(Effect.orDie)).toBeUndefined()
+
+      const legacyBoundary = SessionMessage.ID.make("msg_legacy_boundary")
+      const legacyLater = SessionMessage.ID.make("msg_legacy_later")
+      const legacyPending = SessionMessage.ID.make("msg_legacy_pending")
+      yield* db
+        .insert(SessionMessageTable)
+        .values([assistantRow(legacyBoundary, 3), assistantRow(legacyLater, 4)])
+        .run()
+      yield* SessionPending.projectAdmitted(db, {
+        admittedSeq: 20,
+        id: legacyPending,
+        sessionID,
+        input: { type: "user", data: { text: "legacy pending" }, delivery: "queue" },
+        timeCreated: created,
+      })
+      yield* events.publish(SessionEvent.InstructionsUpdated, {
+        sessionID,
+        delta: { "test/context": Instructions.hash("legacy context") },
+      })
+
+      yield* events.publish(SessionEvent.RevertEvent.CommittedV1, {
+        sessionID,
+        to: legacyBoundary,
+      })
+
+      expect(
+        (yield* db.select({ id: SessionMessageTable.id }).from(SessionMessageTable).all()).map((row) => row.id),
+      ).toEqual([earlier])
+      expect((yield* SessionPending.list(db, sessionID)).map((item) => item.id)).toEqual([
+        preservedPending,
+        legacyPending,
+      ])
+      expect(yield* InstructionState.rebuild(db, sessionID)).toBeUndefined()
     }),
   )
 

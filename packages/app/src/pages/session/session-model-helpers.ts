@@ -1,9 +1,16 @@
 import type { UserMessage } from "@opencode-ai/sdk/v2"
+import type { AppSession } from "@/context/backend"
+
+type SessionModelState = {
+  readonly sessionID: string
+  readonly agent: string
+  readonly model: UserMessage["model"]
+}
 
 type Local = {
   session: {
     reset(): void
-    restore(msg: UserMessage): void
+    restore(msg: SessionModelState): void
   }
 }
 
@@ -31,6 +38,20 @@ export const resetSessionModel = (local: Local) => {
 
 export const syncSessionModel = (local: Local, msg: UserMessage) => {
   local.session.restore(msg)
+}
+
+export const syncCanonicalSessionModel = (local: Local, session: AppSession) => {
+  if (!session.agent || !session.model) return false
+  local.session.restore({
+    sessionID: session.id,
+    agent: session.agent,
+    model: {
+      providerID: session.model.providerID,
+      modelID: session.model.id,
+      variant: session.model.variant,
+    },
+  })
+  return true
 }
 
 export const syncPromptModel = (local: ModelSelection, prompt: PromptState) => {

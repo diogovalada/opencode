@@ -1094,7 +1094,68 @@ const scenarios: Scenario[] = [
       path: route("/api/session/{sessionID}/pending", { sessionID: ctx.state.id }),
       headers: ctx.headers(),
     }))
-    .json(200, data(array)),
+    .json(
+      200,
+      data((value) => {
+        object(value)
+        boolean(value.paused)
+        array(value.items)
+      }),
+    ),
+  http.protected
+    .patch("/api/session/{sessionID}/pending/{messageID}", "v2.session.pending.update")
+    .seeded((ctx) => ctx.session({ title: "Pending update owner" }))
+    .at((ctx) => ({
+      path: route("/api/session/{sessionID}/pending/{messageID}", {
+        sessionID: ctx.state.id,
+        messageID: "msg_httpapi_missing",
+      }),
+      headers: { ...ctx.headers(), "content-type": "application/json" },
+      body: { text: "updated" },
+    }))
+    .json(404, object, "status"),
+  http.protected
+    .delete("/api/session/{sessionID}/pending/{messageID}", "v2.session.pending.remove")
+    .seeded((ctx) => ctx.session({ title: "Pending remove owner" }))
+    .at((ctx) => ({
+      path: route("/api/session/{sessionID}/pending/{messageID}", {
+        sessionID: ctx.state.id,
+        messageID: "msg_httpapi_missing",
+      }),
+      headers: ctx.headers(),
+    }))
+    .json(404, object, "status"),
+  http.protected
+    .post("/api/session/{sessionID}/pending/reorder", "v2.session.pending.reorder")
+    .seeded((ctx) => ctx.session({ title: "Pending reorder owner" }))
+    .at((ctx) => ({
+      path: route("/api/session/{sessionID}/pending/reorder", { sessionID: ctx.state.id }),
+      headers: { ...ctx.headers(), "content-type": "application/json" },
+      body: { ids: [] },
+    }))
+    .json(
+      200,
+      data((value) => {
+        object(value)
+        boolean(value.paused)
+        array(value.items)
+      }),
+    ),
+  http.protected
+    .post("/api/session/{sessionID}/pending/resume", "v2.session.pending.resume")
+    .seeded((ctx) => ctx.session({ title: "Pending resume owner" }))
+    .at((ctx) => ({
+      path: route("/api/session/{sessionID}/pending/resume", { sessionID: ctx.state.id }),
+      headers: ctx.headers(),
+    }))
+    .json(
+      200,
+      data((value) => {
+        object(value)
+        boolean(value.paused)
+        array(value.items)
+      }),
+    ),
   http.protected
     .post("/api/session/{sessionID}/revert/stage", "v2.session.revert.stage")
     .at((ctx) => ({

@@ -241,11 +241,21 @@ const compactionEventType = EventV2.versionedType(
   SessionEvent.Compaction.Ended.durable.version,
 )
 const movedEventType = EventV2.versionedType(SessionEvent.Moved.type, SessionEvent.Moved.durable.version)
+const revertedEventTypeV1 = EventV2.versionedType(
+  SessionEvent.RevertEvent.CommittedV1.type,
+  SessionEvent.RevertEvent.CommittedV1.durable.version,
+)
 const revertedEventType = EventV2.versionedType(
   SessionEvent.RevertEvent.Committed.type,
   SessionEvent.RevertEvent.Committed.durable.version,
 )
-const relevantEventTypes = [instructionEventType, compactionEventType, movedEventType, revertedEventType]
+const relevantEventTypes = [
+  instructionEventType,
+  compactionEventType,
+  movedEventType,
+  revertedEventTypeV1,
+  revertedEventType,
+]
 
 type InstructionEventRow = typeof EventTable.$inferSelect
 
@@ -323,7 +333,8 @@ function fold(rows: ReadonlyArray<InstructionEventRow>) {
       }
     | undefined
   >((state, row) => {
-    if (row.type === movedEventType || row.type === revertedEventType) return undefined
+    if (row.type === movedEventType || row.type === revertedEventTypeV1 || row.type === revertedEventType)
+      return undefined
     if (row.type === compactionEventType)
       return state
         ? { epochStart: row.seq, throughSeq: row.seq, initial: state.current, current: state.current }

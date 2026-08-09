@@ -213,6 +213,91 @@ describe("EventV2", () => {
     }),
   )
 
+  it.effect("publishes a durable batch with contiguous sequence numbers", () =>
+    Effect.gen(function* () {
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const aggregateID = EventV2.ID.create()
+
+      const published = yield* events.publishAll([
+        { definition: SyncMessage, data: { id: aggregateID, text: "first" } },
+        { definition: SyncMessage, data: { id: aggregateID, text: "second" } },
+      ])
+
+      expect(published.map((event) => Number(event.durable?.seq))).toEqual([0, 1])
+      expect(
+        (yield* db.select().from(EventTable).where(eq(EventTable.aggregate_id, aggregateID)).all())
+          .map((event) => Number(event.seq))
+          .sort(),
+      ).toEqual([0, 1])
+    }),
+  )
+
+  it.effect("finishes notifying a committed durable batch when its caller is interrupted", () =>
+    Effect.gen(function* () {
+      const events = yield* EventV2.Service
+      const aggregateID = EventV2.ID.create()
+      const firstObserved = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const observed: string[] = []
+      yield* events.listen((event) => {
+        if (event.type !== SyncMessage.type) return Effect.void
+        const data = event.data as { id: string; text: string }
+        if (data.id !== aggregateID) return Effect.void
+        return Effect.sync(() => observed.push(data.text)).pipe(
+          Effect.andThen(
+            data.text === "first"
+              ? Deferred.succeed(firstObserved, undefined).pipe(Effect.andThen(Deferred.await(release)))
+              : Effect.void,
+          ),
+        )
+      })
+
+      const publishing = yield* events
+        .publishAll([
+          { definition: SyncMessage, data: { id: aggregateID, text: "first" } },
+          { definition: SyncMessage, data: { id: aggregateID, text: "second" } },
+        ])
+        .pipe(Effect.forkChild)
+      yield* Deferred.await(firstObserved)
+      const interruption = yield* Fiber.interrupt(publishing).pipe(Effect.forkChild)
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(interruption)
+
+      expect(observed).toEqual(["first", "second"])
+    }),
+  )
+
+  it.effect("rolls back every durable batch event when a later projector fails", () =>
+    Effect.gen(function* () {
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const aggregateID = EventV2.ID.create()
+      yield* db.run("CREATE TABLE IF NOT EXISTS event_batch_probe (value text NOT NULL)")
+      yield* db.run("DELETE FROM event_batch_probe")
+      yield* events.project(SyncMessage, (event) =>
+        Effect.gen(function* () {
+          yield* db.run(`INSERT INTO event_batch_probe (value) VALUES ('${event.data.text}')`).pipe(Effect.orDie)
+          if (event.data.text === "fail") yield* Effect.die("projector failed")
+        }),
+      )
+
+      const exit = yield* events
+        .publishAll([
+          { definition: SyncMessage, data: { id: aggregateID, text: "first" } },
+          { definition: SyncMessage, data: { id: aggregateID, text: "fail" } },
+        ])
+        .pipe(Effect.exit)
+
+      expect(String(exit)).toContain("projector failed")
+      expect(yield* db.all("SELECT value FROM event_batch_probe")).toEqual([])
+      expect(yield* db.select().from(EventTable).where(eq(EventTable.aggregate_id, aggregateID)).all()).toEqual([])
+      expect(
+        yield* db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, aggregateID)).all(),
+      ).toEqual([])
+    }),
+  )
+
   it.effect("commits local operational state inside a new durable event transaction", () =>
     Effect.gen(function* () {
       const events = yield* EventV2.Service

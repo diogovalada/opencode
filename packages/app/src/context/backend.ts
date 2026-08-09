@@ -160,6 +160,8 @@ export type AppSession = {
   readonly id: string
   readonly parentID?: string
   readonly projectID: string
+  readonly agent?: string
+  readonly model?: ModelRef
   readonly location: LocationRef
   readonly title: string
   readonly cost: number
@@ -311,7 +313,21 @@ export type TimelineItem =
       readonly raw?: unknown
     }
   | {
-      readonly type: "agent-switch" | "model-switch" | "synthetic" | "system" | "skill" | "shell" | "compaction"
+      readonly type: "shell"
+      readonly id: string
+      readonly sessionID: string
+      readonly created: number
+      readonly completed?: number
+      readonly shellID: string
+      readonly command: string
+      readonly status: "running" | "exited" | "timeout" | "killed"
+      readonly exit?: number | "Infinity" | "-Infinity" | "NaN"
+      readonly output?: string
+      readonly truncated?: boolean
+      readonly raw?: unknown
+    }
+  | {
+      readonly type: "agent-switch" | "model-switch" | "synthetic" | "system" | "skill" | "compaction"
       readonly id: string
       readonly sessionID: string
       readonly created: number
@@ -382,7 +398,9 @@ export type AppPermissionRequest = {
   readonly sessionID: string
   readonly action: string
   readonly resources: readonly string[]
+  readonly save?: readonly string[]
   readonly metadata?: Readonly<Record<string, unknown>>
+  readonly source?: { readonly type: "tool"; readonly messageID: string; readonly callID: string }
 }
 
 export type AppQuestion = {
@@ -400,6 +418,7 @@ export type AppQuestionRequest = {
   readonly id: string
   readonly sessionID: string
   readonly questions: readonly AppQuestion[]
+  readonly tool?: { readonly messageID: string; readonly callID: string }
 }
 
 export type AppMcpStatus =
@@ -930,6 +949,11 @@ export type PendingSessionInput = {
   readonly raw: unknown
 }
 
+export type PendingSessionSnapshot = {
+  readonly paused: boolean
+  readonly items: readonly PendingSessionInput[]
+}
+
 export type SessionLogItem = {
   readonly sequence: number
   readonly event: AppEvent | { readonly type: "unknown"; readonly raw: unknown }
@@ -973,7 +997,7 @@ export interface SessionExtrasV2Capability {
   ): Promise<PendingSessionInput>
   wait(input: { readonly sessionID: string }, options?: RequestOptions): Promise<void>
   context(input: { readonly sessionID: string }, options?: RequestOptions): Promise<readonly TimelineItem[]>
-  pending(input: { readonly sessionID: string }, options?: RequestOptions): Promise<readonly PendingSessionInput[]>
+  pending(input: { readonly sessionID: string }, options?: RequestOptions): Promise<PendingSessionSnapshot>
   updatePending(
     input: {
       readonly sessionID: string
@@ -982,15 +1006,16 @@ export interface SessionExtrasV2Capability {
       readonly delivery?: "steer" | "queue"
     },
     options?: RequestOptions,
-  ): Promise<readonly PendingSessionInput[]>
+  ): Promise<PendingSessionSnapshot>
   removePending(
     input: { readonly sessionID: string; readonly messageID: string },
     options?: RequestOptions,
-  ): Promise<readonly PendingSessionInput[]>
+  ): Promise<PendingSessionSnapshot>
   reorderPending(
     input: { readonly sessionID: string; readonly ids: readonly string[] },
     options?: RequestOptions,
-  ): Promise<readonly PendingSessionInput[]>
+  ): Promise<PendingSessionSnapshot>
+  resumePending(input: { readonly sessionID: string }, options?: RequestOptions): Promise<PendingSessionSnapshot>
   instructionEntries(
     input: { readonly sessionID: string },
     options?: RequestOptions,

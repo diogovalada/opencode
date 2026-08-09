@@ -306,6 +306,42 @@ describe("SessionV2.create", () => {
     }),
   )
 
+  it.effect("uses the initial selection when later switches fall after the fork boundary", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionV2.Service
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const initial = {
+        agent: AgentV2.ID.make("build"),
+        model: ModelV2.Ref.make({ id: ModelV2.ID.make("model-a"), providerID: ProviderV2.ID.make("provider") }),
+      }
+      const later = {
+        agent: AgentV2.ID.make("reviewer"),
+        model: ModelV2.Ref.make({ id: ModelV2.ID.make("model-b"), providerID: ProviderV2.ID.make("provider") }),
+      }
+      const parent = yield* session.create({ location, ...initial })
+      const first = yield* session.prompt({ sessionID: parent.id, text: "First", delivery: "queue", resume: false })
+      yield* SessionPending.promoteNextQueued(db, events, parent.id)
+      const second = yield* session.prompt({
+        sessionID: parent.id,
+        text: "Second",
+        delivery: "queue",
+        resume: false,
+      })
+      yield* SessionPending.promoteNextQueued(db, events, parent.id)
+      yield* session.switchAgent({ sessionID: parent.id, agent: later.agent })
+      yield* session.switchModel({ sessionID: parent.id, model: later.model })
+
+      const forked = yield* session.fork({ sessionID: parent.id, messageID: second.id })
+      const context = yield* session.context(forked.id)
+
+      expect(context).toMatchObject([{ text: "First" }])
+      expect(context[0]?.id).not.toBe(first.id)
+      expect(forked).toMatchObject(initial)
+      expect(yield* session.get(parent.id)).toMatchObject(later)
+    }),
+  )
+
   it.effect("returns the existing Session when one ID is reused with different create arguments", () =>
     Effect.gen(function* () {
       const session = yield* SessionV2.Service

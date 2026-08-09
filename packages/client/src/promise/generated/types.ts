@@ -500,6 +500,8 @@ export type VcsFileStatus = {
   status: "added" | "deleted" | "modified"
 }
 
+export type SessionPendingSelection = { agent?: string; model?: ModelRef }
+
 export type SessionMessageModelSelected = {
   id: string
   metadata?: { [x: string]: JsonValue }
@@ -594,6 +596,16 @@ export type SessionInputPromoted = {
   durable: { aggregateID: string; seq: number; version: 1 }
   location?: LocationRef
   data: { sessionID: string; inputID: string }
+}
+
+export type SessionPendingPauseChanged = {
+  id: string
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.pending.pause_changed"
+  durable: { aggregateID: string; seq: number; version: 1 }
+  location?: LocationRef
+  data: { sessionID: string; paused: boolean }
 }
 
 export type SessionInputUpdated = {
@@ -792,6 +804,16 @@ export type SessionRevertCommitted = {
   durable: { aggregateID: string; seq: number; version: 1 }
   location?: LocationRef
   data: { sessionID: string; to: string }
+}
+
+export type SessionRevertCommitted1 = {
+  id: string
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.revert.committed"
+  durable: { aggregateID: string; seq: number; version: 2 }
+  location?: LocationRef
+  data: { sessionID: string; to: string; pendingFromSeq: number }
 }
 
 export type ModelsDevRefreshed = {
@@ -1209,6 +1231,7 @@ export type SessionPendingSynthetic = {
   type: "synthetic"
   data: SessionPendingSyntheticData
   delivery: "steer" | "queue"
+  promptID?: string
 }
 
 export type SessionMessageAssistantReasoning = {
@@ -1284,6 +1307,7 @@ export type SessionPendingSyntheticMessage = {
   type: "synthetic"
   data: SessionPendingSyntheticData1
   delivery: "steer" | "queue"
+  promptID?: string
 }
 
 export type SessionInputReordered = {
@@ -1791,6 +1815,7 @@ export type SessionPendingUserData = {
   files?: Array<PromptFileAttachment>
   agents?: Array<PromptAgentAttachment>
   metadata?: { [x: string]: JsonValue }
+  selection?: SessionPendingSelection
 }
 
 export type SessionMessageUser = {
@@ -1808,6 +1833,7 @@ export type SessionPendingUserData1 = {
   files?: Array<PromptFileAttachment>
   agents?: Array<PromptAgentAttachment>
   metadata?: { [x: string]: any }
+  selection?: SessionPendingSelection
 }
 
 export type SessionMessageToolStateRunning = {
@@ -2142,6 +2168,8 @@ export type ToolStateCompleted = {
 
 export type FormInfo1 = { id: string; sessionID: string; title: string; metadata?: FormMetadata1; fields: FormFields1 }
 
+export type SessionPendingSnapshot = { paused: boolean; items: Array<SessionPendingInfo> }
+
 export type SessionInputAdmitted = {
   id: string
   created: number
@@ -2182,6 +2210,7 @@ export type SessionEventDurable =
   | SessionDeleted
   | SessionForked
   | SessionInputPromoted
+  | SessionPendingPauseChanged
   | SessionInputAdmitted
   | SessionInputUpdated
   | SessionInputRemoved
@@ -2216,6 +2245,7 @@ export type SessionEventDurable =
   | SessionRevertStaged
   | SessionRevertCleared
   | SessionRevertCommitted
+  | SessionRevertCommitted1
 
 export type SessionMessagesResponse = {
   data: Array<SessionMessageInfo>
@@ -2280,6 +2310,7 @@ export type V2Event =
   | SessionDeleted
   | SessionForked
   | SessionInputPromoted
+  | SessionPendingPauseChanged
   | SessionInputAdmitted
   | SessionInputUpdated
   | SessionInputRemoved
@@ -2318,6 +2349,7 @@ export type V2Event =
   | SessionRevertStaged
   | SessionRevertCleared
   | SessionRevertCommitted
+  | SessionRevertCommitted1
   | FilesystemChanged
   | ReferenceUpdated
   | PermissionV2Asked
@@ -2758,6 +2790,16 @@ export type SessionPromptInput = {
       readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
     }>
     readonly metadata?: { readonly [x: string]: JsonValue }
+    readonly selection?: {
+      readonly agent?: string
+      readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+    }
+    readonly synthetic?: {
+      readonly id?: string | null
+      readonly text: string
+      readonly description?: string
+      readonly metadata?: { readonly [x: string]: JsonValue }
+    } | null
     readonly delivery?: "steer" | "queue" | null
     readonly resume?: boolean | null
   }["id"]
@@ -2775,6 +2817,16 @@ export type SessionPromptInput = {
       readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
     }>
     readonly metadata?: { readonly [x: string]: JsonValue }
+    readonly selection?: {
+      readonly agent?: string
+      readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+    }
+    readonly synthetic?: {
+      readonly id?: string | null
+      readonly text: string
+      readonly description?: string
+      readonly metadata?: { readonly [x: string]: JsonValue }
+    } | null
     readonly delivery?: "steer" | "queue" | null
     readonly resume?: boolean | null
   }["text"]
@@ -2792,6 +2844,16 @@ export type SessionPromptInput = {
       readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
     }>
     readonly metadata?: { readonly [x: string]: JsonValue }
+    readonly selection?: {
+      readonly agent?: string
+      readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+    }
+    readonly synthetic?: {
+      readonly id?: string | null
+      readonly text: string
+      readonly description?: string
+      readonly metadata?: { readonly [x: string]: JsonValue }
+    } | null
     readonly delivery?: "steer" | "queue" | null
     readonly resume?: boolean | null
   }["files"]
@@ -2809,6 +2871,16 @@ export type SessionPromptInput = {
       readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
     }>
     readonly metadata?: { readonly [x: string]: JsonValue }
+    readonly selection?: {
+      readonly agent?: string
+      readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+    }
+    readonly synthetic?: {
+      readonly id?: string | null
+      readonly text: string
+      readonly description?: string
+      readonly metadata?: { readonly [x: string]: JsonValue }
+    } | null
     readonly delivery?: "steer" | "queue" | null
     readonly resume?: boolean | null
   }["agents"]
@@ -2826,9 +2898,73 @@ export type SessionPromptInput = {
       readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
     }>
     readonly metadata?: { readonly [x: string]: JsonValue }
+    readonly selection?: {
+      readonly agent?: string
+      readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+    }
+    readonly synthetic?: {
+      readonly id?: string | null
+      readonly text: string
+      readonly description?: string
+      readonly metadata?: { readonly [x: string]: JsonValue }
+    } | null
     readonly delivery?: "steer" | "queue" | null
     readonly resume?: boolean | null
   }["metadata"]
+  readonly selection?: {
+    readonly id?: string | null
+    readonly text: string
+    readonly files?: ReadonlyArray<{
+      readonly uri: string
+      readonly name?: string
+      readonly description?: string
+      readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
+    }>
+    readonly agents?: ReadonlyArray<{
+      readonly name: string
+      readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
+    }>
+    readonly metadata?: { readonly [x: string]: JsonValue }
+    readonly selection?: {
+      readonly agent?: string
+      readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+    }
+    readonly synthetic?: {
+      readonly id?: string | null
+      readonly text: string
+      readonly description?: string
+      readonly metadata?: { readonly [x: string]: JsonValue }
+    } | null
+    readonly delivery?: "steer" | "queue" | null
+    readonly resume?: boolean | null
+  }["selection"]
+  readonly synthetic?: {
+    readonly id?: string | null
+    readonly text: string
+    readonly files?: ReadonlyArray<{
+      readonly uri: string
+      readonly name?: string
+      readonly description?: string
+      readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
+    }>
+    readonly agents?: ReadonlyArray<{
+      readonly name: string
+      readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
+    }>
+    readonly metadata?: { readonly [x: string]: JsonValue }
+    readonly selection?: {
+      readonly agent?: string
+      readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+    }
+    readonly synthetic?: {
+      readonly id?: string | null
+      readonly text: string
+      readonly description?: string
+      readonly metadata?: { readonly [x: string]: JsonValue }
+    } | null
+    readonly delivery?: "steer" | "queue" | null
+    readonly resume?: boolean | null
+  }["synthetic"]
   readonly delivery?: {
     readonly id?: string | null
     readonly text: string
@@ -2843,6 +2979,16 @@ export type SessionPromptInput = {
       readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
     }>
     readonly metadata?: { readonly [x: string]: JsonValue }
+    readonly selection?: {
+      readonly agent?: string
+      readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+    }
+    readonly synthetic?: {
+      readonly id?: string | null
+      readonly text: string
+      readonly description?: string
+      readonly metadata?: { readonly [x: string]: JsonValue }
+    } | null
     readonly delivery?: "steer" | "queue" | null
     readonly resume?: boolean | null
   }["delivery"]
@@ -2860,6 +3006,16 @@ export type SessionPromptInput = {
       readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
     }>
     readonly metadata?: { readonly [x: string]: JsonValue }
+    readonly selection?: {
+      readonly agent?: string
+      readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+    }
+    readonly synthetic?: {
+      readonly id?: string | null
+      readonly text: string
+      readonly description?: string
+      readonly metadata?: { readonly [x: string]: JsonValue }
+    } | null
     readonly delivery?: "steer" | "queue" | null
     readonly resume?: boolean | null
   }["resume"]
@@ -3160,7 +3316,7 @@ export type SessionContextOutput = { data: Array<SessionMessageInfo> }["data"]
 
 export type SessionPendingListInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 
-export type SessionPendingListOutput = { data: Array<SessionPendingInfo> }["data"]
+export type SessionPendingListOutput = { data: SessionPendingSnapshot }["data"]
 
 export type SessionPendingUpdateInput = {
   readonly sessionID: { readonly sessionID: string; readonly messageID: string }["sessionID"]
@@ -3169,21 +3325,25 @@ export type SessionPendingUpdateInput = {
   readonly delivery?: { readonly text?: string; readonly delivery?: "steer" | "queue" }["delivery"]
 }
 
-export type SessionPendingUpdateOutput = { data: Array<SessionPendingInfo> }["data"]
+export type SessionPendingUpdateOutput = { data: SessionPendingSnapshot }["data"]
 
 export type SessionPendingRemoveInput = {
   readonly sessionID: { readonly sessionID: string; readonly messageID: string }["sessionID"]
   readonly messageID: { readonly sessionID: string; readonly messageID: string }["messageID"]
 }
 
-export type SessionPendingRemoveOutput = { data: Array<SessionPendingInfo> }["data"]
+export type SessionPendingRemoveOutput = { data: SessionPendingSnapshot }["data"]
 
 export type SessionPendingReorderInput = {
   readonly sessionID: { readonly sessionID: string }["sessionID"]
   readonly ids: { readonly ids: ReadonlyArray<string> }["ids"]
 }
 
-export type SessionPendingReorderOutput = { data: Array<SessionPendingInfo> }["data"]
+export type SessionPendingReorderOutput = { data: SessionPendingSnapshot }["data"]
+
+export type SessionPendingResumeInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
+
+export type SessionPendingResumeOutput = { data: SessionPendingSnapshot }["data"]
 
 export type SessionInstructionsEntryListInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 

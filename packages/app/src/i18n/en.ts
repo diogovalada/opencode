@@ -675,6 +675,8 @@ export const dict = {
   "session.followupDock.sendNow": "Send now",
   "session.followupDock.edit": "Edit",
   "session.followupDock.editBlockedByDraft": "Send or clear the current draft before editing a pending message.",
+  "session.followupDock.paused": "Follow-ups are paused",
+  "session.followupDock.resume": "Resume",
   "session.followupDock.moveUp": "Move up",
   "session.followupDock.moveDown": "Move down",
   "session.followupDock.editingState": "Editing",

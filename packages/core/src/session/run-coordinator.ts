@@ -8,6 +8,11 @@ export interface Coordinator<Key, E, Reason = never> {
   readonly active: Effect.Effect<ReadonlySet<Key>>
   /** Starts an execution while idle, or joins the active execution and returns its exit. */
   readonly run: (key: Key) => Effect.Effect<void, E>
+  /** Atomically registers an execution and returns an effect that joins its busy period. */
+  readonly prepareRun: (
+    key: Key,
+    options?: { readonly wakeActive?: boolean; readonly force?: boolean },
+  ) => Effect.Effect<Effect.Effect<void, E>>
   /** Rings the doorbell: an idle key starts an execution; an active one drains again before settling. */
   readonly wake: (key: Key) => Effect.Effect<void>
   /** Stops the active execution, clears its doorbell, and waits for cleanup. No-op when idle. */
@@ -27,6 +32,7 @@ type Execution<E, Reason> = {
   readonly done: Deferred.Deferred<void, E>
   owner?: Fiber.Fiber<void>
   pendingWake: boolean
+  pendingForce: boolean
   stopping: boolean
   interruptionReason?: Reason
 }
@@ -72,6 +78,7 @@ export const make = <Key, E, Reason = never>(options: {
       const execution: Execution<E, Reason> = {
         done: Deferred.makeUnsafe<void, E>(),
         pendingWake: false,
+        pendingForce: false,
         stopping: false,
       }
       executions.set(key, execution)
@@ -98,7 +105,7 @@ export const make = <Key, E, Reason = never>(options: {
     // A doorbell that survives the execution loop (rung after the loop decided to end, or
     // during failure or interruption cleanup) starts a fresh execution for the remaining work.
     const settle = (key: Key, execution: Execution<E, Reason>, exit: Exit.Exit<void, E>) => {
-      if (execution.pendingWake) start(key, false)
+      if (execution.pendingWake) start(key, execution.pendingForce)
       else executions.delete(key)
       Deferred.doneUnsafe(execution.done, exit)
     }
@@ -108,10 +115,37 @@ export const make = <Key, E, Reason = never>(options: {
         const execution = executions.get(key)
         if (execution !== undefined) {
           // A stopping execution refuses joiners: wait out its cleanup, then run fresh.
-          if (execution.stopping) return Deferred.await(execution.done).pipe(Effect.andThen(run(key)))
+          if (execution.stopping) return Deferred.await(execution.done).pipe(Effect.exit, Effect.andThen(run(key)))
           return Deferred.await(execution.done)
         }
         return Deferred.await(start(key, true).done)
+      })
+
+    const prepareRun = (
+      key: Key,
+      options?: { readonly wakeActive?: boolean; readonly force?: boolean },
+    ): Effect.Effect<Effect.Effect<void, E>> =>
+      Effect.sync(() => {
+        const force = options?.force ?? true
+        const execution = executions.get(key)
+        if (execution === undefined) return Deferred.await(start(key, force).done)
+        if (!execution.stopping) {
+          // Joining a live run does not imply that new work was recorded.
+          if (options?.wakeActive !== false) execution.pendingWake = true
+          return Deferred.await(execution.done)
+        }
+        // Keep a successor reservation across interruption cleanup, then join it.
+        execution.pendingWake = true
+        execution.pendingForce ||= force
+        return Deferred.await(execution.done).pipe(
+          Effect.exit,
+          Effect.andThen(
+            Effect.suspend(() => {
+              const successor = executions.get(key)
+              return Deferred.await((successor ?? start(key, force)).done)
+            }),
+          ),
+        )
       })
 
     const wake = (key: Key) =>
@@ -143,5 +177,5 @@ export const make = <Key, E, Reason = never>(options: {
         return Deferred.await(execution.done).pipe(Effect.exit, Effect.andThen(awaitIdle(key)))
       })
 
-    return { active: Effect.sync(() => new Set(executions.keys())), run, wake, interrupt, awaitIdle }
+    return { active: Effect.sync(() => new Set(executions.keys())), run, prepareRun, wake, interrupt, awaitIdle }
   })

@@ -1059,19 +1059,6 @@ export function Prompt(props: PromptProps) {
         await data.session.refresh(sessionID)
         session = data.session.get(sessionID)
       }
-      if (session?.agent !== agent.id) {
-        await sdk.api.session.switchAgent({ sessionID, agent: agent.id })
-      }
-      if (
-        session?.model?.providerID !== selectedModel.providerID ||
-        session.model.id !== selectedModel.modelID ||
-        session.model.variant !== variant
-      ) {
-        await sdk.api.session.switchModel({
-          sessionID,
-          model: { providerID: selectedModel.providerID, id: selectedModel.modelID, variant },
-        })
-      }
       if (session?.revert) {
         const error = await sdk.api.session.revert.commit({ sessionID }).then(
           () => undefined,
@@ -1082,29 +1069,17 @@ export function Prompt(props: PromptProps) {
           return false
         }
       }
-      if (pendingEditorSelection) {
-        // Keep editor context hidden while admitting it before the corresponding user prompt.
-        const error = await sdk.api.session
-          .synthetic({
-            sessionID,
-            text: formatEditorContext(pendingEditorSelection),
-            resume: false,
-          })
-          .then(
-            () => undefined,
-            (error) => error,
-          )
-        if (error) {
-          toast.show({ title: "Failed to send editor context", message: errorMessage(error), variant: "error" })
-          return false
-        }
-      }
       const error = await sdk.api.session
         .prompt({
           sessionID,
+          selection: {
+            agent: agent.id,
+            model: { providerID: selectedModel.providerID, id: selectedModel.modelID, variant },
+          },
           text: inputText,
           files: store.prompt.files,
           agents: store.prompt.agents,
+          synthetic: pendingEditorSelection ? { text: formatEditorContext(pendingEditorSelection) } : undefined,
         })
         .then(
           () => undefined,
@@ -1189,10 +1164,7 @@ export function Prompt(props: PromptProps) {
     }
 
     const lineCount = (pastedContent.match(/\n/g)?.length ?? 0) + 1
-    if (
-      (lineCount >= 3 || pastedContent.length > 150) &&
-      kv.get("paste_summary_enabled", true)
-    ) {
+    if ((lineCount >= 3 || pastedContent.length > 150) && kv.get("paste_summary_enabled", true)) {
       pasteText(pastedContent, `[Pasted ~${lineCount} lines]`)
       return
     }
@@ -1299,10 +1271,7 @@ export function Prompt(props: PromptProps) {
   })
 
   const spinnerDef = createMemo(() => {
-    const agent =
-      status() === "running"
-        ? local.agent.current()
-        : local.agent.current()
+    const agent = status() === "running" ? local.agent.current() : local.agent.current()
     const color = agent ? local.agent.color(agent.id) : theme.border
     return {
       frames: createFrames({

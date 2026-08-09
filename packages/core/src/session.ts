@@ -199,21 +199,24 @@ export interface Interface {
    * ordered by pending execution order. Includes unpromoted user and synthetic inputs and
    * unhandled compaction barriers.
    */
-  readonly pending: (sessionID: SessionSchema.ID) => Effect.Effect<SessionPending.Info[], NotFoundError>
+  readonly pending: (sessionID: SessionSchema.ID) => Effect.Effect<SessionPending.Snapshot, NotFoundError>
   readonly updatePending: (input: {
     sessionID: SessionSchema.ID
     messageID: SessionMessage.ID
     text?: string
     delivery?: SessionPending.Delivery
-  }) => Effect.Effect<SessionPending.Info[], NotFoundError | MessageNotFoundError>
+  }) => Effect.Effect<SessionPending.Snapshot, NotFoundError | MessageNotFoundError>
   readonly removePending: (input: {
     sessionID: SessionSchema.ID
     messageID: SessionMessage.ID
-  }) => Effect.Effect<SessionPending.Info[], NotFoundError | MessageNotFoundError>
+  }) => Effect.Effect<SessionPending.Snapshot, NotFoundError | MessageNotFoundError>
   readonly reorderPending: (input: {
     sessionID: SessionSchema.ID
     ids: ReadonlyArray<SessionMessage.ID>
-  }) => Effect.Effect<SessionPending.Info[], NotFoundError | PendingInputConflictError>
+  }) => Effect.Effect<SessionPending.Snapshot, NotFoundError | PendingInputConflictError>
+  readonly resumePending: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<SessionPending.Snapshot, NotFoundError | BusyError>
   /**
    * Durable, ordered session log read. Replays public durable
    * session events after the exclusive `after` cursor, emits a `Synced`
@@ -243,6 +246,13 @@ export interface Interface {
     files?: PromptInput.Prompt["files"]
     agents?: PromptInput.Prompt["agents"]
     metadata?: Record<string, unknown>
+    selection?: SessionPending.Selection
+    synthetic?: {
+      id?: SessionMessage.ID
+      text: string
+      description?: string
+      metadata?: Record<string, unknown>
+    }
     delivery?: SessionPending.Delivery
     resume?: boolean
   }) => Effect.Effect<SessionPending.User, NotFoundError | PromptConflictError | AttachmentError>
@@ -278,7 +288,9 @@ export interface Interface {
   readonly wait: (id: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   readonly background: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
-  readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | SessionRunner.RunError>
+  readonly resume: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<void, NotFoundError | BusyError | SessionRunner.RunError>
   readonly interrupt: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   readonly synthetic: (input: {
     id?: SessionMessage.ID
@@ -296,7 +308,9 @@ export interface Interface {
       files?: boolean
     }) => Effect.Effect<Session.Revert, NotFoundError | MessageNotFoundError | BusyError | Snapshot.Error>
     readonly clear: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | BusyError | Snapshot.Error>
-    readonly commit: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | BusyError>
+    readonly commit: (
+      sessionID: SessionSchema.ID,
+    ) => Effect.Effect<void, NotFoundError | MessageNotFoundError | BusyError>
   }
 }
 
@@ -512,7 +526,7 @@ const layer = Layer.effect(
       }),
       pending: Effect.fn("V2Session.pending")(function* (sessionID) {
         yield* result.get(sessionID)
-        return yield* SessionPending.list(db, sessionID)
+        return yield* SessionPending.snapshot(db, sessionID)
       }),
       updatePending: Effect.fn("V2Session.updatePending")(function* (input) {
         yield* result.get(input.sessionID)
@@ -549,6 +563,18 @@ const layer = Layer.effect(
           ),
         )
       }),
+      resumePending: Effect.fn("V2Session.resumePending")(function* (sessionID) {
+        const [snapshot] = yield* SessionPending.resumeAfter(
+          db,
+          events,
+          sessionID,
+          result
+            .get(sessionID)
+            .pipe(Effect.flatMap((session) => (session.revert ? new BusyError({ sessionID }) : Effect.void))),
+          () => execution.prepareResume(sessionID, { force: false }).pipe(Effect.asVoid),
+        )
+        return snapshot
+      }),
       log: (input) =>
         Stream.unwrap(
           result
@@ -563,40 +589,86 @@ const layer = Layer.effect(
       prompt: Effect.fn("V2Session.prompt")((input) =>
         Effect.uninterruptible(
           Effect.gen(function* () {
-            const session = yield* result.get(input.sessionID)
-            // A staged revert must be committed before admitting new input so the prompt
-            // continues from the reverted boundary rather than stale post-boundary history.
-            if (session.revert)
-              yield* SessionRevert.commit(session).pipe(Effect.provideService(EventV2.Service, events))
             const prompt = yield* resolvePrompt({ text: input.text, files: input.files, agents: input.agents }).pipe(
               Effect.provideService(FSUtil.Service, fs),
             )
             const messageID = input.id ?? SessionMessage.ID.create()
             const admittedInput = SessionPending.Message.make({
               type: "user",
-              data: { ...prompt, metadata: input.metadata },
+              data: { ...prompt, metadata: input.metadata, selection: input.selection },
               delivery: input.delivery ?? "steer",
             })
-            const admitted = yield* SessionPending.admit(db, events, {
+            const before = Effect.gen(function* () {
+              const session = yield* result.get(input.sessionID)
+              // Commit a staged revert under the same lifecycle lock as admission.
+              if (!session.revert) return
+              yield* SessionRevert.commit(session).pipe(
+                Effect.provideService(Database.Service, database),
+                Effect.provideService(EventV2.Service, events),
+                Effect.catchTag(
+                  "Session.MessageNotFoundError",
+                  () => new PromptConflictError({ sessionID: input.sessionID, messageID: session.revert!.messageID }),
+                ),
+              )
+            })
+            const request = {
               id: messageID,
               sessionID: input.sessionID,
               input: admittedInput,
-            }).pipe(
+              resume: input.resume !== false,
+              wake: Effect.suspend(() =>
+                activeShells.has(input.sessionID) ? Effect.void : execution.wake(input.sessionID),
+              ),
+            }
+            const foreground = yield* (
+              input.synthetic
+                ? SessionPending.admitForegroundPairAfter(
+                    db,
+                    events,
+                    {
+                      ...request,
+                      preceding: {
+                        id: input.synthetic.id ?? SessionMessage.ID.create(),
+                        input: SessionPending.SyntheticMessage.make({
+                          type: "synthetic",
+                          data: {
+                            text: input.synthetic.text,
+                            description: input.synthetic.description,
+                            metadata: input.synthetic.metadata,
+                          },
+                          delivery: admittedInput.delivery,
+                        }),
+                      },
+                    },
+                    before,
+                  ).pipe(
+                    Effect.flatMap((foreground) =>
+                      foreground.preceding.admitted.type === "synthetic" &&
+                      SessionPending.equivalent(foreground.preceding.admitted, {
+                        sessionID: input.sessionID,
+                        input: foreground.preceding.input,
+                      })
+                        ? Effect.succeed(foreground)
+                        : new PromptConflictError({
+                            sessionID: input.sessionID,
+                            messageID: foreground.preceding.admitted.id,
+                          }),
+                    ),
+                  )
+                : SessionPending.admitForegroundAfter(db, events, request, before)
+            ).pipe(
               Effect.catchDefect((defect) =>
                 defect instanceof SessionPending.LifecycleConflict
-                  ? new PromptConflictError({ sessionID: input.sessionID, messageID })
+                  ? new PromptConflictError({ sessionID: input.sessionID, messageID: defect.id })
                   : Effect.die(defect),
               ),
             )
+            const admitted = foreground.admitted
             if (
               admitted.type !== "user" ||
-              !SessionPending.equivalent(admitted, { sessionID: input.sessionID, input: admittedInput })
+              !SessionPending.equivalent(admitted, { sessionID: input.sessionID, input: foreground.input })
             )
               return yield* new PromptConflictError({ sessionID: input.sessionID, messageID })
-            if (input.resume !== false) {
-              if (activeShells.has(admitted.sessionID)) return admitted
-              yield* execution.wake(admitted.sessionID)
-            }
             return admitted
           }),
         ),
@@ -620,9 +692,13 @@ const layer = Layer.effect(
           return yield* agents.get(AgentV2.ID.make(command.agent))
         })
         const model = command.model ?? commandAgent?.model ?? input.model
-        if (agent !== undefined && session.agent !== AgentV2.ID.make(agent))
-          yield* result.switchAgent({ sessionID: input.sessionID, agent: AgentV2.ID.make(agent) })
-        if (model !== undefined) yield* result.switchModel({ sessionID: input.sessionID, model })
+        const selection =
+          agent !== undefined || model !== undefined
+            ? {
+                agent: agent === undefined ? undefined : AgentV2.ID.make(agent),
+                model,
+              }
+            : undefined
 
         return yield* result.prompt({
           id: input.id,
@@ -630,6 +706,7 @@ const layer = Layer.effect(
           text: evaluated.text,
           files: input.files,
           agents: input.agents,
+          selection,
           delivery: input.delivery,
           resume: input.resume,
         })
@@ -676,7 +753,7 @@ const layer = Layer.effect(
             Effect.ensuring(
               Effect.gen(function* () {
                 activeShells.delete(input.sessionID)
-                yield* execution.wake(input.sessionID)
+                yield* SessionPending.wakeIfUnpaused(db, input.sessionID, execution.wake(input.sessionID))
               }),
             ),
           ),
@@ -687,20 +764,19 @@ const layer = Layer.effect(
         const skills = yield* SkillV2.Service.pipe(Effect.provide(locations.get(session.location)))
         const skill = (yield* skills.list()).find((item) => item.id === input.skill)
         if (!skill) return yield* new SkillNotFoundError({ skill: input.skill })
-        yield* events.publish(
+        const activate = events.publish(
           SessionEvent.Skill.Activated,
-          {
-            sessionID: input.sessionID,
-            id: skill.id,
-            name: skill.name,
-            text: skill.content,
-          },
+          { sessionID: input.sessionID, id: skill.id, name: skill.name, text: skill.content },
           { id: input.id ? EventV2.ID.make(input.id.replace(/^msg_/, "evt_")) : undefined },
         )
-        if (input.resume !== false)
-          yield* execution
-            .resume(input.sessionID)
-            .pipe(Effect.ignore, Effect.forkIn(scope, { startImmediately: true }), Effect.asVoid)
+        if (input.resume === false) {
+          yield* activate
+        } else {
+          const [, wait] = yield* SessionPending.resumeAfter(db, events, input.sessionID, activate, () =>
+            execution.prepareResume(input.sessionID),
+          )
+          yield* wait.pipe(Effect.ignore, Effect.forkIn(scope, { startImmediately: true }), Effect.asVoid)
+        }
       }),
       switchAgent: Effect.fn("V2Session.switchAgent")(function* (input) {
         yield* result.get(input.sessionID)
@@ -735,6 +811,7 @@ const layer = Layer.effect(
         const admitted = yield* SessionPending.admitCompaction(db, events, {
           id: inputID,
           sessionID: input.sessionID,
+          wake: execution.wake(input.sessionID),
         }).pipe(
           Effect.catchDefect((defect) =>
             defect instanceof SessionPending.LifecycleConflict
@@ -742,7 +819,6 @@ const layer = Layer.effect(
               : Effect.die(defect),
           ),
         )
-        yield* execution.wake(input.sessionID)
         return admitted
       }),
       wait: Effect.fn("V2Session.wait")(function* (sessionID) {
@@ -769,8 +845,16 @@ const layer = Layer.effect(
           .pipe(Effect.catchTag("Session.SyntheticConflictError", Effect.die))
       }),
       resume: Effect.fn("V2Session.resume")(function* (sessionID) {
-        yield* result.get(sessionID)
-        yield* execution.resume(sessionID)
+        const [, wait] = yield* SessionPending.resumeAfter(
+          db,
+          events,
+          sessionID,
+          result
+            .get(sessionID)
+            .pipe(Effect.flatMap((session) => (session.revert ? new BusyError({ sessionID }) : Effect.void))),
+          (wasPaused) => execution.prepareResume(sessionID, { wakeActive: wasPaused }),
+        )
+        yield* wait
       }),
       synthetic: Effect.fn("V2Session.synthetic")((input) =>
         Effect.uninterruptible(
@@ -786,10 +870,15 @@ const layer = Layer.effect(
               },
               delivery: input.delivery ?? "steer",
             })
-            const admitted = yield* SessionPending.admit(db, events, {
+            const background = yield* SessionPending.admitBackground(db, events, {
               id: inputID,
               sessionID: input.sessionID,
               input: admittedInput,
+              resume: input.resume !== false,
+              wake: result.get(input.sessionID).pipe(
+                Effect.flatMap((session) => (session.revert ? Effect.void : execution.wake(input.sessionID))),
+                Effect.catchTag("Session.NotFoundError", () => Effect.void),
+              ),
             }).pipe(
               Effect.catchDefect((defect) =>
                 defect instanceof SessionPending.LifecycleConflict
@@ -797,45 +886,64 @@ const layer = Layer.effect(
                   : Effect.die(defect),
               ),
             )
+            const admitted = background.admitted
             if (
               admitted.type !== "synthetic" ||
-              !SessionPending.equivalent(admitted, { sessionID: input.sessionID, input: admittedInput })
+              !SessionPending.equivalent(admitted, { sessionID: input.sessionID, input: background.input })
             )
               return yield* new SyntheticConflictError({ sessionID: input.sessionID, inputID })
-            if (input.resume !== false && !(yield* result.get(input.sessionID)).revert)
-              yield* execution.wake(input.sessionID)
             return admitted
           }),
         ),
       ),
-      interrupt: Effect.fn("V2Session.interrupt")((sessionID) =>
-        Effect.uninterruptible(execution.interrupt(sessionID)),
-      ),
+      interrupt: Effect.fn("V2Session.interrupt")(function* (sessionID) {
+        yield* Effect.uninterruptible(
+          SessionPending.pauseWhile(db, events, sessionID, execution.interrupt(sessionID)).pipe(Effect.asVoid),
+        )
+      }),
       revert: {
         stage: Effect.fn("V2Session.revert.stage")(function* (input) {
-          const session = yield* result.get(input.sessionID)
-          if ((yield* execution.active).has(input.sessionID))
-            return yield* new BusyError({ sessionID: input.sessionID })
-          return yield* SessionRevert.stage({ session, messageID: input.messageID, files: input.files }).pipe(
-            Effect.provideService(Database.Service, database),
-            Effect.provideService(EventV2.Service, events),
-            Effect.provide(locations.get(session.location)),
+          return yield* SessionPending.withLifecycleLock(
+            input.sessionID,
+            Effect.gen(function* () {
+              const session = yield* result.get(input.sessionID)
+              if ((yield* execution.active).has(input.sessionID))
+                return yield* new BusyError({ sessionID: input.sessionID })
+              return yield* SessionRevert.stage({ session, messageID: input.messageID, files: input.files }).pipe(
+                Effect.provideService(Database.Service, database),
+                Effect.provideService(EventV2.Service, events),
+                Effect.provide(locations.get(session.location)),
+              )
+            }),
           )
         }),
         clear: Effect.fn("V2Session.revert.clear")(function* (sessionID) {
-          const session = yield* result.get(sessionID)
-          if ((yield* execution.active).has(sessionID)) return yield* new BusyError({ sessionID })
-          const revert = yield* SessionRevert.clear(session).pipe(
-            Effect.provideService(EventV2.Service, events),
-            Effect.provide(locations.get(session.location)),
+          return yield* SessionPending.withLifecycleLock(
+            sessionID,
+            Effect.gen(function* () {
+              const session = yield* result.get(sessionID)
+              if ((yield* execution.active).has(sessionID)) return yield* new BusyError({ sessionID })
+              const revert = yield* SessionRevert.clear(session).pipe(
+                Effect.provideService(EventV2.Service, events),
+                Effect.provide(locations.get(session.location)),
+              )
+              if (!(yield* SessionPending.paused(db, sessionID))) yield* execution.wake(sessionID)
+              return revert
+            }),
           )
-          yield* execution.wake(sessionID)
-          return revert
         }),
         commit: Effect.fn("V2Session.revert.commit")(function* (sessionID) {
-          const session = yield* result.get(sessionID)
-          if ((yield* execution.active).has(sessionID)) return yield* new BusyError({ sessionID })
-          return yield* SessionRevert.commit(session).pipe(Effect.provideService(EventV2.Service, events))
+          return yield* SessionPending.withLifecycleLock(
+            sessionID,
+            Effect.gen(function* () {
+              const session = yield* result.get(sessionID)
+              if ((yield* execution.active).has(sessionID)) return yield* new BusyError({ sessionID })
+              return yield* SessionRevert.commit(session).pipe(
+                Effect.provideService(Database.Service, database),
+                Effect.provideService(EventV2.Service, events),
+              )
+            }),
+          )
         }),
       },
     })

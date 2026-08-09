@@ -225,43 +225,46 @@ const permission = Layer.succeed(
 )
 const echo = Layer.effectDiscard(
   ToolRegistry.Service.use((registry) =>
-    registry.register({
-      echo: Tool.make({
-        description: "Echo text",
-        input: Schema.Struct({ text: Schema.String }),
-        output: Schema.Struct({ text: Schema.String }),
-        toModelOutput: ({ output }) => [{ type: "text", text: output.text }],
-        execute: ({ text }, context) =>
-          Effect.gen(function* () {
-            authorizations.push(context)
-            executions.push(text)
-            activeToolExecutions++
-            maxActiveToolExecutions = Math.max(maxActiveToolExecutions, activeToolExecutions)
-            if (activeToolExecutions === toolExecutionsReady && toolExecutionsStarted) {
-              yield* Deferred.succeed(toolExecutionsStarted, undefined)
-            }
-            if (toolExecutionGate) yield* Deferred.await(toolExecutionGate)
-            return { text }
-          }).pipe(Effect.ensuring(Effect.sync(() => activeToolExecutions--))),
-      }),
-      defect: Tool.make({
-        description: "Fail unexpectedly",
-        input: Schema.Struct({}),
-        output: Schema.Struct({}),
-        execute: () =>
-          (toolExecutionGate ? Deferred.await(toolExecutionGate) : Effect.void).pipe(
-            Effect.andThen(Effect.die("unexpected tool defect")),
-          ),
-      }),
-      // BigInt output with no model content forces ToolOutputStore.bound onto its
-      // JSON.stringify encode path, which fails with a typed StorageError.
-      storefail: Tool.make({
-        description: "Produce output that cannot be persisted",
-        input: Schema.Struct({}),
-        output: Schema.Any,
-        execute: () => Effect.succeed({ big: 1n }),
-      }),
-    }, { codemode: false }),
+    registry.register(
+      {
+        echo: Tool.make({
+          description: "Echo text",
+          input: Schema.Struct({ text: Schema.String }),
+          output: Schema.Struct({ text: Schema.String }),
+          toModelOutput: ({ output }) => [{ type: "text", text: output.text }],
+          execute: ({ text }, context) =>
+            Effect.gen(function* () {
+              authorizations.push(context)
+              executions.push(text)
+              activeToolExecutions++
+              maxActiveToolExecutions = Math.max(maxActiveToolExecutions, activeToolExecutions)
+              if (activeToolExecutions === toolExecutionsReady && toolExecutionsStarted) {
+                yield* Deferred.succeed(toolExecutionsStarted, undefined)
+              }
+              if (toolExecutionGate) yield* Deferred.await(toolExecutionGate)
+              return { text }
+            }).pipe(Effect.ensuring(Effect.sync(() => activeToolExecutions--))),
+        }),
+        defect: Tool.make({
+          description: "Fail unexpectedly",
+          input: Schema.Struct({}),
+          output: Schema.Struct({}),
+          execute: () =>
+            (toolExecutionGate ? Deferred.await(toolExecutionGate) : Effect.void).pipe(
+              Effect.andThen(Effect.die("unexpected tool defect")),
+            ),
+        }),
+        // BigInt output with no model content forces ToolOutputStore.bound onto its
+        // JSON.stringify encode path, which fails with a typed StorageError.
+        storefail: Tool.make({
+          description: "Produce output that cannot be persisted",
+          input: Schema.Struct({}),
+          output: Schema.Any,
+          execute: () => Effect.succeed({ big: 1n }),
+        }),
+      },
+      { codemode: false },
+    ),
   ),
 )
 const echoNode = makeLocationNode({ name: "test/session-runner-tools", layer: echo, deps: [ToolRegistry.node] })
@@ -373,6 +376,7 @@ const execution = Layer.effect(
     return SessionExecution.Service.of({
       active: coordinator.active,
       resume: coordinator.run,
+      prepareResume: coordinator.prepareRun,
       wake: coordinator.wake,
       interrupt: coordinator.interrupt,
       awaitIdle: coordinator.awaitIdle,
@@ -771,18 +775,21 @@ describe("SessionRunnerLLM", () => {
       const session = yield* setup
       const registry = yield* ToolRegistry.Service
       const contexts: Tool.Context[] = []
-      yield* registry.register({
-        location_context: Tool.make({
-          description: "Read application context",
-          input: Schema.Struct({ query: Schema.String }),
-          output: Schema.Struct({ answer: Schema.String }),
-          execute: ({ query }, context) =>
-            Effect.sync(() => {
-              contexts.push(context)
-              return { answer: query.toUpperCase() }
-            }),
-        }),
-      }, { codemode: false })
+      yield* registry.register(
+        {
+          location_context: Tool.make({
+            description: "Read application context",
+            input: Schema.Struct({ query: Schema.String }),
+            output: Schema.Struct({ answer: Schema.String }),
+            execute: ({ query }, context) =>
+              Effect.sync(() => {
+                contexts.push(context)
+                return { answer: query.toUpperCase() }
+              }),
+          }),
+        },
+        { codemode: false },
+      )
       yield* admit(session, "Use application context")
       responses = [reply.tool("call-location", "location_context", { query: "hello" }), []]
 
@@ -820,14 +827,17 @@ describe("SessionRunnerLLM", () => {
       const scope = yield* Scope.make()
       const executions: string[] = []
       yield* registry
-        .register({
-          reloaded: Tool.make({
-            description: "Record the advertised tool",
-            input: Schema.Struct({}),
-            output: Schema.Struct({ value: Schema.String }),
-            execute: () => Effect.sync(() => executions.push("advertised")).pipe(Effect.as({ value: "advertised" })),
-          }),
-        }, { codemode: false })
+        .register(
+          {
+            reloaded: Tool.make({
+              description: "Record the advertised tool",
+              input: Schema.Struct({}),
+              output: Schema.Struct({ value: Schema.String }),
+              execute: () => Effect.sync(() => executions.push("advertised")).pipe(Effect.as({ value: "advertised" })),
+            }),
+          },
+          { codemode: false },
+        )
         .pipe(Scope.provide(scope))
       yield* admit(session, "Use the reloaded tool")
       responses = [
@@ -845,14 +855,17 @@ describe("SessionRunnerLLM", () => {
       const run = yield* session.resume(sessionID).pipe(Effect.forkChild)
       yield* Deferred.await(streamStarted)
       yield* Scope.close(scope, Exit.void)
-      yield* registry.register({
-        reloaded: Tool.make({
-          description: "Record the replacement tool",
-          input: Schema.Struct({}),
-          output: Schema.Struct({ value: Schema.String }),
-          execute: () => Effect.sync(() => executions.push("replacement")).pipe(Effect.as({ value: "replacement" })),
-        }),
-      }, { codemode: false })
+      yield* registry.register(
+        {
+          reloaded: Tool.make({
+            description: "Record the replacement tool",
+            input: Schema.Struct({}),
+            output: Schema.Struct({ value: Schema.String }),
+            execute: () => Effect.sync(() => executions.push("replacement")).pipe(Effect.as({ value: "replacement" })),
+          }),
+        },
+        { codemode: false },
+      )
       yield* Deferred.succeed(streamGate, undefined)
       yield* Fiber.join(run)
 
@@ -2580,17 +2593,48 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
+  it.effect("keeps a physical retry on A before promoting queued B", () =>
+    Effect.gen(function* () {
+      const session = yield* setup
+      yield* session.prompt({
+        sessionID,
+        text: "Start on A",
+        selection: {
+          agent: AgentV2.ID.make("build"),
+          model: { id: ModelV2.ID.make("fake-model"), providerID: ProviderV2.ID.make("fake") },
+        },
+        resume: false,
+      })
+      responseStream = Stream.fail(providerUnavailable())
+      response = reply.stop()
+
+      const run = yield* session.resume(sessionID).pipe(Effect.forkChild)
+      while (requests.length < 1) yield* Effect.yieldNow
+      yield* session.prompt({
+        sessionID,
+        text: "Queue B",
+        selection: {
+          agent: AgentV2.ID.make("build"),
+          model: { id: ModelV2.ID.make("replacement"), providerID: ProviderV2.ID.make("fake") },
+        },
+        delivery: "queue",
+        resume: false,
+      })
+      yield* TestClock.adjust("2 seconds")
+      yield* Fiber.join(run)
+
+      expect(requests.map((request) => request.model)).toEqual([model, model, replacementModel])
+      expect(userTexts(requests[1]!)).toEqual(["Start on A"])
+      expect(userTexts(requests[2]!)).toEqual(["Start on A", "Queue B"])
+    }),
+  )
+
   it.effect("promotes steers admitted during tool execution before queued turns", () =>
     Effect.gen(function* () {
       const session = yield* setup
       yield* admit(session, "Start working")
 
-      responses = [
-        reply.tool("call-echo", "echo", { text: "hello" }),
-        reply.stop(),
-        reply.stop(),
-        reply.stop(),
-      ]
+      responses = [reply.tool("call-echo", "echo", { text: "hello" }), reply.stop(), reply.stop(), reply.stop()]
       toolExecutionGate = yield* Deferred.make<void>()
       toolExecutionsStarted = yield* Deferred.make<void>()
       toolExecutionsReady = 1
@@ -2607,12 +2651,7 @@ describe("SessionRunnerLLM", () => {
       expect(requests).toHaveLength(4)
       expect(userTexts(requests[0]!)).toEqual(["Start working"])
       expect(userTexts(requests[1]!)).toEqual(["Start working", "First steer", "Second steer"])
-      expect(userTexts(requests[2]!)).toEqual([
-        "Start working",
-        "First steer",
-        "Second steer",
-        "Queue first",
-      ])
+      expect(userTexts(requests[2]!)).toEqual(["Start working", "First steer", "Second steer", "Queue first"])
       expect(userTexts(requests[3]!)).toEqual([
         "Start working",
         "First steer",
@@ -2620,6 +2659,78 @@ describe("SessionRunnerLLM", () => {
         "Queue first",
         "Queue second",
       ])
+    }),
+  )
+
+  it.effect("promotes synthetic context before its prompt while the session is active", () =>
+    Effect.gen(function* () {
+      const session = yield* setup
+      yield* admit(session, "Start working")
+
+      responses = [reply.stop(), reply.stop()]
+      streamGate = yield* Deferred.make<void>()
+      streamStarted = yield* Deferred.make<void>()
+
+      const run = yield* session.resume(sessionID).pipe(Effect.forkChild)
+      yield* Deferred.await(streamStarted)
+      yield* session.prompt({
+        sessionID,
+        text: "Explain the selected code",
+        synthetic: { text: "Hidden editor selection" },
+      })
+      yield* Deferred.succeed(streamGate, undefined)
+      yield* Fiber.join(run)
+      streamGate = undefined
+      streamStarted = undefined
+
+      expect(requests).toHaveLength(2)
+      expect(requests[1]?.messages.map((message) => message.role)).toEqual(["user", "user", "user"])
+      expect(userTexts(requests[1]!)).toEqual(["Start working", "Hidden editor selection", "Explain the selected code"])
+    }),
+  )
+
+  it.effect("promotes queued synthetic context with its prompt in one model request", () =>
+    Effect.gen(function* () {
+      const session = yield* setup
+      const prompt = yield* session.prompt({
+        sessionID,
+        text: "Explain queued code",
+        delivery: "queue",
+        synthetic: { text: "Hidden queued selection" },
+        resume: false,
+      })
+      expect((yield* session.pending(sessionID)).items).toMatchObject([{ id: prompt.id, type: "user" }])
+      responses = [reply.stop()]
+
+      yield* session.resumePending(sessionID)
+      yield* session.wait(sessionID)
+
+      expect(requests).toHaveLength(1)
+      expect(userTexts(requests[0]!)).toEqual(["Hidden queued selection", "Explain queued code"])
+    }),
+  )
+
+  it.effect("promotes paused synthetic context with its prompt in one model request", () =>
+    Effect.gen(function* () {
+      const session = yield* setup
+      yield* session.interrupt(sessionID)
+      const prompt = yield* session.prompt({
+        sessionID,
+        text: "Explain paused code",
+        synthetic: { text: "Hidden paused selection" },
+        resume: false,
+      })
+      expect(yield* session.pending(sessionID)).toMatchObject({
+        paused: true,
+        items: [{ id: prompt.id, type: "user", delivery: "queue" }],
+      })
+      responses = [reply.stop()]
+
+      yield* session.resumePending(sessionID)
+      yield* session.wait(sessionID)
+
+      expect(requests).toHaveLength(1)
+      expect(userTexts(requests[0]!)).toEqual(["Hidden paused selection", "Explain paused code"])
     }),
   )
 
@@ -2672,6 +2783,8 @@ describe("SessionRunnerLLM", () => {
       expect(yield* Fiber.await(run)).toMatchObject({ _tag: "Failure" })
       expect(requests).toHaveLength(1)
       expect(yield* SessionPending.has(db, sessionID, "queue")).toBe(true)
+      const snapshot = yield* session.resumePending(sessionID)
+      expect(snapshot.paused).toBe(false)
       const resumed = yield* session.resume(sessionID).pipe(Effect.forkChild)
       while (requests.length < 2) yield* Effect.yieldNow
       yield* Deferred.succeed(streamGate, undefined)
@@ -2685,7 +2798,7 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
-  it.effect("preserves durable steering input for a later resume after interruption", () =>
+  it.effect("demotes durable steering input for a later resume after interruption", () =>
     Effect.gen(function* () {
       const session = yield* setup
       const { db } = yield* Database.Service
@@ -2704,8 +2817,11 @@ describe("SessionRunnerLLM", () => {
       yield* session.interrupt(sessionID)
       expect(yield* Fiber.await(run)).toMatchObject({ _tag: "Failure" })
       expect(requests).toHaveLength(1)
-      expect(yield* SessionPending.has(db, sessionID, "steer")).toBe(true)
+      expect(yield* SessionPending.has(db, sessionID, "steer")).toBe(false)
+      expect(yield* SessionPending.has(db, sessionID, "queue")).toBe(true)
 
+      const snapshot = yield* session.resumePending(sessionID)
+      expect(snapshot.paused).toBe(false)
       const resumed = yield* session.resume(sessionID).pipe(Effect.forkChild)
       while (requests.length < 2) yield* Effect.yieldNow
       yield* Deferred.succeed(streamGate, undefined)
@@ -2716,6 +2832,128 @@ describe("SessionRunnerLLM", () => {
       expect(requests).toHaveLength(2)
       expect(userTexts(requests[0]!)).toEqual(["Interrupt current work"])
       expect(userTexts(requests[1]!)).toEqual(["Interrupt current work", "Steer after interrupt"])
+    }),
+  )
+
+  it.effect("moves interrupted steers ahead of existing queued input", () =>
+    Effect.gen(function* () {
+      const session = yield* setup
+      yield* admit(session, "Interrupt current work")
+
+      responses = [[]]
+      streamGate = yield* Deferred.make<void>()
+      streamStarted = yield* Deferred.make<void>()
+
+      const run = yield* session.resume(sessionID).pipe(Effect.forkChild)
+      yield* Deferred.await(streamStarted)
+      yield* session.prompt({ sessionID, text: "Queue first", delivery: "queue" })
+      yield* session.prompt({ sessionID, text: "Steer first", delivery: "steer" })
+      yield* session.prompt({ sessionID, text: "Steer second", delivery: "steer" })
+      yield* session.interrupt(sessionID)
+      expect(yield* Fiber.await(run)).toMatchObject({ _tag: "Failure" })
+
+      const stopped = yield* session.pending(sessionID)
+      expect(stopped.paused).toBe(true)
+      expect(
+        stopped.items
+          .filter((item) => item.type !== "compaction")
+          .map((item) => ({ text: item.data.text, delivery: item.delivery })),
+      ).toEqual([
+        { text: "Steer first", delivery: "queue" },
+        { text: "Steer second", delivery: "queue" },
+        { text: "Queue first", delivery: "queue" },
+      ])
+    }),
+  )
+
+  it.effect("ignores raw execution wakes while pending delivery is paused", () =>
+    Effect.gen(function* () {
+      const session = yield* setup
+      yield* session.prompt({
+        sessionID,
+        text: "Stay paused",
+        delivery: "queue",
+        resume: false,
+      })
+      yield* session.interrupt(sessionID)
+      requests.length = 0
+
+      const execution = yield* SessionExecution.Service
+      yield* execution.wake(sessionID)
+      yield* execution.awaitIdle(sessionID)
+
+      expect(requests).toEqual([])
+      expect(yield* session.pending(sessionID)).toMatchObject({
+        paused: true,
+        items: [{ data: { text: "Stay paused" }, delivery: "queue" }],
+      })
+    }),
+  )
+
+  it.effect("does not force a model turn when resuming an empty pending inbox", () =>
+    Effect.gen(function* () {
+      const session = yield* setup
+      requests.length = 0
+
+      const snapshot = yield* session.resumePending(sessionID)
+      yield* session.wait(sessionID)
+
+      expect(snapshot).toMatchObject({ paused: false, items: [] })
+      expect(requests).toEqual([])
+    }),
+  )
+
+  it.effect("does not run pending compaction when a paused session is woken directly", () =>
+    Effect.gen(function* () {
+      const session = yield* setup
+      yield* session.interrupt(sessionID)
+      const compaction = yield* session.compact({ sessionID })
+      requests.length = 0
+
+      const execution = yield* SessionExecution.Service
+      yield* execution.wake(sessionID)
+      yield* execution.awaitIdle(sessionID)
+
+      expect(requests).toEqual([])
+      expect(yield* session.pending(sessionID)).toMatchObject({
+        paused: true,
+        items: [{ id: compaction.id, type: "compaction" }],
+      })
+    }),
+  )
+
+  it.effect("lets a foreground prompt bypass a paused queue and resumes queued delivery", () =>
+    Effect.gen(function* () {
+      const session = yield* setup
+      yield* admit(session, "Interrupt current work")
+
+      responses = [[], reply.stop(), reply.stop()]
+      streamGate = yield* Deferred.make<void>()
+      streamStarted = yield* Deferred.make<void>()
+
+      const run = yield* session.resume(sessionID).pipe(Effect.forkChild)
+      yield* Deferred.await(streamStarted)
+      yield* session.prompt({ sessionID, text: "Queued for later", delivery: "queue" })
+      yield* session.interrupt(sessionID)
+      expect(yield* Fiber.await(run)).toMatchObject({ _tag: "Failure" })
+
+      const stopped = yield* session.pending(sessionID)
+      expect(stopped.paused).toBe(true)
+      expect(stopped.items).toMatchObject([{ data: { text: "Queued for later" }, delivery: "queue" }])
+
+      yield* session.prompt({ sessionID, text: "Foreground bypass" })
+      const resumed = yield* session.resume(sessionID).pipe(Effect.forkChild)
+      while (requests.length < 2) yield* Effect.yieldNow
+      expect((yield* session.pending(sessionID)).paused).toBe(false)
+      yield* Deferred.succeed(streamGate, undefined)
+      yield* Fiber.join(resumed)
+      streamGate = undefined
+      streamStarted = undefined
+
+      expect(requests).toHaveLength(3)
+      expect(userTexts(requests[0]!)).toEqual(["Interrupt current work"])
+      expect(userTexts(requests[1]!)).toEqual(["Interrupt current work", "Foreground bypass"])
+      expect(userTexts(requests[2]!)).toEqual(["Interrupt current work", "Foreground bypass", "Queued for later"])
     }),
   )
 
@@ -2730,14 +2968,31 @@ describe("SessionRunnerLLM", () => {
 
       const first = yield* session.resume(sessionID).pipe(Effect.forkChild)
       yield* Deferred.await(streamStarted)
-      yield* session.prompt({ sessionID, text: "Queue first", delivery: "queue" })
-      yield* session.prompt({ sessionID, text: "Queue second", delivery: "queue" })
+      yield* session.prompt({
+        sessionID,
+        text: "Queue first",
+        selection: {
+          agent: AgentV2.ID.make("build"),
+          model: { id: ModelV2.ID.make("replacement"), providerID: ProviderV2.ID.make("fake") },
+        },
+        delivery: "queue",
+      })
+      yield* session.prompt({
+        sessionID,
+        text: "Queue second",
+        selection: {
+          agent: AgentV2.ID.make("build"),
+          model: { id: ModelV2.ID.make("fake-model"), providerID: ProviderV2.ID.make("fake") },
+        },
+        delivery: "queue",
+      })
       yield* Deferred.succeed(streamGate, undefined)
       yield* Fiber.join(first)
       streamGate = undefined
       streamStarted = undefined
 
       expect(requests).toHaveLength(3)
+      expect(requests.map((request) => request.model)).toEqual([model, replacementModel, model])
       expect(userTexts(requests[0]!)).toEqual(["Start working"])
       expect(userTexts(requests[1]!)).toEqual(["Start working", "Queue first"])
       expect(userTexts(requests[2]!)).toEqual(["Start working", "Queue first", "Queue second"])
@@ -3222,17 +3477,20 @@ describe("SessionRunnerLLM", () => {
     Effect.gen(function* () {
       const session = yield* setup
       const registry = yield* ToolRegistry.Service
-      yield* registry.register({
-        blocked: Tool.make({
-          description: "Fail because policy blocked execution",
-          input: Schema.Struct({}),
-          output: Schema.Struct({}),
-          execute: () =>
-            Effect.fail(new PermissionV2.BlockedError({ rules: [], permission: "blocked", resources: ["*"] })).pipe(
-              Effect.mapError(() => new Tool.Failure({ message: "Permission blocked" })),
-            ),
-        }),
-      }, { codemode: false })
+      yield* registry.register(
+        {
+          blocked: Tool.make({
+            description: "Fail because policy blocked execution",
+            input: Schema.Struct({}),
+            output: Schema.Struct({}),
+            execute: () =>
+              Effect.fail(new PermissionV2.BlockedError({ rules: [], permission: "blocked", resources: ["*"] })).pipe(
+                Effect.mapError(() => new Tool.Failure({ message: "Permission blocked" })),
+              ),
+          }),
+        },
+        { codemode: false },
+      )
       yield* admit(session, "Call blocked")
 
       responses = [reply.tool("call-blocked", "blocked", {}), reply.stop()]
@@ -3257,14 +3515,17 @@ describe("SessionRunnerLLM", () => {
     Effect.gen(function* () {
       const session = yield* setup
       const registry = yield* ToolRegistry.Service
-      yield* registry.register({
-        declined: Tool.make({
-          description: "Fail because the user declined approval",
-          input: Schema.Struct({}),
-          output: Schema.Struct({}),
-          execute: () => Effect.die(new PermissionV2.DeclinedError()),
-        }),
-      }, { codemode: false })
+      yield* registry.register(
+        {
+          declined: Tool.make({
+            description: "Fail because the user declined approval",
+            input: Schema.Struct({}),
+            output: Schema.Struct({}),
+            execute: () => Effect.die(new PermissionV2.DeclinedError()),
+          }),
+        },
+        { codemode: false },
+      )
       yield* admit(session, "Call declined")
 
       response = reply.tool("call-declined", "declined", {})
@@ -3294,17 +3555,20 @@ describe("SessionRunnerLLM", () => {
     Effect.gen(function* () {
       const session = yield* setup
       const registry = yield* ToolRegistry.Service
-      yield* registry.register({
-        corrected: Tool.make({
-          description: "Fail with user correction feedback",
-          input: Schema.Struct({}),
-          output: Schema.Struct({}),
-          execute: () =>
-            Effect.fail(new PermissionV2.CorrectedError({ feedback: "Use another tool" })).pipe(
-              Effect.mapError(() => new Tool.Failure({ message: "Use another tool" })),
-            ),
-        }),
-      }, { codemode: false })
+      yield* registry.register(
+        {
+          corrected: Tool.make({
+            description: "Fail with user correction feedback",
+            input: Schema.Struct({}),
+            output: Schema.Struct({}),
+            execute: () =>
+              Effect.fail(new PermissionV2.CorrectedError({ feedback: "Use another tool" })).pipe(
+                Effect.mapError(() => new Tool.Failure({ message: "Use another tool" })),
+              ),
+          }),
+        },
+        { codemode: false },
+      )
       yield* admit(session, "Call corrected")
 
       responses = [reply.tool("call-corrected", "corrected", {}), reply.stop()]
@@ -3402,14 +3666,17 @@ describe("SessionRunnerLLM", () => {
     Effect.gen(function* () {
       const session = yield* setup
       const registry = yield* ToolRegistry.Service
-      yield* registry.register({
-        question: Tool.make({
-          description: "Ask the user",
-          input: Schema.Struct({}),
-          output: Schema.Struct({}),
-          execute: () => Effect.die(new QuestionTool.CancelledError()),
-        }),
-      }, { codemode: false })
+      yield* registry.register(
+        {
+          question: Tool.make({
+            description: "Ask the user",
+            input: Schema.Struct({}),
+            output: Schema.Struct({}),
+            execute: () => Effect.die(new QuestionTool.CancelledError()),
+          }),
+        },
+        { codemode: false },
+      )
       yield* admit(session, "Ask then stop")
 
       responses = [reply.tool("call-question", "question", {}), []]

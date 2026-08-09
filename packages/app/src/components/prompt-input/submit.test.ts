@@ -19,6 +19,8 @@ const optimistic: Array<{
 const storedSessions: Record<string, Array<{ id: string; title?: string }>> = {}
 const promoted: Array<{ directory: string; sessionID: string }> = []
 const sentShell: string[] = []
+const restoredPrompts: Prompt[] = []
+const toasts: Array<{ title: string; description: string }> = []
 const syncedDirectories: string[] = []
 const promotedDrafts: Array<{ draftID: string; server: string; sessionId: string }> = []
 const modernSessionDirectories = new Map<string, string>()
@@ -31,9 +33,11 @@ const legacyAborts: string[] = []
 const abortedBackends: Array<"v1" | "v2"> = []
 let modernPromptError: Error | undefined
 let modernCommandError: Error | undefined
+let modernShellError: Error | undefined
 let modernSessionGetError: unknown
 let modernCommands: Array<{ name: string }> = []
 let modernPromptBarrier: Promise<void> | undefined
+let modernShellBarrier: Promise<void> | undefined
 
 let params: { id?: string } = {}
 let search: { draftId?: string } = {}
@@ -52,7 +56,7 @@ const prompt = {
     set: () => undefined,
   },
   reset: () => undefined,
-  set: () => undefined,
+  set: (value: Prompt) => restoredPrompts.push(value),
   context: {
     add: () => undefined,
     remove: () => undefined,
@@ -114,7 +118,10 @@ beforeAll(async () => {
 
   mock.module("@opencode-ai/ui/toast", () => ({
     Toast: { Region: () => null },
-    showToast: () => 0,
+    showToast: (input: { title: string; description: string }) => {
+      toasts.push(input)
+      return 0
+    },
   }))
 
   mock.module("@opencode-ai/core/util/encode", () => ({
@@ -212,6 +219,8 @@ beforeAll(async () => {
             sessionExtrasV2: {
               shell: async (input: { sessionID: string }) => {
                 sentShell.push(modernSessionDirectories.get(input.sessionID) ?? "/repo/main")
+                await modernShellBarrier
+                if (modernShellError) throw modernShellError
               },
             },
           },
@@ -301,6 +310,8 @@ beforeEach(() => {
   params = {}
   search = {}
   sentShell.length = 0
+  restoredPrompts.length = 0
+  toasts.length = 0
   modernSessionDirectories.clear()
   modernPromptSeeded.length = 0
   modernPromptDeliveries.length = 0
@@ -311,9 +322,11 @@ beforeEach(() => {
   abortedBackends.length = 0
   modernPromptError = undefined
   modernCommandError = undefined
+  modernShellError = undefined
   modernSessionGetError = undefined
   modernCommands = []
   modernPromptBarrier = undefined
+  modernShellBarrier = undefined
   syncedDirectories.length = 0
   selected = "/repo/worktree-a"
   variant = undefined
@@ -323,6 +336,144 @@ beforeEach(() => {
 })
 
 describe("prompt submit worktree selection", () => {
+  test("keeps the draft and skips V1 submission while the composer is blocked", async () => {
+    params = { id: "session-1" }
+    const submitting: boolean[] = []
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      sessionBackend: () => "v1",
+      blocked: () => true,
+      onSubmittingChange: (value) => submitting.push(value),
+    })
+
+    await submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter" }))
+
+    expect(modernPromptDeliveries).toEqual([])
+    expect(optimistic).toEqual([])
+    expect(submitting).toEqual([])
+    expect(prompt.current()).toEqual([{ type: "text", content: "ls", start: 0, end: 2 }])
+  })
+
+  test("accepts the selected V2 follow-up lane while the composer has a request wait", async () => {
+    params = { id: "session-1" }
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => false,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      sessionBackend: () => "v2",
+      preferredFollowup: () => "queue",
+      blocked: () => true,
+    })
+
+    await submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter" }))
+
+    expect(modernPromptDeliveries).toEqual(["queue"])
+  })
+
+  test("allows a blocked busy session to stop without allowing a prompt send", async () => {
+    params = { id: "session-1" }
+    promptValue = [{ type: "text", content: "", start: 0, end: 0 }]
+    const submitting: boolean[] = []
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: () => 0,
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      sessionBackend: () => "v2",
+      blocked: () => true,
+      onAbort: (backend) => abortedBackends.push(backend),
+      onSubmittingChange: (value) => submitting.push(value),
+    })
+
+    await submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter" }))
+
+    expect(modernInterrupts).toEqual(["session-1"])
+    expect(modernPromptDeliveries).toEqual([])
+    expect(abortedBackends).toEqual(["v2"])
+    expect(submitting).toEqual([true, false])
+  })
+
+  test("detaches V2 shell submission and restores the draft after a rejected request", async () => {
+    params = { id: "session-1" }
+    const draft = promptValue
+    const modes: Array<"normal" | "shell"> = []
+    let release: () => void = () => undefined
+    modernShellBarrier = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    modernShellError = new Error("shell failed")
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "shell",
+      working: () => false,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: (mode) => modes.push(mode),
+      setPopover: () => undefined,
+      sessionBackend: () => "v2",
+    })
+
+    let settled = false
+    const handled = submit.handleSubmit({ preventDefault: () => undefined } as Event).then(() => {
+      settled = true
+    })
+    await Bun.sleep(0)
+    const detached = settled
+    release()
+    await handled
+    await Bun.sleep(0)
+
+    expect(detached).toBe(true)
+    expect(sentShell).toEqual(["/repo/main"])
+    expect(restoredPrompts).toEqual([draft])
+    expect(modes).toEqual(["normal", "shell"])
+    expect(toasts).toContainEqual({
+      title: "prompt.toast.shellSendFailed.title",
+      description: "shell failed",
+    })
+  })
+
   test("resolves a checking V2 session before interrupting it", async () => {
     params = { id: "session-1" }
     const submit = createPromptSubmit({
@@ -381,6 +532,37 @@ describe("prompt submit worktree selection", () => {
     expect(abortedBackends).toEqual(["v1"])
   })
 
+  test("queues a V1 follow-up while backend detection is still resolving", async () => {
+    params = { id: "session-1" }
+    modernSessionGetError = { status: 404 }
+    const queued: unknown[] = []
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      sessionBackend: () => "checking",
+      shouldQueue: () => true,
+      onQueue: (draft) => queued.push(draft),
+    })
+
+    await submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter" }))
+
+    expect(modernSessionGets).toEqual(["session-1"])
+    expect(queued).toHaveLength(1)
+    expect(modernPromptDeliveries).toEqual([])
+  })
+
   test("does not call the wrong abort endpoint when backend resolution fails", async () => {
     params = { id: "session-1" }
     modernSessionGetError = new Error("offline")
@@ -413,9 +595,7 @@ describe("prompt submit worktree selection", () => {
   test("reads an edit submit callback that becomes available after setup", async () => {
     params = { id: "session-1" }
     let edit: { id: string } | undefined
-    let onEditSubmit:
-      | ((input: { id: string; text: string }) => Promise<"applied" | "detached" | false>)
-      | undefined
+    let onEditSubmit: ((input: { id: string; text: string }) => Promise<"applied" | "detached" | false>) | undefined
     const edits: Array<{ id: string; text: string }> = []
     const submit = createPromptSubmit({
       prompt,
@@ -446,6 +626,39 @@ describe("prompt submit worktree selection", () => {
     await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
 
     expect(edits).toEqual([{ id: "pending-1", text: "updated pending text" }])
+  })
+
+  test("accepts a V2 pending edit save while the composer has a request wait", async () => {
+    params = { id: "session-1" }
+    const edits: Array<{ id: string; text: string }> = []
+    promptValue = [{ type: "text", content: "updated while waiting", start: 0, end: 21 }]
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      sessionBackend: () => "v2",
+      blocked: () => true,
+      edit: () => ({ id: "pending-1" }),
+      onEditSubmit: () => async (input) => {
+        edits.push(input)
+        return "applied"
+      },
+    })
+
+    await submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter" }))
+
+    expect(edits).toEqual([{ id: "pending-1", text: "updated while waiting" }])
   })
 
   test("reads the latest worktree accessor value per submit", async () => {
@@ -682,6 +895,42 @@ describe("prompt submit worktree selection", () => {
     expect(submitting).toEqual([true, false, true, false])
   })
 
+  test("scopes an in-flight V2 admission lock to its session", async () => {
+    params = { id: "session-1" }
+    let sessionID = "session-1"
+    const barrier = Promise.withResolvers<void>()
+    modernPromptBarrier = barrier.promise
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: sessionID }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      sessionBackend: () => "v2",
+      preferredFollowup: () => "steer",
+    })
+
+    const first = submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter" }))
+    await Promise.resolve()
+    sessionID = "session-2"
+    params = { id: sessionID }
+    modernPromptBarrier = undefined
+    await submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter" }))
+
+    expect(modernPromptDeliveries).toEqual(["steer", "steer"])
+    barrier.resolve()
+    await first
+  })
+
   test("preserves the selected V2 follow-up lane before working is projected", async () => {
     params = { id: "session-1" }
     let preferred: "steer" | "queue" = "queue"
@@ -705,15 +954,16 @@ describe("prompt submit worktree selection", () => {
     })
 
     await submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter" }))
-    await submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter" }))
+    await submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true }))
     preferred = "steer"
+    await submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter" }))
     await submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true }))
     await Promise.resolve()
 
-    expect(modernPromptDeliveries).toEqual([undefined, "queue", "queue"])
+    expect(modernPromptDeliveries).toEqual(["queue", "steer", "steer", "queue"])
   })
 
-  test("preserves the selected V2 follow-up lane after a foreground custom command", async () => {
+  test("preserves the selected V2 follow-up lane after a custom command", async () => {
     params = { id: "session-1" }
     promptValue = [{ type: "text", content: "/review", start: 0, end: 7 }]
     modernCommands = [{ name: "review" }]
@@ -740,10 +990,10 @@ describe("prompt submit worktree selection", () => {
     await submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter" }))
     await Promise.resolve()
 
-    expect(modernCommandDeliveries).toEqual([undefined, "queue"])
+    expect(modernCommandDeliveries).toEqual(["queue", "queue"])
   })
 
-  test("clears the V2 foreground admission window when a custom command fails", async () => {
+  test("preserves the selected V2 lane when a custom command fails", async () => {
     params = { id: "session-1" }
     promptValue = [{ type: "text", content: "/review", start: 0, end: 7 }]
     modernCommands = [{ name: "review" }]
@@ -774,10 +1024,10 @@ describe("prompt submit worktree selection", () => {
     await submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter" }))
     await Promise.resolve()
 
-    expect(modernCommandDeliveries).toEqual([undefined, undefined])
+    expect(modernCommandDeliveries).toEqual(["queue", "queue"])
   })
 
-  test("clears the V2 foreground admission window when admission fails", async () => {
+  test("preserves the selected V2 lane when admission fails", async () => {
     params = { id: "session-1" }
     modernPromptError = new Error("admission failed")
     const submit = createPromptSubmit({
@@ -805,10 +1055,10 @@ describe("prompt submit worktree selection", () => {
     await submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter" }))
     await Promise.resolve()
 
-    expect(modernPromptDeliveries).toEqual([undefined, undefined])
+    expect(modernPromptDeliveries).toEqual(["queue", "queue"])
   })
 
-  test("clears the V2 foreground admission window after the projected busy cycle", async () => {
+  test("does not derive the selected V2 lane from the projected busy cycle", async () => {
     params = { id: "session-1" }
     const submit = createPromptSubmit({
       prompt,
@@ -834,7 +1084,7 @@ describe("prompt submit worktree selection", () => {
     await submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter" }))
     await Promise.resolve()
 
-    expect(modernPromptDeliveries).toEqual([undefined, undefined])
+    expect(modernPromptDeliveries).toEqual(["queue", "queue"])
   })
 
   test("seeds new sessions before V2 prompts are admitted", async () => {

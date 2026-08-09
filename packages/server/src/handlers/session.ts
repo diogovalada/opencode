@@ -254,6 +254,8 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 files: ctx.payload.files,
                 agents: ctx.payload.agents,
                 metadata: ctx.payload.metadata,
+                selection: ctx.payload.selection,
+                synthetic: ctx.payload.synthetic,
                 delivery: ctx.payload.delivery,
                 resume: ctx.payload.resume,
               })
@@ -561,6 +563,15 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 }),
             ),
             Effect.catchTag(
+              "Session.MessageNotFoundError",
+              (error) =>
+                new MessageNotFoundError({
+                  sessionID: error.sessionID,
+                  messageID: error.messageID,
+                  message: `Message not found: ${error.messageID}`,
+                }),
+            ),
+            Effect.catchTag(
               "Session.BusyError",
               (error) =>
                 new SessionBusyError({
@@ -684,6 +695,27 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                     message:
                       "Pending input order must contain each current mutable input exactly once and preserve delivery lanes",
                     resource: error.sessionID,
+                  }),
+              }),
+            ),
+          }
+        }),
+      )
+      .handle(
+        "session.pending.resume",
+        Effect.fn(function* (ctx) {
+          return {
+            data: yield* session.resumePending(ctx.params.sessionID).pipe(
+              Effect.catchTags({
+                "Session.NotFoundError": (error) =>
+                  new SessionNotFoundError({
+                    message: error.message,
+                    sessionID: error.sessionID,
+                  }),
+                "Session.BusyError": (error) =>
+                  new SessionBusyError({
+                    sessionID: error.sessionID,
+                    message: `Resolve the staged revert before resuming session: ${error.sessionID}`,
                   }),
               }),
             ),

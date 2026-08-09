@@ -63,6 +63,7 @@ export const SessionTable = sqliteTable(
     time_compacting: integer(),
     time_archived: integer(),
     time_suspended: integer(),
+    pending_paused: integer({ mode: "boolean" }).notNull().default(false),
   },
   (table) => [
     index("session_project_idx").on(table.project_id),
@@ -138,6 +139,7 @@ export const SessionPendingTable = sqliteTable(
     type: text().$type<SessionPending.Info["type"]>().notNull(),
     data: text({ mode: "json" }).$type<UserData | SyntheticData | Record<string, never>>().notNull(),
     delivery: text().$type<SessionPending.Delivery>(),
+    prompt_id: text().$type<SessionMessage.ID>(),
     admitted_seq: integer().notNull(),
     order_seq: integer().notNull(),
     time_created: integer()
@@ -150,6 +152,7 @@ export const SessionPendingTable = sqliteTable(
       .on(table.session_id)
       .where(sql`${table.type} = 'compaction'`),
     uniqueIndex("session_pending_session_admitted_seq_idx").on(table.session_id, table.admitted_seq),
+    uniqueIndex("session_pending_prompt_id_idx").on(table.prompt_id),
   ],
 )
 

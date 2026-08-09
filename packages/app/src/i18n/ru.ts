@@ -651,6 +651,8 @@ export const dict = {
   "session.followupDock.sendNow": "Отправить сейчас",
   "session.followupDock.edit": "Редактировать",
   "session.followupDock.editBlockedByDraft": "Отправьте или очистите текущий черновик перед редактированием ожидающего сообщения.",
+  "session.followupDock.paused": "Последующие сообщения приостановлены",
+  "session.followupDock.resume": "Возобновить",
   "session.followupDock.moveUp": "Переместить вверх",
   "session.followupDock.moveDown": "Переместить вниз",
   "session.followupDock.editingState": "Редактирование",

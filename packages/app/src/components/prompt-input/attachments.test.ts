@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { attachmentMime, pickAttachmentFiles } from "./files"
+import { createPromptAttachmentsCore } from "./attachments"
 import { pasteMode } from "./paste"
 
 describe("attachmentMime", () => {
@@ -85,6 +86,27 @@ describe("pickAttachmentFiles", () => {
     })
     await handled.promise
     expect(errors).toEqual([error])
+  })
+})
+
+describe("prompt attachments", () => {
+  test("does not add attachments while a pending follow-up is being edited", async () => {
+    const prompt = [{ type: "text" as const, content: "editing", start: 0, end: 7 }]
+    const updates: unknown[] = []
+    const attachments = createPromptAttachmentsCore({
+      capture: () => ({
+        current: () => prompt,
+        cursor: () => 7,
+        set: (next) => updates.push(next),
+      }),
+      editor: () => ({}) as HTMLDivElement,
+      disabled: () => true,
+    })
+
+    const added = await attachments.addAttachment(new File(["hello"], "hello.txt", { type: "text/plain" }))
+
+    expect(added).toBe(false)
+    expect(updates).toEqual([])
   })
 })
 

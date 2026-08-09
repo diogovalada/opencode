@@ -55,5 +55,7 @@ export const migrations = (
     import("./migration/20260709190621_session_pending_table"),
     import("./migration/20260710025429_instruction_sync"),
     import("./migration/20260718161945_pending-input-order"),
+    import("./migration/20260719185646_pending-pause"),
+    import("./migration/20260720164410_pending-prompt-context"),
   ])
 ).map((module) => module.default) satisfies DatabaseMigration.Migration[]
