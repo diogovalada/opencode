@@ -37,6 +37,12 @@ export const ProviderState = Schema.Record(Schema.String, Schema.Unknown).annota
 })
 export type ProviderState = typeof ProviderState.Type
 
+export interface Selection extends Schema.Schema.Type<typeof Selection> {}
+export const Selection = Schema.Struct({
+  agent: Agent.ID.pipe(optional),
+  model: Model.Ref.pipe(optional),
+}).annotate({ identifier: "Session.Message.Selection" })
+
 export interface AgentSelected extends Schema.Schema.Type<typeof AgentSelected> {}
 export const AgentSelected = Schema.Struct({
   ...Base,
@@ -59,6 +65,7 @@ export const User = Schema.Struct({
   files: Prompt.fields.files,
   agents: Prompt.fields.agents,
   skills: Prompt.fields.skills,
+  selection: Selection.pipe(optional),
   type: Schema.tag("user"),
 }).annotate({ identifier: "Session.Message.User" })
 

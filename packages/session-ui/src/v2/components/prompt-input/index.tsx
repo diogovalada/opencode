@@ -113,7 +113,7 @@ export function PromptInputV2(props: PromptInputV2Props) {
         }}
         onSubmit={(event) => {
           event.preventDefault()
-          if (!props.disabled) props.controller.submit()
+          if (!props.disabled) props.controller.submit(event)
         }}
         onDragEnter={props.controller.onDragEnter}
         onDragOver={props.controller.onDragOver}
@@ -170,7 +170,7 @@ export function PromptInputV2(props: PromptInputV2Props) {
               if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
                 event.preventDefault()
                 if (event.repeat) return
-                props.controller.submit()
+                props.controller.submit(event)
               }
             }}
             onKeyUp={updateCursor}
@@ -247,11 +247,15 @@ export function PromptInputV2(props: PromptInputV2Props) {
           <PromptInputV2SubmitButton
             mode={state.mode}
             stopping={view.submit.stopping()}
+            editing={view.submit.editing?.() ?? false}
             disabled={!props.controller.canSubmit()}
             sendLabel="Send"
             stopLabel="Stop"
+            saveLabel="Save"
+            cancelLabel="Cancel"
             onSubmit={props.controller.submit}
             onStop={props.controller.stop}
+            onCancelEdit={view.submit.onCancelEdit}
           />
         </div>
       </form>
@@ -655,42 +659,67 @@ export function PromptInputV2Popover(props: {
 export function PromptInputV2SubmitButton(props: {
   mode: PromptInputV2Mode
   stopping: boolean
+  editing: boolean
   disabled: boolean
   sendLabel: string
   stopLabel: string
+  saveLabel: string
+  cancelLabel: string
   onSubmit: () => void
   onStop: () => void
+  onCancelEdit?: () => void
 }) {
   return (
-    <TooltipV2
-      placement="top"
-      inactive={!props.stopping && props.disabled}
-      value={props.stopping ? props.stopLabel : props.sendLabel}
-    >
-      <IconButton
-        data-action="prompt-submit"
-        type="button"
-        disabled={!props.stopping && props.disabled}
-        tabIndex={props.mode === "normal" ? undefined : -1}
-        icon={props.stopping ? "stop" : props.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
-        variant="primary"
-        class="size-7 rounded-md p-[6px] text-v2-icon-icon-muted shadow-[var(--v2-elevation-button-contrast)] disabled:opacity-50"
-        style={{
-          "background-image":
-            "linear-gradient(180deg,var(--v2-alpha-light-20) 0%,var(--v2-alpha-light-0) 100%),linear-gradient(90deg,var(--v2-background-bg-contrast) 0%,var(--v2-background-bg-contrast) 100%)",
-        }}
-        aria-label={props.stopping ? props.stopLabel : props.sendLabel}
-        onClick={(event) => {
-          event.preventDefault()
-          event.stopPropagation()
-          if (props.stopping) {
-            props.onStop()
-            return
+    <div class="flex items-center gap-1">
+      <Show when={props.editing}>
+        <TooltipV2 placement="top" value={props.cancelLabel}>
+          <IconButton
+            data-action="prompt-edit-cancel"
+            type="button"
+            icon="close"
+            variant="ghost"
+            class="size-7 rounded-md p-[6px]"
+            aria-label={props.cancelLabel}
+            onClick={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              props.onCancelEdit?.()
+            }}
+          />
+        </TooltipV2>
+      </Show>
+      <TooltipV2
+        placement="top"
+        inactive={!props.editing && !props.stopping && props.disabled}
+        value={props.editing ? props.saveLabel : props.stopping ? props.stopLabel : props.sendLabel}
+      >
+        <IconButton
+          data-action="prompt-submit"
+          type="button"
+          disabled={!props.stopping && props.disabled}
+          tabIndex={props.mode === "normal" ? undefined : -1}
+          icon={
+            props.editing ? "pencil-line" : props.stopping ? "stop" : props.mode === "shell" ? "arrow-undo-down" : "arrow-up"
           }
-          props.onSubmit()
-        }}
-      />
-    </TooltipV2>
+          variant="primary"
+          class="size-7 rounded-md p-[6px] text-v2-icon-icon-muted shadow-[var(--v2-elevation-button-contrast)] disabled:opacity-50"
+          style={{
+            "background-image":
+              "linear-gradient(180deg,var(--v2-alpha-light-20) 0%,var(--v2-alpha-light-0) 100%),linear-gradient(90deg,var(--v2-background-bg-contrast) 0%,var(--v2-background-bg-contrast) 100%)",
+          }}
+          aria-label={props.editing ? props.saveLabel : props.stopping ? props.stopLabel : props.sendLabel}
+          onClick={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            if (props.stopping) {
+              props.onStop()
+              return
+            }
+            props.onSubmit()
+          }}
+        />
+      </TooltipV2>
+    </div>
   )
 }
 

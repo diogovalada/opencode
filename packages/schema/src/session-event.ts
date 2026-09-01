@@ -170,6 +170,7 @@ export const InputAdmitted = Event.durable({
   schema: {
     ...InputRef,
     input: SessionPending.Message,
+    foregroundPauseSeq: NonNegativeInt.pipe(optional),
   },
 })
 export type InputAdmitted = typeof InputAdmitted.Type
@@ -180,6 +181,26 @@ export const InputCancelled = Event.durable({
   schema: InputRef,
 })
 export type InputCancelled = typeof InputCancelled.Type
+
+export const InputEdited = Event.durable({
+  type: "session.input.edited",
+  ...options,
+  schema: {
+    ...InputRef,
+    text: Schema.String,
+  },
+})
+export type InputEdited = typeof InputEdited.Type
+
+export const InputReordered = Event.durable({
+  type: "session.input.reordered",
+  ...options,
+  schema: {
+    ...InputRef,
+    beforeInputID: SessionMessage.ID.pipe(optional),
+  },
+})
+export type InputReordered = typeof InputReordered.Type
 
 export const InputSteered = Event.durable({
   type: "session.input.steered",
@@ -194,6 +215,20 @@ export const InputQueued = Event.durable({
   schema: InputRef,
 })
 export type InputQueued = typeof InputQueued.Type
+
+export const Paused = Event.durable({
+  type: "session.paused",
+  ...options,
+  schema: Base,
+})
+export type Paused = typeof Paused.Type
+
+export const Resumed = Event.durable({
+  type: "session.resumed",
+  ...options,
+  schema: Base,
+})
+export type Resumed = typeof Resumed.Type
 
 export namespace Execution {
   export const Started = Event.durable({ type: "session.execution.started", ...options, schema: Base })
@@ -603,8 +638,12 @@ export const Definitions = Event.inventory(
   InputPromoted,
   InputAdmitted,
   InputCancelled,
+  InputEdited,
+  InputReordered,
   InputSteered,
   InputQueued,
+  Paused,
+  Resumed,
   Execution.Started,
   Execution.Succeeded,
   Execution.Failed,

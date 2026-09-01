@@ -126,7 +126,7 @@ export function usePromptInputV2Controller(props: PromptInputV2ControllerProps):
       .join("")
     return text.trim().length === 0 && attachments().length === 0 && commentCount() === 0
   })
-  const stopping = createMemo(() => working() && blank())
+  const stopping = createMemo(() => !props.pendingEdit && working() && blank())
   const placeholder = createMemo(() =>
     promptPlaceholder({
       mode: mode(),
@@ -210,8 +210,8 @@ export function usePromptInputV2Controller(props: PromptInputV2ControllerProps):
     },
     newSessionWorktree: () => props.newSessionWorktree,
     onNewSessionWorktreeReset: props.onNewSessionWorktreeReset,
-    shouldQueue: props.shouldQueue,
-    onQueue: props.onQueue,
+    followupDelivery: props.followupDelivery,
+    pendingEdit: () => props.pendingEdit,
     onAbort: props.onAbort,
     onSubmit: props.onSubmit,
     model: props.controls.model.selection,
@@ -397,12 +397,41 @@ export function usePromptInputV2Controller(props: PromptInputV2ControllerProps):
       submit: {
         stopping,
         working,
-        onSubmit: () => void submission.handleSubmit(new Event("submit")),
+        editing: () => !!props.pendingEdit,
+        onSubmit: (event) => void submission.handleSubmit(event ?? new Event("submit")),
         onStop: () => void submission.abort(),
+        onCancelEdit: () => cancelPendingEdit(),
       },
     },
   })
   Object.defineProperty(controller, "model", { get: () => props.controls.model })
+
+  const cancelPendingEdit = () => {
+    if (!props.pendingEdit) return
+    prompt.reset()
+    for (const item of prompt.context.items()) prompt.context.remove(item.key)
+    controller.dispatch({ type: "mode.normal" })
+    controller.dispatch({ type: "popover.close" })
+    controller.resetHistory()
+    props.pendingEdit.cancel()
+    controller.restoreFocus(0)
+  }
+
+  createEffect(
+    on(
+      () => props.pendingEdit?.id,
+      (id) => {
+        const edit = props.pendingEdit
+        if (!id || !edit) return
+        controller.dispatch({ type: "mode.normal" })
+        controller.dispatch({ type: "popover.close" })
+        controller.resetHistory()
+        prompt.set([{ type: "text", content: edit.text, start: 0, end: edit.text.length }], edit.text.length)
+        controller.restoreFocus(edit.text.length)
+      },
+      { defer: true },
+    ),
+  )
 
   command.register("prompt-input", () => [
     {
@@ -430,34 +459,6 @@ export function usePromptInputV2Controller(props: PromptInputV2ControllerProps):
       onSelect: () => controller.dispatch({ type: "mode.normal" }),
     },
   ])
-
-  createEffect(
-    on(
-      () => props.edit?.id,
-      (id) => {
-        const edit = props.edit
-        if (!id || !edit) return
-        prompt.context.items().forEach((item) => prompt.context.remove(item.key))
-        edit.context.forEach((item) =>
-          prompt.context.add({
-            type: item.type,
-            path: item.path,
-            selection: item.selection,
-            comment: item.comment,
-            commentID: item.commentID,
-            commentOrigin: item.commentOrigin,
-            preview: item.preview,
-          }),
-        )
-        controller.dispatch({ type: "mode.normal" })
-        controller.resetHistory()
-        prompt.set(edit.prompt, promptLength(edit.prompt))
-        controller.restoreFocus()
-        props.onEditLoaded?.()
-      },
-      { defer: true },
-    ),
-  )
 
   return controller as PromptInputV2ComposerController
 }

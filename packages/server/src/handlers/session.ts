@@ -315,6 +315,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 agents: ctx.payload.agents,
                 skills: ctx.payload.skills,
                 metadata: ctx.payload.metadata,
+                selection: ctx.payload.selection,
                 delivery: ctx.payload.delivery,
                 resume: ctx.payload.resume,
               })
@@ -686,6 +687,32 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         }),
       )
       .handle(
+        "session.pending.edit",
+        Effect.fn(function* (ctx) {
+          return yield* pendingMutation(
+            session.editPending({
+              sessionID: ctx.params.sessionID,
+              inputID: ctx.params.inputID,
+              text: ctx.payload.text,
+            }),
+            "Pending input can no longer be edited",
+          )
+        }),
+      )
+      .handle(
+        "session.pending.reorder",
+        Effect.fn(function* (ctx) {
+          return yield* pendingMutation(
+            session.reorderPending({
+              sessionID: ctx.params.sessionID,
+              inputID: ctx.params.inputID,
+              beforeInputID: ctx.payload.beforeInputID,
+            }),
+            "Pending input can no longer be reordered",
+          )
+        }),
+      )
+      .handle(
         "session.pending.cancel",
         Effect.fn(function* (ctx) {
           return yield* pendingMutation(
@@ -770,8 +797,34 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         }),
       )
       .handle(
+        "session.resume",
+        Effect.fn(function* (ctx) {
+          yield* session.resumePending(ctx.params.sessionID).pipe(
+            Effect.catchTag("Session.NotFoundError", (error) =>
+              Effect.fail(
+                new SessionNotFoundError({
+                  sessionID: error.sessionID,
+                  message: `Session not found: ${error.sessionID}`,
+                }),
+              ),
+            ),
+          )
+          return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle(
         "session.interrupt",
         Effect.fn(function* (ctx) {
+          yield* session.get(ctx.params.sessionID).pipe(
+            Effect.catchTag("Session.NotFoundError", (error) =>
+              Effect.fail(
+                new SessionNotFoundError({
+                  sessionID: error.sessionID,
+                  message: `Session not found: ${error.sessionID}`,
+                }),
+              ),
+            ),
+          )
           yield* session.interrupt(ctx.params.sessionID)
           return HttpApiSchema.NoContent.make()
         }),

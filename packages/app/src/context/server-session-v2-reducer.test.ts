@@ -22,7 +22,7 @@ describe("v2 session reducer", () => {
       data: {
         sessionID: "ses_1",
         inputID: "msg_user",
-        input: { type: "user", delivery: "steer", data: { text: "hello" } },
+        input: { type: "user", delivery: "steer", data: { text: "hello", skills: ["skill-a"] } },
       },
     })
     apply({
@@ -61,7 +61,7 @@ describe("v2 session reducer", () => {
       data: { sessionID: "ses_1", assistantMessageID: "msg_assistant", ordinal: 0, text: "hello" },
     })
 
-    expect(messages[0]).toMatchObject({ id: "msg_user", type: "user", text: "hello" })
+    expect(messages[0]).toMatchObject({ id: "msg_user", type: "user", text: "hello", skills: ["skill-a"] })
     expect(messages[1]).toMatchObject({
       id: "msg_assistant",
       type: "assistant",
@@ -236,5 +236,147 @@ describe("v2 session reducer", () => {
     )
 
     expect(result?.messages).toMatchObject([{ id: "msg_user", type: "user", text: "steer me" }])
+    expect(result?.pending).toEqual([])
+  })
+
+  test("preserves admission order while folding pending lane changes", () => {
+    const reducer = createV2SessionReducer()
+    let messages: SessionMessageInfo[] = []
+    const apply = (input: object) => {
+      const result = reducer.reduce(messages, event(input))
+      if (result) messages = result.messages
+      return result
+    }
+
+    apply({
+      ...base,
+      id: "evt_first",
+      type: "session.input.admitted",
+      data: {
+        sessionID: "ses_1",
+        inputID: "msg_first",
+        input: { type: "user", delivery: "queue", data: { text: "first" } },
+      },
+    })
+    const admitted = apply({
+      ...base,
+      id: "evt_second",
+      type: "session.input.admitted",
+      data: {
+        sessionID: "ses_1",
+        inputID: "msg_second",
+        input: { type: "user", delivery: "steer", data: { text: "second" } },
+      },
+    })
+    const steered = apply({
+      ...base,
+      id: "evt_steered",
+      type: "session.input.steered",
+      data: { sessionID: "ses_1", inputID: "msg_first" },
+    })
+
+    expect(admitted?.pending?.map((item) => item.id)).toEqual(["msg_first", "msg_second"])
+    expect(steered?.pending).toMatchObject([
+      { id: "msg_first", delivery: "steer" },
+      { id: "msg_second", delivery: "steer" },
+    ])
+  })
+
+  test("seeds pending inputs fetched before a promotion event", () => {
+    const reducer = createV2SessionReducer()
+    reducer.seedPending("ses_1", [
+      {
+        id: "msg_user",
+        sessionID: "ses_1",
+        timeCreated: 1,
+        type: "user",
+        delivery: "queue",
+        data: { text: "from list" },
+      },
+    ])
+
+    const result = reducer.reduce(
+      [],
+      event({
+        ...base,
+        id: "evt_promoted",
+        type: "session.input.promoted",
+        data: { sessionID: "ses_1", inputID: "msg_user" },
+      }),
+    )
+
+    expect(result?.pending).toEqual([])
+    expect(result?.messages).toMatchObject([{ id: "msg_user", type: "user", text: "from list" }])
+  })
+
+  test("folds a manual compaction barrier into pending state and settles it", () => {
+    const reducer = createV2SessionReducer()
+    const admitted = reducer.reduce(
+      [],
+      event({
+        ...base,
+        id: "evt_compaction_admitted",
+        type: "session.compaction.admitted",
+        data: { sessionID: "ses_1", inputID: "msg_compaction" },
+      }),
+    )
+
+    expect(admitted?.pending).toEqual([
+      {
+        id: "msg_compaction",
+        sessionID: "ses_1",
+        timeCreated: 1,
+        type: "compaction",
+      },
+    ])
+
+    const settled = reducer.reduce(
+      admitted?.messages ?? [],
+      event({
+        ...base,
+        id: "evt_compaction_ended",
+        type: "session.compaction.ended",
+        data: { sessionID: "ses_1", reason: "manual", recent: "summary", inputID: "msg_compaction" },
+      }),
+    )
+
+    expect(settled?.pending).toEqual([])
+  })
+
+  test("does not settle manual compaction barriers on automatic compaction events", () => {
+    const reducer = createV2SessionReducer()
+    reducer.seedPending("ses_1", [
+      {
+        id: "msg_compaction",
+        sessionID: "ses_1",
+        timeCreated: 1,
+        type: "compaction",
+      },
+    ])
+    reducer.reduce(
+      [],
+      event({
+        ...base,
+        id: "evt_auto_compaction_ended",
+        type: "session.compaction.ended",
+        data: { sessionID: "ses_1", reason: "auto", recent: "summary" },
+      }),
+    )
+
+    const admitted = reducer.reduce(
+      [],
+      event({
+        ...base,
+        id: "evt_user_admitted",
+        type: "session.input.admitted",
+        data: {
+          sessionID: "ses_1",
+          inputID: "msg_user",
+          input: { type: "user", delivery: "queue", data: { text: "after compaction" } },
+        },
+      }),
+    )
+
+    expect(admitted?.pending?.map((item) => item.id)).toEqual(["msg_compaction", "msg_user"])
   })
 })

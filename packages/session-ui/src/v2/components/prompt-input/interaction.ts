@@ -37,8 +37,10 @@ export type PromptInputV2ViewConfig = {
   submit: {
     stopping: Accessor<boolean>
     working?: Accessor<boolean>
-    onSubmit: () => void
+    editing?: Accessor<boolean>
+    onSubmit: (event?: Event) => void
     onStop: () => void
+    onCancelEdit?: () => void
   }
   shell?: {
     onOpen: () => void
@@ -213,7 +215,13 @@ export function createPromptInputV2Controller(input: {
       )
     }
     if (handled) return true
+    if (input.view.submit.editing?.() && event.key === "Escape") {
+      event.preventDefault()
+      input.view.submit.onCancelEdit?.()
+      return true
+    }
     const stop =
+      !input.view.submit.editing?.() &&
       input.view.submit.working?.() &&
       ((event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "g") ||
         event.key === "Escape")
@@ -357,8 +365,8 @@ export function createPromptInputV2Controller(input: {
     closeShell() {
       dispatch({ type: "mode.normal" })
     },
-    submit() {
-      input.view.submit.onSubmit()
+    submit(event?: Event) {
+      input.view.submit.onSubmit(event)
       dispatch({ type: "popover.close" })
     },
     stop() {

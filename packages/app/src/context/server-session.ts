@@ -1,6 +1,12 @@
 import { Binary } from "@opencode-ai/core/util/binary"
 import { retry } from "@opencode-ai/core/util/retry"
-import type { OpenCodeEvent, SessionApi, SessionInfo, SessionMessageInfo } from "@opencode-ai/client/promise"
+import type {
+  OpenCodeEvent,
+  SessionApi,
+  SessionInfo,
+  SessionMessageInfo,
+  SessionPendingInfo,
+} from "@opencode-ai/client/promise"
 import type { Message, Part, Todo } from "@/types"
 import type { FileDiffInfo, PermissionRequest, QuestionRequest, SessionStatus } from "@opencode-ai/client/promise"
 import { batch } from "solid-js"
@@ -8,7 +14,11 @@ import { createStore, produce, reconcile } from "solid-js/store"
 import { rootSession } from "@/utils/session-route"
 import { normalizeSessionMessages } from "@/utils/session-message"
 import { dropSessionCaches, pickSessionCacheEvictions, SESSION_CACHE_LIMIT } from "./global-sync/session-cache"
-import { createV2SessionReducer, type V2SessionReduction } from "./server-session-v2-reducer"
+import {
+  createV2SessionReducer,
+  type SessionPendingState,
+  type V2SessionReduction,
+} from "./server-session-v2-reducer"
 import type { ServerApi } from "@/utils/server"
 
 type MessageApi = ServerApi["message"]
@@ -20,6 +30,22 @@ const initialMessagePageSize = 20
 const historyMessagePageSize = 200
 const sessionInfoLimit = 2_048
 const emptyIDs: ReadonlySet<string> = new Set()
+const emptyPendingState = (): SessionPendingState => ({ paused: false, items: [] })
+
+function normalizePendingState(value: unknown): SessionPendingState {
+  if (Array.isArray(value)) return { paused: false, items: value as SessionPendingInfo[] }
+  if (!value || typeof value !== "object") return emptyPendingState()
+  const state = value as { paused?: unknown; items?: unknown }
+  return {
+    paused: state.paused === true,
+    items: Array.isArray(state.items) ? (state.items as SessionPendingInfo[]) : [],
+  }
+}
+
+function pendingSnapshot(state: SessionPendingState | undefined) {
+  if (!state) return ""
+  return `${state.paused}:${state.items.map((item) => item.id).join("\n")}`
+}
 
 function projectMessageSource(message: Message): SessionMessageInfo[] {
   if (message.role === "user") {
@@ -93,6 +119,12 @@ type MessageLoadBaseline = Pick<
   MessageLoadState,
   "touchedMessages" | "retainedMessages" | "touchedParts" | "clearedMessageParts"
 >
+
+type MessageLoadCompletion = {
+  generation: object
+  promise: Promise<void>
+  resolve: () => void
+}
 
 function mergeOptimisticPage(page: MessagePage, items: OptimisticItem[]) {
   if (items.length === 0) return { ...page, observed: [] as { messageID: string; parts: Part[] }[] }
@@ -193,6 +225,7 @@ export function createServerSession(
     question: {} as Record<string, QuestionRequest[]>,
     message: {} as Record<string, Message[]>,
     session_message: {} as Record<string, SessionMessageInfo[]>,
+    pending: {} as Record<string, SessionPendingState | undefined>,
     part: {} as Record<string, Part[]>,
     part_text_accum_delta: {} as Record<string, string>,
     session_working(id: string) {
@@ -202,9 +235,17 @@ export function createServerSession(
   const requests = new Map<string, Promise<SessionInfo>>()
   const inflight = new Map<string, Promise<void>>()
   const inflightTodo = new Map<string, Promise<void>>()
+  const inflightPending = new Map<string, Promise<void>>()
+  const pendingMutations = new Map<string, Promise<void>>()
+  const queuedPendingRefresh = new Map<string, Promise<void>>()
+  const queuedSyncRefresh = new Map<string, Promise<void>>()
+  const pendingRevision = new Map<string, number>()
+  const statusRevision = new Map<string, number>()
+  const pendingKnown = new Set<string>()
   const optimistic = new Map<string, Map<string, OptimisticItem>>()
   const v2 = createV2SessionReducer()
   const messageLoads = new Map<string, MessageLoadState>()
+  const messageLoadCompletions = new Map<string, MessageLoadCompletion>()
   const pendingParts = new Map<string, Map<string, Set<string>>>()
   const orphanParts = new Map<string, Set<string>>()
   const removedMessages = new Map<string, Set<string>>()
@@ -254,6 +295,7 @@ export function createServerSession(
         ...requests.keys(),
         ...inflight.keys(),
         ...inflightTodo.keys(),
+        ...inflightPending.keys(),
         ...messageLoads.keys(),
         ...optimistic.keys(),
         ...Object.entries(data.permission)
@@ -471,6 +513,13 @@ export function createServerSession(
       requests.delete(sessionID)
       inflight.delete(sessionID)
       inflightTodo.delete(sessionID)
+      inflightPending.delete(sessionID)
+      pendingMutations.delete(sessionID)
+      queuedPendingRefresh.delete(sessionID)
+      queuedSyncRefresh.delete(sessionID)
+      pendingRevision.delete(sessionID)
+      statusRevision.delete(sessionID)
+      pendingKnown.delete(sessionID)
       messageLoads.delete(sessionID)
       v2.clear(sessionID)
       pendingParts.delete(sessionID)
@@ -480,6 +529,7 @@ export function createServerSession(
     setData(
       produce((draft) => {
         dropSessionCaches(draft, sessionIDs)
+        sessionIDs.forEach((sessionID) => delete draft.pending[sessionID])
       }),
     )
     setMeta(
@@ -501,6 +551,7 @@ export function createServerSession(
       ...requests.keys(),
       ...inflight.keys(),
       ...inflightTodo.keys(),
+      ...inflightPending.keys(),
       ...messageLoads.keys(),
       ...optimistic.keys(),
       ...Object.entries(data.permission)
@@ -518,6 +569,11 @@ export function createServerSession(
     evict(
       pickSessionCacheEvictions({ seen, keep: sessionID, limit: SESSION_CACHE_LIMIT, preserve: protectedSessions() }),
     )
+
+  const setStatus = (sessionID: string, status: SessionStatus) => {
+    statusRevision.set(sessionID, (statusRevision.get(sessionID) ?? 0) + 1)
+    setData("session_status", sessionID, reconcile(status))
+  }
 
   const fetchMessages = async (sessionID: string, limit: number, before?: string, onAttempt?: () => void) => {
     const request = (cursor?: string) =>
@@ -692,9 +748,23 @@ export function createServerSession(
     })
   }
 
-  const loadMessages = async (sessionID: string, limit: number, before?: string, mode?: "replace" | "prepend") => {
-    if (meta.loading[sessionID]) return
+  const loadMessages = async (
+    sessionID: string,
+    limit: number,
+    before?: string,
+    mode?: "replace" | "prepend",
+    freshAfterCurrent = false,
+  ): Promise<void> => {
     const active = generation(sessionID)
+    const current = messageLoadCompletions.get(sessionID)
+    if (current?.generation === active) {
+      await current.promise
+      if (freshAfterCurrent) return loadMessages(sessionID, limit, before, mode, true)
+      return
+    }
+    const settled = Promise.withResolvers<void>()
+    const completion = { generation: active, promise: settled.promise, resolve: () => settled.resolve() }
+    messageLoadCompletions.set(sessionID, completion)
     const load: MessageLoadState = {
       touchedMessages: new Set(),
       removedMessages: new Set(),
@@ -712,7 +782,11 @@ export function createServerSession(
     setMeta("loading", sessionID, true)
     let applied = false
     try {
-      const page = await fetchMessages(sessionID, limit, before, () => resetMessageLoad(sessionID, load))
+      let attempted = false
+      const page = await fetchMessages(sessionID, limit, before, () => {
+        if (attempted) resetMessageLoad(sessionID, load)
+        attempted = true
+      })
       const first = page.session.reduce<Message | undefined>(
         (oldest, message) => (!oldest || cmpMessage(message, oldest) < 0 ? message : oldest),
         undefined,
@@ -791,22 +865,179 @@ export function createServerSession(
       }
       if (messageLoads.get(sessionID) === load) messageLoads.delete(sessionID)
       if (generations.get(sessionID) === active) setMeta("loading", sessionID, false)
+      if (messageLoadCompletions.get(sessionID) === completion) messageLoadCompletions.delete(sessionID)
+      completion.resolve()
     }
   }
 
-  const sync = (sessionID: string, options?: { force?: boolean; messageLimit?: number }) => {
+  const seedPending = (sessionID: string, state: SessionPendingState) => {
+    v2.seedPending(sessionID, state)
+    setData("pending", sessionID, reconcile(state, { key: "id" }))
+    pendingKnown.add(sessionID)
+  }
+
+  const loadPending = (sessionID: string, requestOptions?: { force?: boolean }): Promise<void> => {
     touch(sessionID)
+    const active = generation(sessionID)
+    if (pendingKnown.has(sessionID) && !requestOptions?.force) return Promise.resolve()
+    const current = inflightPending.get(sessionID)
+    if (current && !requestOptions?.force) return current
+    if (current) {
+      const queued = queuedPendingRefresh.get(sessionID)
+      if (queued) return queued
+      const refresh = current
+        .catch(() => {})
+        .then(() => {
+          if (queuedPendingRefresh.get(sessionID) === refresh) queuedPendingRefresh.delete(sessionID)
+          if (generations.get(sessionID) !== active) return
+          return loadPending(sessionID, requestOptions)
+        })
+        .finally(() => {
+          if (queuedPendingRefresh.get(sessionID) === refresh) queuedPendingRefresh.delete(sessionID)
+        })
+      queuedPendingRefresh.set(sessionID, refresh)
+      return refresh
+    }
+
+    const request = (async () => {
+      try {
+        if (!sessionApi.pending) {
+          seedPending(sessionID, emptyPendingState())
+          return
+        }
+        while (generations.get(sessionID) === active) {
+          const revision = pendingRevision.get(sessionID) ?? 0
+          const response = await (options?.retry ?? retry)(() => sessionApi.pending.list({ sessionID }))
+          if (generations.get(sessionID) !== active) return
+          if ((pendingRevision.get(sessionID) ?? 0) !== revision) continue
+          seedPending(sessionID, normalizePendingState(response))
+          return
+        }
+      } catch (error) {
+        if (generations.get(sessionID) === active) pendingKnown.delete(sessionID)
+        throw error
+      }
+    })().finally(() => {
+      if (inflightPending.get(sessionID) === request) inflightPending.delete(sessionID)
+    })
+    inflightPending.set(sessionID, request)
+    return request
+  }
+
+  const admitPending = async <T extends SessionPendingInfo>(sessionID: string, request: () => Promise<T>) => {
+    touch(sessionID)
+    const active = generation(sessionID)
+    const revision = pendingRevision.get(sessionID) ?? 0
+    const item = await request()
+
+    if (generations.get(sessionID) === active && (pendingRevision.get(sessionID) ?? 0) === revision) {
+      pendingRevision.set(sessionID, revision + 1)
+      const state = data.pending[sessionID] ?? emptyPendingState()
+      seedPending(sessionID, {
+        paused: state.paused,
+        items: [...state.items.filter((entry) => entry.id !== item.id), item],
+      })
+    }
+    await loadPending(sessionID, { force: true }).catch(() => {})
+    return item
+  }
+
+  const mutatePending = async (
+    sessionID: string,
+    request: () => Promise<void>,
+    apply: (state: SessionPendingState) => SessionPendingState,
+  ) => {
+    const previous = pendingMutations.get(sessionID) ?? Promise.resolve()
+    const mutation = previous.catch(() => {}).then(async () => {
+      touch(sessionID)
+      const active = generation(sessionID)
+      try {
+        await request()
+      } catch (error) {
+        await loadPending(sessionID, { force: true }).catch(() => {})
+        throw error
+      }
+      if (generations.get(sessionID) === active) {
+        pendingRevision.set(sessionID, (pendingRevision.get(sessionID) ?? 0) + 1)
+        seedPending(sessionID, apply(data.pending[sessionID] ?? emptyPendingState()))
+      }
+      await loadPending(sessionID, { force: true }).catch(() => {})
+    })
+    pendingMutations.set(sessionID, mutation)
+    try {
+      await mutation
+    } finally {
+      if (pendingMutations.get(sessionID) === mutation) pendingMutations.delete(sessionID)
+    }
+  }
+
+  const invalidatePending = () => {
+    const sessions = new Set([...pendingKnown, ...inflightPending.keys()])
+    pendingKnown.clear()
+    for (const sessionID of sessions) pendingRevision.set(sessionID, (pendingRevision.get(sessionID) ?? 0) + 1)
+  }
+
+  const syncSession = (
+    sessionID: string,
+    options?: { force?: boolean; messageLimit?: number },
+    waitPending = false,
+  ): Promise<void> => {
+    touch(sessionID)
+    const active = generation(sessionID)
+    const current = inflight.get(sessionID)
+    if (current && options?.force) {
+      const previous = queuedSyncRefresh.get(sessionID) ?? current
+      const refresh: Promise<void> = previous
+        .catch(() => {})
+        .then(() => {
+          if (queuedSyncRefresh.get(sessionID) === refresh) queuedSyncRefresh.delete(sessionID)
+          if (generations.get(sessionID) !== active) return
+          return syncSession(sessionID, options, true)
+        })
+        .finally(() => {
+          if (queuedSyncRefresh.get(sessionID) === refresh) queuedSyncRefresh.delete(sessionID)
+        })
+      queuedSyncRefresh.set(sessionID, refresh)
+      return refresh
+    }
     return runInflight(inflight, sessionID, async () => {
       const cached = data.message[sessionID] !== undefined && meta.limit[sessionID] !== undefined
-      if (cached && data.info[sessionID] && !options?.force) return
-      await Promise.all([
-        resolve(sessionID, options),
-        cached && !options?.force
-          ? Promise.resolve()
-          : loadMessages(sessionID, options?.messageLimit ?? meta.limit[sessionID] ?? initialMessagePageSize),
-      ])
+      if (cached && data.info[sessionID] && pendingKnown.has(sessionID) && !options?.force) return
+      let before = ""
+      const pending =
+        pendingKnown.has(sessionID) && !options?.force ? Promise.resolve() : loadPending(sessionID, options)
+      const pendingReady = pending.then(() => {
+        before = pendingSnapshot(data.pending[sessionID])
+      })
+      const load = (freshAfterCurrent = false) =>
+        loadMessages(
+          sessionID,
+          options?.messageLimit ?? meta.limit[sessionID] ?? initialMessagePageSize,
+          undefined,
+          "replace",
+          freshAfterCurrent,
+        )
+      const messages = !cached || options?.force ? load(options?.force === true) : Promise.resolve()
+      const control = (async () => {
+        await Promise.all([pendingReady, messages])
+        if (generations.get(sessionID) !== active) return
+        await loadPending(sessionID, { force: true })
+        if (generations.get(sessionID) !== active) return
+        const after = pendingSnapshot(data.pending[sessionID])
+        if (before !== after) await load(true)
+      })()
+      const ready = Promise.all([resolve(sessionID, options), messages])
+      if (waitPending) {
+        await Promise.all([ready, control])
+        return
+      }
+      void control.catch(() => {})
+      await ready
     })
   }
+
+  const sync = (sessionID: string, options?: { force?: boolean; messageLimit?: number }) =>
+    syncSession(sessionID, options)
 
   const prefetch = async (sessionID: string, limit: number) => {
     touch(sessionID)
@@ -897,10 +1128,27 @@ export function createServerSession(
   const applyV2 = (event: OpenCodeEvent) => {
     if (!("data" in event) || !("sessionID" in event.data) || typeof event.data.sessionID !== "string") return
     const sessionID = event.data.sessionID
+    const eventType: string = event.type
+    const pendingEvent =
+      eventType === "session.input.admitted" ||
+      eventType === "session.input.promoted" ||
+      eventType === "session.input.cancelled" ||
+      eventType === "session.input.steered" ||
+      eventType === "session.input.queued" ||
+      eventType === "session.input.edited" ||
+      eventType === "session.input.reordered" ||
+      eventType === "session.pending.paused" ||
+      eventType === "session.pending.resumed" ||
+      eventType === "session.compaction.admitted" ||
+      (event.type === "session.compaction.ended" && event.data.reason === "manual") ||
+      (event.type === "session.compaction.failed" && event.data.reason === "manual")
+    if (pendingEvent) pendingRevision.set(sessionID, (pendingRevision.get(sessionID) ?? 0) + 1)
     const reduction = v2.reduce(data.session_message[sessionID] ?? [], event)
     if (reduction) {
       projectV2(reduction)
+      if (reduction.pending) setData("pending", sessionID, reconcile(reduction.pending, { key: "id" }))
       if (reduction.missing) hydrateV2Message(sessionID, reduction.missing)
+      if (reduction.refreshPending) void loadPending(sessionID, { force: true }).catch(() => {})
     }
 
     const info = data.info[sessionID]
@@ -920,27 +1168,24 @@ export function createServerSession(
     //   if (info) remember({ ...info, time: { ...info.time, archived: event.created, updated: event.created } })
     //   evict([sessionID])
     // }
-    if (event.type === "session.execution.started") setData("session_status", sessionID, { type: "busy" })
+    if (event.type === "session.execution.started") setStatus(sessionID, { type: "busy" })
     if (
       event.type === "session.execution.succeeded" ||
       event.type === "session.execution.failed" ||
       event.type === "session.execution.interrupted"
     )
-      setData("session_status", sessionID, { type: "idle" })
+      setStatus(sessionID, { type: "idle" })
     if (event.type === "session.retry.scheduled")
-      setData("session_status", sessionID, {
+      setStatus(sessionID, {
         type: "retry",
         attempt: event.data.attempt,
         message: event.data.error.message,
         next: event.data.at,
       })
     if (event.type === "session.forked") void resolve(sessionID, { force: true }).catch(() => {})
-    if (
-      event.type === "session.revert.staged" ||
-      event.type === "session.revert.cleared" ||
-      event.type === "session.revert.committed"
-    )
+    if (event.type === "session.revert.staged" || event.type === "session.revert.cleared")
       void resolve(sessionID, { force: true }).catch(() => {})
+    if (event.type === "session.revert.committed") void sync(sessionID, { force: true }).catch(() => {})
   }
 
   const apply = (event: { type: string; properties?: unknown }) => {
@@ -985,7 +1230,7 @@ export function createServerSession(
       }
       case "session.status": {
         const props = event.properties as { sessionID: string; status: SessionStatus }
-        setData("session_status", props.sessionID, reconcile(props.status))
+        setStatus(props.sessionID, props.status)
         return
       }
       case "message.updated": {
@@ -1257,6 +1502,8 @@ export function createServerSession(
   return {
     data,
     set: setData,
+    setStatus,
+    statusRevision: (sessionID: string) => statusRevision.get(sessionID) ?? 0,
     get: (sessionID: string) => data.info[sessionID],
     peek: (sessionID: string) => data.info[sessionID],
     remember,
@@ -1357,8 +1604,110 @@ export function createServerSession(
         await loadMessages(sessionID, count, meta.cursor[sessionID], "prepend")
       },
     },
-    evict(sessionID: string) {
-      if (protectedSessions().has(sessionID)) return
+    pending: {
+      loading: (sessionID: string) => inflightPending.has(sessionID),
+      load: loadPending,
+      admit: admitPending,
+      refreshPinned() {
+        invalidatePending()
+        return Promise.all(
+          [...pinned.keys()].map(async (sessionID) => {
+            await inflight.get(sessionID)?.catch(() => {})
+            await syncSession(sessionID, { force: true }, true)
+          }),
+        ).then(() => undefined)
+      },
+      async cancel(sessionID: string, inputID: string) {
+        await mutatePending(
+          sessionID,
+          () => sessionApi.pending.cancel({ sessionID, inputID }),
+          (state) => ({ ...state, items: state.items.filter((item) => item.id !== inputID) }),
+        )
+      },
+      async steer(sessionID: string, inputID: string) {
+        await mutatePending(
+          sessionID,
+          () => sessionApi.pending.steer({ sessionID, inputID }),
+          (state) => {
+            const item = state.items.find((entry) => entry.id === inputID)
+            if (!item || item.type === "compaction" || item.delivery === "steer") return state
+            return {
+              ...state,
+              items: [
+                ...state.items.filter((entry) => entry.id !== inputID),
+                { ...item, delivery: "steer" as const },
+              ],
+            }
+          },
+        )
+      },
+      async queue(sessionID: string, inputID: string) {
+        await mutatePending(
+          sessionID,
+          () => sessionApi.pending.queue({ sessionID, inputID }),
+          (state) => {
+            const item = state.items.find((entry) => entry.id === inputID)
+            if (!item || item.type === "compaction" || item.delivery === "queue") return state
+            return {
+              ...state,
+              items: [
+                ...state.items.filter((entry) => entry.id !== inputID),
+                { ...item, delivery: "queue" as const },
+              ],
+            }
+          },
+        )
+      },
+      async edit(sessionID: string, inputID: string, text: string) {
+        const pending = sessionApi.pending as typeof sessionApi.pending & {
+          edit(input: { sessionID: string; inputID: string; text: string }): Promise<void>
+        }
+        await mutatePending(
+          sessionID,
+          () => pending.edit({ sessionID, inputID, text }),
+          (state) => ({
+            ...state,
+            items: state.items.map((item) =>
+              item.id === inputID && item.type !== "compaction" ? { ...item, data: { ...item.data, text } } : item,
+            ),
+          }),
+        )
+      },
+      async reorder(sessionID: string, inputID: string, beforeInputID?: string) {
+        const pending = sessionApi.pending as typeof sessionApi.pending & {
+          reorder(input: { sessionID: string; inputID: string; beforeInputID?: string }): Promise<void>
+        }
+        await mutatePending(
+          sessionID,
+          () => pending.reorder({ sessionID, inputID, beforeInputID }),
+          (state) => {
+            const item = state.items.find((entry) => entry.id === inputID)
+            if (!item || item.type === "compaction") return state
+            const before = beforeInputID ? state.items.find((entry) => entry.id === beforeInputID) : undefined
+            if (beforeInputID && (!before || before.type === "compaction" || before.delivery !== item.delivery))
+              return state
+            const items = state.items.filter((entry) => entry.id !== inputID)
+            if (!beforeInputID) return { ...state, items: [...items, item] }
+            const index = items.findIndex((entry) => entry.id === beforeInputID)
+            if (index < 0) return state
+            items.splice(index, 0, item)
+            return { ...state, items }
+          },
+        )
+      },
+      async resume(sessionID: string) {
+        const session = sessionApi as SessionApi & {
+          resume(input: { sessionID: string }): Promise<void>
+        }
+        await mutatePending(
+          sessionID,
+          () => session.resume({ sessionID }),
+          (state) => ({ ...state, paused: false }),
+        )
+      },
+    },
+    evict(sessionID: string, options?: { force?: boolean }) {
+      if (!options?.force && protectedSessions().has(sessionID)) return
       seen.delete(sessionID)
       evict([sessionID])
     },

@@ -184,13 +184,23 @@ function userMessage(
   agent: string,
   model: { id: string; providerID: string; variant?: string },
 ): UserMessage {
+  const selection = (
+    message as SessionMessageUser & {
+      selection?: { agent?: string; model?: { id: string; providerID: string; variant?: string } }
+    }
+  ).selection
+  const selectedModel = selection?.model ?? model
   return {
     id: message.id,
     sessionID,
     role: "user",
     time: message.time,
-    agent,
-    model: { providerID: model.providerID, modelID: model.id, variant: model.variant },
+    agent: selection?.agent ?? agent,
+    model: {
+      providerID: selectedModel.providerID,
+      modelID: selectedModel.id,
+      variant: selectedModel.variant,
+    },
   }
 }
 

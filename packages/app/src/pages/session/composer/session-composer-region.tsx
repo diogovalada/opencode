@@ -131,18 +131,20 @@ export function SessionComposerRegion(props: {
                 "margin-top": `${-controller.lift()}px`,
               }}
             >
-              <Show when={controller.followup()?.items.length}>
+              <Show when={controller.followup()?.items.length || controller.followup()?.paused}>
                 <SessionFollowupDock
                   items={controller.followup()!.items}
-                  sending={controller.followup()!.sending}
-                  onSend={controller.followup()!.onSend}
+                  paused={controller.followup()!.paused}
+                  resuming={controller.followup()!.resuming}
+                  editDisabled={controller.followup()!.editDisabled}
+                  onChangeLane={controller.followup()!.onChangeLane}
+                  onMove={controller.followup()!.onMove}
                   onEdit={controller.followup()!.onEdit}
+                  onCancel={controller.followup()!.onCancel}
+                  onResume={controller.followup()!.onResume}
                 />
               </Show>
-              <Show
-                when={controller.child()}
-                fallback={<Show when={!controller.state.blocked()}>{props.promptInput}</Show>}
-              >
+              <Show when={controller.child()} fallback={props.promptInput}>
                 <div
                   ref={controller.setPromptRef}
                   class="w-full rounded-[12px] border border-border-weak-base bg-background-base p-3 text-16-regular text-text-weak"

@@ -1,12 +1,16 @@
 export * as SessionPending from "./pending"
 
-import { and, asc, eq, or } from "drizzle-orm"
+import { and, asc, eq, inArray, or, sql } from "drizzle-orm"
 import { DateTime, Effect, Schema } from "effect"
 import {
   Compaction,
   Delivery,
+  Edit,
   Info,
   Message,
+  Reorder,
+  Selection,
+  State,
   Synthetic,
   SyntheticData,
   User,
@@ -18,18 +22,21 @@ import { KeyedMutex } from "../effect/keyed-mutex"
 import { SessionEvent } from "./event"
 import { SessionMessage } from "./message"
 import { SessionSchema } from "./schema"
-import { SessionMessageTable, SessionPendingTable } from "./sql"
+import { SessionMessageTable, SessionPendingTable, SessionTable } from "./sql"
 
 type DatabaseService = Database.Interface["db"]
+type PendingRow = typeof SessionPendingTable.$inferSelect
+type PendingRef = { readonly id: SessionMessage.ID; readonly sessionID: SessionSchema.ID }
 
-export { Compaction, Delivery, Info, Message, Synthetic, SyntheticData, User, UserData }
+export { Compaction, Delivery, Edit, Info, Message, Reorder, Selection, State, Synthetic, SyntheticData, User, UserData }
 
-/**
- * Which pending input `promote` may consume: "steer" promotes steers only (a step
- * boundary mid-work), while "input" also allows one queued input when no steers are
- * waiting (the idle boundary, where the Session picks up fresh work).
- */
+/** "steer" consumes steers only; "input" may consume one queued item after all steers. */
 export type Promotable = "input" | "steer"
+
+export interface Promotion {
+  readonly count: number
+  readonly pauseSeq?: number
+}
 
 const decodeUser = Schema.decodeUnknownSync(UserData)
 const encodeUser = Schema.encodeSync(UserData)
@@ -37,7 +44,6 @@ const decodeSynthetic = Schema.decodeUnknownSync(SyntheticData)
 const encodeSynthetic = Schema.encodeSync(SyntheticData)
 const decodeMessage = Schema.decodeUnknownSync(SessionMessage.Info)
 const inboxLocks = KeyedMutex.makeUnsafe<SessionSchema.ID>()
-type PendingRef = { readonly id: SessionMessage.ID; readonly sessionID: SessionSchema.ID }
 
 export class LifecycleConflict extends Schema.TaggedErrorClass<LifecycleConflict>()(
   "SessionPending.LifecycleConflict",
@@ -46,7 +52,7 @@ export class LifecycleConflict extends Schema.TaggedErrorClass<LifecycleConflict
   },
 ) {}
 
-const fromRow = (row: typeof SessionPendingTable.$inferSelect): Info => {
+const fromRow = (row: PendingRow): Info => {
   const base = {
     id: SessionMessage.ID.make(row.id),
     sessionID: SessionSchema.ID.make(row.session_id),
@@ -70,6 +76,22 @@ const fromRow = (row: typeof SessionPendingTable.$inferSelect): Info => {
     })
   throw new LifecycleConflict({ id: base.id })
 }
+
+export const withLock = <A, E, R>(sessionID: SessionSchema.ID, effect: Effect.Effect<A, E, R>) =>
+  inboxLocks.withLock(sessionID)(effect)
+
+export const pauseToken = Effect.fn("SessionPending.pauseToken")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+) {
+  const row = yield* db
+    .select({ pauseSeq: SessionTable.pause_seq })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(Effect.orDie)
+  return row?.pauseSeq ?? undefined
+})
 
 export const find = Effect.fn("SessionPending.find")(function* (db: DatabaseService, id: SessionMessage.ID) {
   const row = yield* db
@@ -137,42 +159,50 @@ export const admit = Effect.fn("SessionPending.admit")(function* (
     readonly id: SessionMessage.ID
     readonly sessionID: SessionSchema.ID
     readonly input: Message
+    readonly foreground?: boolean
   },
 ) {
-  const existing = yield* find(db, request.id)
-  if (existing !== undefined) {
-    if (existing.type === "compaction") return yield* Effect.die(new LifecycleConflict({ id: request.id }))
-    return existing
-  }
-  const promoted = yield* promotedFromMessage(db, request.sessionID, request.id, request.input.delivery)
-  if (promoted !== undefined) return promoted
-  return yield* bus
-    .publish(SessionEvent.InputAdmitted, {
-      inputID: request.id,
-      sessionID: request.sessionID,
-      input: request.input,
-    })
-    .pipe(
-      Effect.flatMap((event) => {
-        const base = {
-          id: request.id,
+  return yield* withLock(
+    request.sessionID,
+    Effect.gen(function* () {
+      const existing = yield* find(db, request.id)
+      if (existing !== undefined) {
+        if (existing.type === "compaction") return yield* Effect.die(new LifecycleConflict({ id: request.id }))
+        return existing
+      }
+      const promoted = yield* promotedFromMessage(db, request.sessionID, request.id, request.input.delivery)
+      if (promoted !== undefined) return promoted
+      const foregroundPauseSeq = request.foreground ? yield* pauseToken(db, request.sessionID) : undefined
+      return yield* bus
+        .publish(SessionEvent.InputAdmitted, {
+          inputID: request.id,
           sessionID: request.sessionID,
-          timeCreated: event.created,
-        }
-        return Effect.succeed(
-          request.input.type === "user"
-            ? User.make({ ...base, ...request.input })
-            : Synthetic.make({ ...base, ...request.input }),
-        )
-      }),
-      Effect.catchDefect((defect) =>
-        find(db, request.id).pipe(
-          Effect.flatMap((stored) =>
-            stored?.type === request.input.type ? Effect.succeed(stored) : Effect.die(defect),
+          input: request.input,
+          foregroundPauseSeq,
+        })
+        .pipe(
+          Effect.flatMap((event) => {
+            const base = {
+              id: request.id,
+              sessionID: request.sessionID,
+              timeCreated: event.created,
+            }
+            return Effect.succeed(
+              request.input.type === "user"
+                ? User.make({ ...base, ...request.input })
+                : Synthetic.make({ ...base, ...request.input }),
+            )
+          }),
+          Effect.catchDefect((defect) =>
+            find(db, request.id).pipe(
+              Effect.flatMap((stored) =>
+                stored?.type === request.input.type ? Effect.succeed(stored) : Effect.die(defect),
+              ),
+            ),
           ),
-        ),
-      ),
-    )
+        )
+    }),
+  )
 })
 
 export const admitCompaction = Effect.fn("SessionPending.admitCompaction")(function* (
@@ -180,7 +210,8 @@ export const admitCompaction = Effect.fn("SessionPending.admitCompaction")(funct
   bus: Bus.Interface,
   input: { readonly id: SessionMessage.ID; readonly sessionID: SessionSchema.ID },
 ) {
-  return yield* inboxLocks.withLock(input.sessionID)(
+  return yield* withLock(
+    input.sessionID,
     Effect.gen(function* () {
       const exact = yield* find(db, input.id)
       if (exact) {
@@ -195,15 +226,13 @@ export const admitCompaction = Effect.fn("SessionPending.admitCompaction")(funct
           sessionID: input.sessionID,
         })
         .pipe(
-          Effect.flatMap((event) => {
-            if (event.durable === undefined)
-              return Effect.die(new Error("Compaction admission event is missing aggregate sequence"))
-            return compaction(db, input.sessionID).pipe(
+          Effect.flatMap(() =>
+            compaction(db, input.sessionID).pipe(
               Effect.flatMap((stored) =>
                 stored ? Effect.succeed(stored) : Effect.die(new LifecycleConflict({ id: input.id })),
               ),
-            )
-          }),
+            ),
+          ),
           Effect.catchDefect((defect) =>
             compaction(db, input.sessionID).pipe(
               Effect.flatMap((stored) => (stored ? Effect.succeed(stored) : Effect.die(defect))),
@@ -222,6 +251,7 @@ export const projectAdmitted = Effect.fn("SessionPending.projectAdmitted")(funct
     readonly sessionID: SessionSchema.ID
     readonly input: Message
     readonly timeCreated: DateTime.Utc
+    readonly foregroundPauseSeq?: number
   },
 ) {
   const message = yield* db
@@ -240,6 +270,8 @@ export const projectAdmitted = Effect.fn("SessionPending.projectAdmitted")(funct
       data: request.input.type === "user" ? encodeUser(request.input.data) : encodeSynthetic(request.input.data),
       delivery: request.input.delivery,
       admitted_seq: request.admittedSeq,
+      delivery_seq: request.admittedSeq,
+      foreground_pause_seq: request.foregroundPauseSeq,
       time_created: DateTime.toEpochMillis(request.timeCreated),
     })
     .onConflictDoNothing()
@@ -273,6 +305,7 @@ export const projectCompactionAdmitted = Effect.fn("SessionPending.projectCompac
       type: "compaction",
       data: {},
       admitted_seq: input.admittedSeq,
+      delivery_seq: input.admittedSeq,
       time_created: DateTime.toEpochMillis(input.timeCreated),
     })
     .onConflictDoNothing()
@@ -288,11 +321,7 @@ export const projectCompactionAdmitted = Effect.fn("SessionPending.projectCompac
   return yield* Effect.die(new LifecycleConflict({ id: input.id }))
 })
 
-/**
- * Consume one pending row at promotion. The row's content feeds the projected
- * message insert inside the same event transaction; the deleted row is what
- * makes the table pending-only.
- */
+/** Consumes one pending row inside the promotion event transaction. */
 export const projectPromoted = Effect.fn("SessionPending.projectPromoted")(function* (
   db: DatabaseService,
   input: PendingRef,
@@ -329,13 +358,96 @@ export const projectCancelled = Effect.fn("SessionPending.projectCancelled")(fun
   if (!deleted) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
 })
 
+export const projectEdited = Effect.fn("SessionPending.projectEdited")(function* (
+  db: DatabaseService,
+  input: PendingRef & Edit,
+) {
+  const row = yield* db
+    .select()
+    .from(SessionPendingTable)
+    .where(and(eq(SessionPendingTable.id, input.id), eq(SessionPendingTable.session_id, input.sessionID)))
+    .get()
+    .pipe(Effect.orDie)
+  if (!row) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
+  const item = fromRow(row)
+  if (item.type === "compaction") return yield* Effect.die(new LifecycleConflict({ id: input.id }))
+  yield* db
+    .update(SessionPendingTable)
+    .set({
+      data:
+        item.type === "user"
+          ? encodeUser({ ...item.data, text: input.text })
+          : encodeSynthetic({ ...item.data, text: input.text }),
+    })
+    .where(and(eq(SessionPendingTable.id, input.id), eq(SessionPendingTable.session_id, input.sessionID)))
+    .run()
+    .pipe(Effect.orDie)
+})
+
+export const projectReordered = Effect.fn("SessionPending.projectReordered")(function* (
+  db: DatabaseService,
+  input: PendingRef & Reorder,
+) {
+  const target = yield* db
+    .select()
+    .from(SessionPendingTable)
+    .where(and(eq(SessionPendingTable.id, input.id), eq(SessionPendingTable.session_id, input.sessionID)))
+    .get()
+    .pipe(Effect.orDie)
+  if (!target?.delivery) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
+  if (input.beforeInputID === input.id) return
+
+  const anchor = input.beforeInputID
+    ? yield* db
+        .select()
+        .from(SessionPendingTable)
+        .where(eq(SessionPendingTable.id, input.beforeInputID))
+        .get()
+        .pipe(Effect.orDie)
+    : undefined
+  if (
+    input.beforeInputID &&
+    (!anchor || anchor.session_id !== input.sessionID || anchor.delivery !== target.delivery)
+  )
+    return yield* Effect.die(new LifecycleConflict({ id: input.id }))
+
+  const lane = yield* db
+    .select()
+    .from(SessionPendingTable)
+    .where(and(eq(SessionPendingTable.session_id, input.sessionID), eq(SessionPendingTable.delivery, target.delivery)))
+    .orderBy(asc(SessionPendingTable.delivery_seq), asc(SessionPendingTable.admitted_seq))
+    .all()
+    .pipe(Effect.orDie)
+  const remaining = lane.filter((row) => row.id !== input.id)
+  const index = input.beforeInputID ? remaining.findIndex((row) => row.id === input.beforeInputID) : remaining.length
+  if (index < 0) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
+  const ordered = [...remaining.slice(0, index), target, ...remaining.slice(index)]
+  yield* Effect.forEach(
+    ordered,
+    (row, deliverySeq) =>
+      db
+        .update(SessionPendingTable)
+        .set({ delivery_seq: deliverySeq })
+        .where(eq(SessionPendingTable.id, row.id))
+        .run()
+        .pipe(Effect.orDie),
+    { discard: true },
+  )
+})
+
 const projectDelivery = Effect.fn("SessionPending.projectDelivery")(function* (
   db: DatabaseService,
   input: PendingRef & { readonly from: Delivery; readonly to: Delivery },
 ) {
+  const last = yield* db
+    .select({ deliverySeq: sql<number>`coalesce(max(${SessionPendingTable.delivery_seq}), -1)` })
+    .from(SessionPendingTable)
+    .where(and(eq(SessionPendingTable.session_id, input.sessionID), eq(SessionPendingTable.delivery, input.to)))
+    .get()
+    .pipe(Effect.orDie)
   const updated = yield* db
     .update(SessionPendingTable)
-    .set({ delivery: input.to })
+    .set({ delivery: input.to, delivery_seq: (last?.deliverySeq ?? -1) + 1, foreground_pause_seq: null })
     .where(
       and(
         eq(SessionPendingTable.id, input.id),
@@ -355,6 +467,46 @@ export const projectSteered = Effect.fn("SessionPending.projectSteered")((db: Da
 
 export const projectQueued = Effect.fn("SessionPending.projectQueued")((db: DatabaseService, input: PendingRef) =>
   projectDelivery(db, { ...input, from: "steer", to: "queue" }),
+)
+
+export const projectPaused = Effect.fn("SessionPending.projectPaused")(function* (
+  db: DatabaseService,
+  input: { readonly sessionID: SessionSchema.ID; readonly pauseSeq: number },
+) {
+  const rows = yield* db
+    .select()
+    .from(SessionPendingTable)
+    .where(
+      and(
+        eq(SessionPendingTable.session_id, input.sessionID),
+        or(eq(SessionPendingTable.delivery, "steer"), eq(SessionPendingTable.delivery, "queue")),
+      ),
+    )
+    .orderBy(asc(SessionPendingTable.delivery_seq), asc(SessionPendingTable.admitted_seq))
+    .all()
+    .pipe(Effect.orDie)
+  const ordered = [...rows.filter((row) => row.delivery === "steer"), ...rows.filter((row) => row.delivery === "queue")]
+  yield* Effect.forEach(
+    ordered,
+    (row, deliverySeq) =>
+      db
+        .update(SessionPendingTable)
+        .set({ delivery: "queue", delivery_seq: deliverySeq, foreground_pause_seq: null })
+        .where(eq(SessionPendingTable.id, row.id))
+        .run()
+        .pipe(Effect.orDie),
+    { discard: true },
+  )
+  yield* db
+    .update(SessionTable)
+    .set({ pause_seq: input.pauseSeq })
+    .where(eq(SessionTable.id, input.sessionID))
+    .run()
+    .pipe(Effect.orDie)
+})
+
+export const projectResumed = Effect.fn("SessionPending.projectResumed")((db: DatabaseService, sessionID: SessionSchema.ID) =>
+  db.update(SessionTable).set({ pause_seq: null }).where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie),
 )
 
 export const settleCompaction = Effect.fn("SessionPending.settleCompaction")(function* (
@@ -379,17 +531,21 @@ export const list = Effect.fn("SessionPending.list")(function* (db: DatabaseServ
     .select()
     .from(SessionPendingTable)
     .where(eq(SessionPendingTable.session_id, sessionID))
-    .orderBy(asc(SessionPendingTable.admitted_seq))
+    .orderBy(
+      sql`case ${SessionPendingTable.delivery} when 'steer' then 0 when 'queue' then 1 else 2 end`,
+      asc(SessionPendingTable.delivery_seq),
+      asc(SessionPendingTable.admitted_seq),
+    )
     .all()
     .pipe(Effect.orDie)
   return rows.map(fromRow)
 })
 
-/**
- * Which pending rows count: "any" counts every row including compaction, while
- * delivery scopes are blocked behind a pending compaction barrier. "input" means
- * any model-facing input, steered or queued.
- */
+export const state = Effect.fn("SessionPending.state")(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
+  return State.make({ paused: (yield* pauseToken(db, sessionID)) !== undefined, items: yield* list(db, sessionID) })
+})
+
+/** "any" includes compaction while unpaused; paused scopes expose foreground work only. */
 export type Scope = "any" | "input" | Delivery
 
 export const has = Effect.fn("SessionPending.has")(function* (
@@ -397,18 +553,22 @@ export const has = Effect.fn("SessionPending.has")(function* (
   sessionID: SessionSchema.ID,
   scope: Scope,
 ) {
-  if (scope !== "any" && (yield* compaction(db, sessionID))) return false
+  const paused = yield* pauseToken(db, sessionID)
+  if (paused === undefined && scope !== "any" && (yield* compaction(db, sessionID))) return false
   const row = yield* db
     .select({ id: SessionPendingTable.id })
     .from(SessionPendingTable)
     .where(
       and(
         eq(SessionPendingTable.session_id, sessionID),
-        scope === "any"
-          ? undefined
-          : scope === "input"
-            ? or(eq(SessionPendingTable.delivery, "steer"), eq(SessionPendingTable.delivery, "queue"))
-            : eq(SessionPendingTable.delivery, scope),
+        paused === undefined ? undefined : eq(SessionPendingTable.foreground_pause_seq, paused),
+        paused !== undefined
+          ? or(eq(SessionPendingTable.delivery, "steer"), eq(SessionPendingTable.delivery, "queue"))
+          : scope === "any"
+            ? undefined
+            : scope === "input"
+              ? or(eq(SessionPendingTable.delivery, "steer"), eq(SessionPendingTable.delivery, "queue"))
+              : eq(SessionPendingTable.delivery, scope),
       ),
     )
     .limit(1)
@@ -435,7 +595,7 @@ export const equivalent = (
 }
 
 const publishMutation = <A, E, R>(input: PendingRef, effect: Effect.Effect<A, E, R>) =>
-  inboxLocks.withLock(input.sessionID)(effect).pipe(Effect.asVoid)
+  withLock(input.sessionID, effect).pipe(Effect.asVoid)
 
 export const cancel = Effect.fn("SessionPending.cancel")((bus: Bus.Interface, input: PendingRef) =>
   publishMutation(
@@ -443,6 +603,28 @@ export const cancel = Effect.fn("SessionPending.cancel")((bus: Bus.Interface, in
     bus.publish(SessionEvent.InputCancelled, {
       sessionID: input.sessionID,
       inputID: input.id,
+    }),
+  ),
+)
+
+export const edit = Effect.fn("SessionPending.edit")((bus: Bus.Interface, input: PendingRef & Edit) =>
+  publishMutation(
+    input,
+    bus.publish(SessionEvent.InputEdited, {
+      sessionID: input.sessionID,
+      inputID: input.id,
+      text: input.text,
+    }),
+  ),
+)
+
+export const reorder = Effect.fn("SessionPending.reorder")((bus: Bus.Interface, input: PendingRef & Reorder) =>
+  publishMutation(
+    input,
+    bus.publish(SessionEvent.InputReordered, {
+      sessionID: input.sessionID,
+      inputID: input.id,
+      beforeInputID: input.beforeInputID,
     }),
   ),
 )
@@ -467,79 +649,162 @@ export const queue = Effect.fn("SessionPending.queue")((bus: Bus.Interface, inpu
   ),
 )
 
+export const pause = Effect.fn("SessionPending.pause")(function* (
+  bus: Bus.Interface,
+  sessionID: SessionSchema.ID,
+) {
+  return yield* withLock(
+    sessionID,
+    bus.publish(SessionEvent.Paused, { sessionID }).pipe(
+      Effect.map((event) => {
+        if (!event.durable) throw new Error("Durable Session pause event is missing aggregate sequence")
+        return event.durable.seq
+      }),
+    ),
+  )
+})
+
+export const resume = Effect.fn("SessionPending.resume")(function* (
+  db: DatabaseService,
+  bus: Bus.Interface,
+  sessionID: SessionSchema.ID,
+  expectedPauseSeq?: number,
+) {
+  return yield* withLock(
+    sessionID,
+    Effect.gen(function* () {
+      const paused = yield* pauseToken(db, sessionID)
+      if (paused === undefined || (expectedPauseSeq !== undefined && paused !== expectedPauseSeq)) return false
+      yield* bus.publish(SessionEvent.Resumed, { sessionID })
+      return true
+    }),
+  )
+})
+
+const sameModel = (left: Selection["model"], right: Selection["model"]) =>
+  left?.providerID === right?.providerID &&
+  left?.id === right?.id &&
+  (left?.variant ?? "default") === (right?.variant ?? "default")
+
+const applySelection = Effect.fn("SessionPending.applySelection")(function* (
+  db: DatabaseService,
+  bus: Bus.Interface,
+  sessionID: SessionSchema.ID,
+  rows: ReadonlyArray<PendingRow>,
+) {
+  const selection = rows
+    .flatMap((row) => {
+      if (row.type !== "user") return []
+      const value = decodeUser(row.data).selection
+      return value ? [value] : []
+    })
+    .at(-1)
+  if (!selection) return
+  const current = yield* db
+    .select({ agent: SessionTable.agent, model: SessionTable.model })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(Effect.orDie)
+  if (!current) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
+  if (selection.agent !== undefined && current.agent !== selection.agent)
+    yield* bus.publish(SessionEvent.AgentSelected, { sessionID, agent: selection.agent })
+  if (selection.model !== undefined && !sameModel(current.model ?? undefined, selection.model))
+    yield* bus.publish(SessionEvent.ModelSelected, { sessionID, model: selection.model })
+})
+
 const publish = Effect.fn("SessionPending.publish")(function* (
   db: DatabaseService,
   bus: Bus.Interface,
   sessionID: SessionSchema.ID,
-  rows: ReadonlyArray<typeof SessionPendingTable.$inferSelect>,
+  rows: ReadonlyArray<PendingRow>,
 ) {
-  if (yield* compaction(db, sessionID)) return 0
+  if (rows.length === 0) return 0
+  const current = yield* db
+    .select({ id: SessionPendingTable.id })
+    .from(SessionPendingTable)
+    .where(
+      and(eq(SessionPendingTable.session_id, sessionID), inArray(SessionPendingTable.id, rows.map((row) => row.id))),
+    )
+    .all()
+    .pipe(Effect.orDie)
+  if (current.length !== rows.length) return yield* Effect.die(new LifecycleConflict({ id: rows[0]!.id }))
+  yield* applySelection(db, bus, sessionID, rows)
   yield* Effect.forEach(
     rows,
-    (row) => {
-      const entry = fromRow(row)
-      if (entry.type === "compaction") return Effect.die(new LifecycleConflict({ id: entry.id }))
-      return bus
-        .publish(SessionEvent.InputPromoted, {
-          sessionID,
-          inputID: entry.id,
-        })
-        .pipe(
-          Effect.catchDefect((defect) =>
-            defect instanceof LifecycleConflict
-              ? promotedFromMessage(db, sessionID, entry.id, entry.delivery).pipe(
-                  Effect.flatMap((stored) => (stored !== undefined ? Effect.void : Effect.die(defect))),
-                )
-              : Effect.die(defect),
-          ),
-        )
-    },
+    (row) =>
+      bus.publish(SessionEvent.InputPromoted, {
+        sessionID,
+        inputID: SessionMessage.ID.make(row.id),
+      }),
     { discard: true },
   )
   return rows.length
 })
 
-/**
- * Promotes pending input into visible messages and returns the promoted count.
- * Steers always go first; only the "input" scope may fall through to one queued
- * input, and it then collects steers that arrived during promotion.
- */
+const promoteLocked = Effect.fn("SessionPending.promoteLocked")(function* (
+  db: DatabaseService,
+  bus: Bus.Interface,
+  sessionID: SessionSchema.ID,
+  scope: Promotable,
+) {
+  const paused = yield* pauseToken(db, sessionID)
+  if (paused !== undefined) {
+    const foreground = yield* db
+      .select()
+      .from(SessionPendingTable)
+      .where(
+        and(eq(SessionPendingTable.session_id, sessionID), eq(SessionPendingTable.foreground_pause_seq, paused)),
+      )
+      .orderBy(asc(SessionPendingTable.admitted_seq))
+      .limit(1)
+      .get()
+      .pipe(Effect.orDie)
+    return { count: foreground ? yield* publish(db, bus, sessionID, [foreground]) : 0, pauseSeq: paused }
+  }
+  if (yield* compaction(db, sessionID)) return { count: 0 }
+  const steers = yield* db
+    .select()
+    .from(SessionPendingTable)
+    .where(and(eq(SessionPendingTable.session_id, sessionID), eq(SessionPendingTable.delivery, "steer")))
+    .orderBy(asc(SessionPendingTable.delivery_seq), asc(SessionPendingTable.admitted_seq))
+    .all()
+    .pipe(Effect.orDie)
+  if (steers.length > 0 || scope === "steer") return { count: yield* publish(db, bus, sessionID, steers) }
+
+  const queued = yield* db
+    .select()
+    .from(SessionPendingTable)
+    .where(and(eq(SessionPendingTable.session_id, sessionID), eq(SessionPendingTable.delivery, "queue")))
+    .orderBy(asc(SessionPendingTable.delivery_seq), asc(SessionPendingTable.admitted_seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+  if (!queued) return { count: 0 }
+  const promoted = yield* publish(db, bus, sessionID, [queued])
+  const arrivedSteers = yield* db
+    .select()
+    .from(SessionPendingTable)
+    .where(and(eq(SessionPendingTable.session_id, sessionID), eq(SessionPendingTable.delivery, "steer")))
+    .orderBy(asc(SessionPendingTable.delivery_seq), asc(SessionPendingTable.admitted_seq))
+    .all()
+    .pipe(Effect.orDie)
+  return { count: promoted + (yield* publish(db, bus, sessionID, arrivedSteers)) }
+})
+
+export const promoteWith = <A, E, R>(
+  db: DatabaseService,
+  bus: Bus.Interface,
+  sessionID: SessionSchema.ID,
+  scope: Promotable,
+  continuation: (promotion: Promotion) => Effect.Effect<A, E, R>,
+) => withLock(sessionID, promoteLocked(db, bus, sessionID, scope).pipe(Effect.flatMap(continuation)))
+
 export const promote = Effect.fn("SessionPending.promote")(function* (
   db: DatabaseService,
   bus: Bus.Interface,
   sessionID: SessionSchema.ID,
   scope: Promotable,
 ) {
-  return yield* inboxLocks.withLock(sessionID)(
-    Effect.gen(function* () {
-      if (yield* compaction(db, sessionID)) return 0
-      const steers = yield* db
-        .select()
-        .from(SessionPendingTable)
-        .where(and(eq(SessionPendingTable.session_id, sessionID), eq(SessionPendingTable.delivery, "steer")))
-        .orderBy(asc(SessionPendingTable.admitted_seq))
-        .all()
-        .pipe(Effect.orDie)
-      if (steers.length > 0 || scope === "steer") return yield* publish(db, bus, sessionID, steers)
-
-      const queued = yield* db
-        .select()
-        .from(SessionPendingTable)
-        .where(and(eq(SessionPendingTable.session_id, sessionID), eq(SessionPendingTable.delivery, "queue")))
-        .orderBy(asc(SessionPendingTable.admitted_seq))
-        .limit(1)
-        .get()
-        .pipe(Effect.orDie)
-      if (!queued) return 0
-      const promoted = yield* publish(db, bus, sessionID, [queued])
-      const arrivedSteers = yield* db
-        .select()
-        .from(SessionPendingTable)
-        .where(and(eq(SessionPendingTable.session_id, sessionID), eq(SessionPendingTable.delivery, "steer")))
-        .orderBy(asc(SessionPendingTable.admitted_seq))
-        .all()
-        .pipe(Effect.orDie)
-      return promoted + (yield* publish(db, bus, sessionID, arrivedSteers))
-    }),
-  )
+  return (yield* withLock(sessionID, promoteLocked(db, bus, sessionID, scope))).count
 })

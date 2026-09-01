@@ -9,12 +9,35 @@ import type {
 import { QueryClient } from "@tanstack/solid-query"
 import { canDisposeDirectory, pickDirectoriesToEvict } from "./global-sync/eviction"
 import { estimateRootSessionTotal, loadRootSessions } from "./global-sync/session-load"
-import { loadActiveSessionsQuery, loadMcpQuery, loadMcpResourcesQuery, seedActiveSessionStatuses } from "./server-sync"
+import {
+  classifyServerConnection,
+  hydrateActiveSessions,
+  isFreshServerConnection,
+  loadActiveSessionsQuery,
+  loadMcpQuery,
+  loadMcpResourcesQuery,
+  seedActiveSessionStatuses,
+} from "./server-sync"
 import { ServerScope } from "@/utils/server-scope"
 import { createServerSession } from "./server-session"
 import type { ServerApi } from "@/utils/server"
 
 type McpApi = ServerApi["mcp"]
+
+describe("server connection reconciliation", () => {
+  test("ignores repeated delivery of the same connection event", () => {
+    expect(isFreshServerConnection(undefined, "evt_1")).toBe(true)
+    expect(isFreshServerConnection("evt_1", "evt_1")).toBe(false)
+    expect(isFreshServerConnection("evt_1", "evt_2")).toBe(true)
+    expect(isFreshServerConnection("evt_1", undefined)).toBe(true)
+  })
+
+  test("reconciles every reconnect, including one during bootstrap grace", () => {
+    expect(classifyServerConnection(undefined, "evt_1", false)).toEqual({ fresh: true, reconnect: false })
+    expect(classifyServerConnection("evt_1", "evt_2", true)).toEqual({ fresh: true, reconnect: true })
+    expect(classifyServerConnection("evt_2", "evt_2", true)).toEqual({ fresh: false, reconnect: false })
+  })
+})
 
 describe("MCP queries", () => {
   test("loads current servers for the requested location", async () => {
@@ -65,6 +88,23 @@ describe("MCP queries", () => {
 })
 
 describe("active session query", () => {
+  test("hydrates every session discovered by an active-session snapshot", async () => {
+    const resolved: string[] = []
+
+    hydrateActiveSessions(
+      {
+        resolve: async (sessionID: string) => {
+          resolved.push(sessionID)
+          return {} as SessionInfo
+        },
+      },
+      { ses_first: { type: "running" }, ses_second: { type: "running" } },
+    )
+    await Promise.resolve()
+
+    expect(resolved).toEqual(["ses_first", "ses_second"])
+  })
+
   test("loads active sessions immediately and once per server cache", async () => {
     let calls = 0
     const queryClient = new QueryClient()
@@ -84,7 +124,7 @@ describe("active session query", () => {
 
   test("does not overwrite statuses already written by events", () => {
     const session = createServerSession({} as ServerApi["session"], {} as ServerApi["message"])
-    session.set("session_status", "ses_retry", { type: "retry", attempt: 2, message: "retrying", next: 10 })
+    session.setStatus("ses_retry", { type: "retry", attempt: 2, message: "retrying", next: 10 })
 
     seedActiveSessionStatuses(session, {
       ses_running: { type: "running" },
@@ -98,6 +138,70 @@ describe("active session query", () => {
       message: "retrying",
       next: 10,
     })
+  })
+
+  test("authoritatively reconciles stale working statuses after reconnect", () => {
+    const session = createServerSession({} as ServerApi["session"], {} as ServerApi["message"])
+    session.setStatus("ses_stale", { type: "busy" })
+    session.setStatus("ses_retry", { type: "retry", attempt: 2, message: "retrying", next: 10 })
+    session.setStatus("ses_active", { type: "idle" })
+
+    seedActiveSessionStatuses(
+      session,
+      {
+        ses_active: { type: "running" },
+      },
+      { authoritative: true },
+    )
+
+    expect(session.data.session_status.ses_stale).toEqual({ type: "idle" })
+    expect(session.data.session_status.ses_retry).toEqual({ type: "idle" })
+    expect(session.data.session_status.ses_active).toEqual({ type: "busy" })
+  })
+
+  test("preserves statuses changed while an authoritative snapshot is loading", () => {
+    const session = createServerSession({} as ServerApi["session"], {} as ServerApi["message"])
+    session.setStatus("ses_became_idle", { type: "busy" })
+    const snapshot = new Map(
+      Object.keys(session.data.session_status).map((sessionID) => [sessionID, session.statusRevision(sessionID)]),
+    )
+
+    session.setStatus("ses_became_idle", { type: "idle" })
+    session.setStatus("ses_became_busy", { type: "busy" })
+
+    seedActiveSessionStatuses(
+      session,
+      {
+        ses_became_idle: { type: "running" },
+      },
+      {
+        authoritative: true,
+        preserve: (sessionID) => session.statusRevision(sessionID) !== (snapshot.get(sessionID) ?? 0),
+      },
+    )
+
+    expect(session.data.session_status.ses_became_idle).toEqual({ type: "idle" })
+    expect(session.data.session_status.ses_became_busy).toEqual({ type: "busy" })
+  })
+
+  test("preserves an ABA status change while an authoritative snapshot is loading", () => {
+    const session = createServerSession({} as ServerApi["session"], {} as ServerApi["message"])
+    session.setStatus("ses_aba", { type: "busy" })
+    const revision = session.statusRevision("ses_aba")
+
+    session.setStatus("ses_aba", { type: "idle" })
+    session.setStatus("ses_aba", { type: "busy" })
+
+    seedActiveSessionStatuses(
+      session,
+      {},
+      {
+        authoritative: true,
+        preserve: (sessionID) => session.statusRevision(sessionID) !== revision,
+      },
+    )
+
+    expect(session.data.session_status.ses_aba).toEqual({ type: "busy" })
   })
 })
 
@@ -130,7 +234,7 @@ describe("loadRootSessions", () => {
       api: {
         list: async (query = {}) => {
           calls.push(query)
-          return { data: [sessionInfo("session-1")], cursor: {} }
+          return { data: [sessionInfo("session-1")], cursor: { next: undefined } }
         },
       } satisfies Pick<SessionApi, "list">,
       directory: "dir",

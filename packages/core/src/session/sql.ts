@@ -59,6 +59,7 @@ export const SessionTable = sqliteTable(
     time_compacting: integer(),
     time_archived: integer(),
     time_suspended: integer(),
+    pause_seq: integer(),
   },
   (table) => [
     index("session_v2_project_idx").on(table.project_id),
@@ -103,12 +104,14 @@ export const SessionPendingTable = sqliteTable(
     data: text({ mode: "json" }).$type<UserData | SyntheticData | Record<string, never>>().notNull(),
     delivery: text().$type<SessionPending.Delivery>(),
     admitted_seq: integer().notNull(),
+    delivery_seq: integer().notNull(),
+    foreground_pause_seq: integer(),
     time_created: integer()
       .notNull()
       .$default(() => Date.now()),
   },
   (table) => [
-    index("session_pending_session_delivery_seq_idx").on(table.session_id, table.delivery, table.admitted_seq),
+    index("session_pending_session_delivery_seq_idx").on(table.session_id, table.delivery, table.delivery_seq),
     uniqueIndex("session_pending_session_compaction_idx")
       .on(table.session_id)
       .where(sql`${table.type} = 'compaction'`),

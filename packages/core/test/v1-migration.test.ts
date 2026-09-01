@@ -58,6 +58,7 @@ const session = (
   time_compacting: 3,
   time_archived: null,
   time_suspended: null,
+  pause_seq: null,
   ...overrides,
 })
 

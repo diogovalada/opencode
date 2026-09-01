@@ -115,6 +115,12 @@ export const SettingsGeneralV2: Component<{
   const desktop = createMemo(() => platform.platform === "desktop")
 
   const themeOptions = createMemo<ThemeOption[]>(() => theme.ids().map((id) => ({ id, name: theme.name(id) })))
+  const followupOptions = createMemo(() =>
+    (["steer", "queue"] as const).map((id) => ({
+      id,
+      label: language.t(`settings.general.row.followup.option.${id}`),
+    })),
+  )
 
   const [shells] = createResource(
     async () => {
@@ -239,6 +245,21 @@ export const SettingsGeneralV2: Component<{
             value={(o) => o.value}
             label={(o) => o.label}
             onSelect={(option) => option && language.setLocale(option.value)}
+          />
+        </SettingsRowV2>
+
+        <SettingsRowV2
+          title={language.t("settings.general.row.followup.title")}
+          description={language.t("settings.general.row.followup.description")}
+        >
+          <SelectV2
+            appearance="inline"
+            data-action="settings-followup"
+            options={followupOptions()}
+            current={followupOptions().find((option) => option.id === settings.general.followup())}
+            value={(option) => option.id}
+            label={(option) => option.label}
+            onSelect={(option) => option && settings.general.setFollowup(option.id)}
           />
         </SettingsRowV2>
 

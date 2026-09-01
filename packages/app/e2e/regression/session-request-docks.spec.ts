@@ -10,7 +10,12 @@ const sessionID = "ses_request_docks"
 const title = "Request dock regression"
 
 test("shows a pending question dock", async ({ page }) => {
+  const prompts: Record<string, unknown>[] = []
   await mockServer(page, {
+    sessionStatus: { [sessionID]: { type: "busy" } },
+    onPrompt: ({ body }) => {
+      prompts.push(body)
+    },
     questions: [
       {
         id: "question-request",
@@ -37,7 +42,14 @@ test("shows a pending question dock", async ({ page }) => {
   await expect(question.getByText("Which implementation should be used?")).toBeVisible()
   await expect(question.getByRole("radio", { name: /Minimal/ })).toBeVisible()
   await expect(question.getByRole("radio", { name: /Extended/ })).toBeVisible()
-  await expect(page.locator('[data-component="session-composer"]')).toHaveCount(0)
+  const editor = page.locator('[data-component="prompt-input"][contenteditable="true"]')
+  await expect(editor).toBeVisible()
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await page.keyboard.type("follow up while waiting")
+  await expect(editor).toHaveText("follow up while waiting")
+  await editor.press("Enter")
+  await expect.poll(() => prompts.length).toBe(1)
+  expect(prompts[0]).toMatchObject({ text: "follow up while waiting", delivery: "steer" })
 
   const rejectRequests: string[] = []
   page.on("request", (request) => {
@@ -74,7 +86,11 @@ test("shows a pending question dock", async ({ page }) => {
 })
 
 test("shows a pending permission dock", async ({ page }) => {
+  const prompts: Record<string, unknown>[] = []
   await mockServer(page, {
+    onPrompt: ({ body }) => {
+      prompts.push(body)
+    },
     permissions: [
       {
         id: "permission-request",
@@ -95,7 +111,12 @@ test("shows a pending permission dock", async ({ page }) => {
   await expect(permission.getByText("git status")).toBeVisible()
   await expect(permission.getByText("git diff")).toBeVisible()
   await expect(permission.locator('[data-slot="permission-footer-actions"] button')).toHaveCount(3)
-  await expect(page.locator('[data-component="session-composer"]')).toHaveCount(0)
+  const editor = page.locator('[data-component="prompt-input"][contenteditable="true"]')
+  await expect(editor).toBeVisible()
+  await editor.fill("follow up while permission is pending")
+  await editor.press("Enter")
+  await expect.poll(() => prompts.length).toBe(1)
+  expect(prompts[0]).toMatchObject({ text: "follow up while permission is pending", delivery: "steer" })
 
   const reply = page.waitForRequest((request) => request.method() === "POST")
   await permission.getByRole("button", { name: "Allow once" }).click()
@@ -104,7 +125,7 @@ test("shows a pending permission dock", async ({ page }) => {
   expect(request.postDataJSON()).toEqual({ reply: "once" })
 })
 
-test("restores the draft caret before typing after a request dock closes", async ({ page }) => {
+test("preserves the draft caret while a request dock opens and closes", async ({ page }) => {
   const transport = await installSseTransport(page, {
     server: `http://${process.env.PLAYWRIGHT_SERVER_HOST ?? "127.0.0.1"}:${process.env.PLAYWRIGHT_SERVER_PORT ?? "4096"}`,
     retry: 20,
@@ -152,7 +173,7 @@ test("restores the draft caret before typing after a request dock closes", async
   })
   const question = page.locator('[data-component="dock-prompt"][data-kind="question"]')
   await expect(question).toBeVisible()
-  await expect(editor).toHaveCount(0)
+  await expect(editor).toBeVisible()
 
   await transport.send({
     directory,
@@ -170,6 +191,8 @@ async function mockServer(
   requests: {
     permissions?: unknown[] | (() => unknown[])
     questions?: unknown[] | (() => unknown[])
+    sessionStatus?: Parameters<typeof mockOpenCodeServer>[1]["sessionStatus"]
+    onPrompt?: Parameters<typeof mockOpenCodeServer>[1]["onPrompt"]
   },
 ) {
   await mockOpenCodeServer(page, {
@@ -214,6 +237,8 @@ async function mockServer(
     pageMessages: () => ({ items: [] }),
     permissions: requests.permissions,
     questions: requests.questions,
+    sessionStatus: requests.sessionStatus,
+    onPrompt: requests.onPrompt,
   })
   await page.addInitScript(() => {
     localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))

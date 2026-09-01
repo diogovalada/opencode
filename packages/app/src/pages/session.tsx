@@ -1,5 +1,10 @@
 import type { FilePart, Project, UserMessage } from "@/types"
-import type { FileDiffInfo } from "@opencode-ai/client/promise"
+import type {
+  FileDiffInfo,
+  SessionPendingInfo,
+  SessionPendingSynthetic,
+  SessionPendingUser,
+} from "@opencode-ai/client/promise"
 import { getFilename } from "@opencode-ai/core/util/path"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { createQuery, skipToken, useMutation, useQueryClient } from "@tanstack/solid-query"
@@ -61,10 +66,9 @@ import { useTabs } from "@/context/tabs"
 import { TerminalProvider, useTerminal } from "@/context/terminal"
 import { PromptInput } from "@/components/prompt-input"
 import { PromptInputV2Composer, usePromptInputV2Controller } from "@/components/prompt-input-v2"
-import { useSettingsCommand } from "@/components/settings-dialog"
 import { setCursorPosition } from "@/components/prompt-input/editor-dom"
 import { promptLength } from "@/components/prompt-input/history"
-import { type FollowupDraft, sendFollowupDraft } from "@/components/prompt-input/submit"
+import { useSettingsCommand } from "@/components/settings-dialog"
 import {
   createPromptInputController,
   createSessionComposerController,
@@ -95,9 +99,7 @@ import { TerminalPanelV2 } from "@/pages/session/terminal-panel-v2"
 import { useComposerCommands } from "@/pages/session/use-composer-commands"
 import { useSessionCommands } from "@/pages/session/use-session-commands"
 import { useSessionHashScroll } from "@/pages/session/use-session-hash-scroll"
-import { Identifier } from "@/utils/id"
 import { diffs as list } from "@/utils/diffs"
-import { Persist, persisted } from "@/utils/persist"
 import { extractPromptFromParts } from "@/utils/prompt"
 import { formatServerError, isLocalSessionNotFoundError, isSessionNotFoundError } from "@/utils/server-errors"
 import { legacySessionHref, requireServerKey, sessionHref } from "@/utils/session-route"
@@ -105,9 +107,15 @@ import { useUsageExceededDialogs } from "./session/usage-exceeded-dialogs"
 import { createSessionOwnership } from "./session/session-ownership"
 import { createSessionLineage } from "./session/session-lineage"
 
-type FollowupItem = FollowupDraft & { id: string }
-type FollowupEdit = Pick<FollowupItem, "id" | "prompt" | "context">
-const emptyFollowups: FollowupItem[] = []
+const emptyPending = { paused: false, items: [] as SessionPendingInfo[] }
+type SessionPendingFollowup = SessionPendingUser | SessionPendingSynthetic
+
+function isPendingEditConflict(error: unknown) {
+  if (!error || typeof error !== "object") return false
+  const value = error as { status?: unknown; data?: { status?: unknown } }
+  const status = value.status ?? value.data?.status
+  return status === 404 || status === 409
+}
 
 type ChangeMode = "git" | "branch" | "turn"
 type VcsMode = "git" | "branch"
@@ -604,21 +612,6 @@ export default function Page() {
     deferRender: false,
   })
 
-  const [followup, setFollowup] = persisted(
-    Persist.serverWorkspace(serverSDK().scope, sdk().directory, "followup", ["followup.v1"]),
-    createStore<{
-      items: Record<string, FollowupItem[] | undefined>
-      failed: Record<string, string | undefined>
-      paused: Record<string, boolean | undefined>
-      edit: Record<string, FollowupEdit | undefined>
-    }>({
-      items: {},
-      failed: {},
-      paused: {},
-      edit: {},
-    }),
-  )
-
   createComputed((prev) => {
     const key = sessionKey()
     if (key !== prev) {
@@ -1071,7 +1064,7 @@ export default function Page() {
     }
 
     if (event.key.length === 1 && event.key !== "Unidentified" && !(event.ctrlKey || event.metaKey)) {
-      if (composer.blocked() || isChildSession()) return
+      if (isChildSession()) return
       const input = inputRef
       if (!input) return
       input.focus()
@@ -1696,71 +1689,29 @@ export default function Page() {
 
   const busy = (sessionID: string) => sync().data.session_working(sessionID)
 
-  const queuedFollowups = createMemo(() => {
+  const pendingState = createMemo(() => {
     const id = params.id
-    if (!id) return emptyFollowups
-    return followup.items[id] ?? emptyFollowups
+    return id ? (serverSync().session.data.pending[id] ?? emptyPending) : emptyPending
   })
 
-  const editingFollowup = createMemo(() => {
+  const pendingFollowups = createMemo<SessionPendingFollowup[]>(() =>
+    pendingState().items.filter(
+      (item): item is SessionPendingFollowup => item.type === "user" || item.type === "synthetic",
+    ),
+  )
+
+  const followupDelivery = (event: Event) => {
     const id = params.id
-    if (!id) return
-    return followup.edit[id]
-  })
+    if (pendingState().paused) return
+    if (!id || (!busy(id) && !composer.blocked()) || isChildSession()) return
+    const preferred = settings.general.followup()
+    if (event instanceof KeyboardEvent && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey)
+      return preferred === "steer" ? "queue" : "steer"
+    return preferred
+  }
 
-  const followupMutation = useMutation(() => ({
-    mutationFn: async (input: { sessionID: string; id: string; manual?: boolean }) => {
-      const owner = sessionOwnership.capture()
-      const item = (followup.items[input.sessionID] ?? []).find((entry) => entry.id === input.id)
-      if (!item) return
-
-      if (input.manual) setFollowup("paused", input.sessionID, undefined)
-      setFollowup("failed", input.sessionID, undefined)
-
-      const ok = await sendFollowupDraft({
-        api: sdk().api.session,
-        sync: sync(),
-        serverSync: serverSync(),
-        session: () => sync().session.get(input.sessionID),
-        draft: item,
-        optimisticBusy: item.sessionDirectory === sdk().directory,
-      }).catch((err) => {
-        setFollowup("failed", input.sessionID, input.id)
-        fail(err)
-        return false
-      })
-      if (!ok) return
-
-      setFollowup("items", input.sessionID, (items) => (items ?? []).filter((entry) => entry.id !== input.id))
-      if (input.manual) owner.run(resumeScroll)
-    },
-  }))
-
-  const followupBusy = (sessionID: string) =>
-    followupMutation.isPending && followupMutation.variables?.sessionID === sessionID
-
-  const sendingFollowup = createMemo(() => {
-    const id = params.id
-    if (!id) return
-    if (!followupBusy(id)) return
-    return followupMutation.variables?.id
-  })
-
-  const queueEnabled = createMemo(() => {
-    const id = params.id
-    if (!id) return false
-    return settings.general.followup() === "queue" && busy(id) && !composer.blocked() && !isChildSession()
-  })
-
-  const followupText = (item: FollowupDraft) => {
-    const text = item.prompt
-      .map((part) => {
-        if (part.type === "image") return `[image:${part.filename}]`
-        if (part.type === "file") return `[file:${part.path}]`
-        if (part.type === "agent") return `@${part.name}`
-        return part.content
-      })
-      .join("")
+  const followupText = (item: SessionPendingFollowup) => {
+    const text = item.data.text
       .split(/\r?\n/)
       .map((line) => line.trim())
       .find((line) => !!line)
@@ -1769,48 +1720,138 @@ export default function Page() {
     return `[${language.t("common.attachment")}]`
   }
 
-  const queueFollowup = (draft: FollowupDraft) => {
-    setFollowup("items", draft.sessionID, (items) => [
-      ...(items ?? []),
-      { id: Identifier.ascending("message"), ...draft },
-    ])
-    setFollowup("failed", draft.sessionID, undefined)
-    setFollowup("paused", draft.sessionID, undefined)
+  const pendingActions = new Map<string, Promise<void>>()
+  const [pendingAction, setPendingAction] = createStore<Record<string, number | undefined>>({})
+  const [resumingPending, setResumingPending] = createStore<Record<string, boolean | undefined>>({})
+  const enqueuePending = (sessionID: string, action: () => Promise<void>) => {
+    setPendingAction(sessionID, (pendingAction[sessionID] ?? 0) + 1)
+    const previous = pendingActions.get(sessionID) ?? Promise.resolve()
+    const next = previous
+      .catch(() => {})
+      .then(action)
+      .catch(fail)
+      .finally(() => {
+        setPendingAction(sessionID, (count) => Math.max(0, (count ?? 1) - 1) || undefined)
+        if (pendingActions.get(sessionID) === next) pendingActions.delete(sessionID)
+      })
+    pendingActions.set(sessionID, next)
   }
 
-  const followupDock = createMemo(() => queuedFollowups().map((item) => ({ id: item.id, text: followupText(item) })))
-
-  const sendFollowup = (sessionID: string, id: string, opts?: { manual?: boolean }) => {
-    if (sync().session.get(sessionID)?.parentID) return Promise.resolve()
-    const item = (followup.items[sessionID] ?? []).find((entry) => entry.id === id)
-    if (!item) return Promise.resolve()
-    if (followupBusy(sessionID)) return Promise.resolve()
-
-    return followupMutation.mutateAsync({ sessionID, id, manual: opts?.manual })
-  }
-
-  const editFollowup = (id: string) => {
+  const changePendingLane = (inputID: string, delivery: "steer" | "queue") => {
     const sessionID = params.id
     if (!sessionID) return
-    if (followupBusy(sessionID)) return
-
-    const item = queuedFollowups().find((entry) => entry.id === id)
-    if (!item) return
-
-    setFollowup("items", sessionID, (items) => (items ?? []).filter((entry) => entry.id !== id))
-    setFollowup("failed", sessionID, (value) => (value === id ? undefined : value))
-    setFollowup("edit", sessionID, {
-      id: item.id,
-      prompt: item.prompt,
-      context: item.context,
+    enqueuePending(sessionID, async () => {
+      const item = serverSync().session.data.pending[sessionID]?.items.find((entry) => entry.id === inputID)
+      if (!item || item.type === "compaction" || item.delivery === delivery) return
+      await serverSync().session.pending[delivery](sessionID, inputID)
     })
   }
 
-  const clearFollowupEdit = () => {
-    const id = params.id
-    if (!id) return
-    setFollowup("edit", id, undefined)
+  const cancelPending = (inputID: string) => {
+    const sessionID = params.id
+    if (!sessionID) return
+    enqueuePending(sessionID, async () => {
+      if (!serverSync().session.data.pending[sessionID]?.items.some((item) => item.id === inputID)) return
+      await serverSync().session.pending.cancel(sessionID, inputID)
+    })
   }
+
+  const movePending = (inputID: string, direction: "up" | "down") => {
+    const sessionID = params.id
+    if (!sessionID) return
+    enqueuePending(sessionID, async () => {
+      const item = serverSync().session.data.pending[sessionID]?.items.find((entry) => entry.id === inputID)
+      if (!item || item.type === "compaction") return
+      const lane = (serverSync().session.data.pending[sessionID]?.items ?? []).filter(
+        (entry): entry is SessionPendingFollowup => entry.type !== "compaction" && entry.delivery === item.delivery,
+      )
+      const index = lane.findIndex((entry) => entry.id === inputID)
+      if (index < 0) return
+      if (direction === "up") {
+        const beforeInputID = lane[index - 1]?.id
+        if (!beforeInputID) return
+        await serverSync().session.pending.reorder(sessionID, inputID, beforeInputID)
+        return
+      }
+      if (index >= lane.length - 1) return
+      await serverSync().session.pending.reorder(sessionID, inputID, lane[index + 2]?.id)
+    })
+  }
+
+  const [editingPending, setEditingPending] = createSignal<{ sessionID: string; inputID: string; text: string }>()
+  const composerHasContent = createMemo(
+    () =>
+      prompt.current().some((part) => part.type === "image" || ("content" in part && part.content.length > 0)) ||
+      prompt.context.items().length > 0,
+  )
+
+  const editPending = (inputID: string) => {
+    const sessionID = params.id
+    if (!sessionID || composerHasContent()) return
+    const item = serverSync().session.data.pending[sessionID]?.items.find(
+      (entry): entry is SessionPendingFollowup => entry.id === inputID && entry.type !== "compaction",
+    )
+    if (!item) return
+    setEditingPending({ sessionID, inputID, text: item.data.text })
+  }
+
+  const savePendingEdit = async (edit: NonNullable<ReturnType<typeof editingPending>>, text: string) => {
+    const current = serverSync().session.data.pending[edit.sessionID]?.items.some((item) => item.id === edit.inputID)
+    if (!current) {
+      setEditingPending(undefined)
+      return "draft" as const
+    }
+    try {
+      await serverSync().session.pending.edit(edit.sessionID, edit.inputID, text)
+      setEditingPending(undefined)
+      return "saved" as const
+    } catch (error) {
+      const exists = serverSync().session.data.pending[edit.sessionID]?.items.some((item) => item.id === edit.inputID)
+      if (isPendingEditConflict(error) || !exists) {
+        setEditingPending(undefined)
+        return "draft" as const
+      }
+      fail(error)
+      return "failed" as const
+    }
+  }
+
+  createEffect(() => {
+    const edit = editingPending()
+    if (!edit) return
+    const state = serverSync().session.data.pending[edit.sessionID]
+    if (!state || state.items.some((item) => item.id === edit.inputID)) return
+    setEditingPending(undefined)
+  })
+
+  const pendingEdit = createMemo(() => {
+    const edit = editingPending()
+    if (!edit || edit.sessionID !== params.id) return
+    return {
+      id: edit.inputID,
+      text: edit.text,
+      save: (text: string) => savePendingEdit(edit, text),
+      cancel: () => setEditingPending(undefined),
+    }
+  })
+
+  const resumePending = () => {
+    const sessionID = params.id
+    if (!sessionID || resumingPending[sessionID]) return
+    setResumingPending(sessionID, true)
+    enqueuePending(sessionID, async () => {
+      try {
+        if (!serverSync().session.data.pending[sessionID]?.paused) return
+        await serverSync().session.pending.resume(sessionID)
+      } finally {
+        setResumingPending(sessionID, undefined)
+      }
+    })
+  }
+
+  const followupDock = createMemo(() =>
+    pendingFollowups().map((item) => ({ id: item.id, text: followupText(item), delivery: item.delivery })),
+  )
 
   const halt = (sessionID: string) =>
     busy(sessionID)
@@ -1915,22 +1956,6 @@ export default function Page() {
   }
 
   const actions = { revert, openAttachment }
-
-  createEffect(() => {
-    const sessionID = params.id
-    if (!sessionID) return
-
-    const item = queuedFollowups()[0]
-    if (!item) return
-    if (followupBusy(sessionID)) return
-    if (followup.failed[sessionID] === item.id) return
-    if (followup.paused[sessionID]) return
-    if (isChildSession()) return
-    if (composer.blocked()) return
-    if (busy(sessionID)) return
-
-    void sendFollowup(sessionID, item.id)
-  })
 
   createResizeObserver(
     () => promptDock,
@@ -2133,12 +2158,17 @@ export default function Page() {
               onToggle: () => view().todoCollapsed.set(!view().todoCollapsed.get()),
             },
             followup: () =>
-              params.id && !isChildSession()
+              params.id && !isChildSession() && (followupDock().length > 0 || pendingState().paused)
                 ? {
                     items: followupDock(),
-                    sending: sendingFollowup(),
-                    onSend: (id) => void sendFollowup(params.id!, id, { manual: true }),
-                    onEdit: editFollowup,
+                    paused: pendingState().paused,
+                    resuming: !!resumingPending[params.id!],
+                    editDisabled: composerHasContent(),
+                    onChangeLane: changePendingLane,
+                    onMove: movePending,
+                    onEdit: editPending,
+                    onCancel: cancelPending,
+                    onResume: resumePending,
                   }
                 : undefined,
             revert: () =>
@@ -2185,15 +2215,8 @@ export default function Page() {
                         comments.clear()
                         resumeScroll()
                       }}
-                      edit={editingFollowup()}
-                      onEditLoaded={clearFollowupEdit}
-                      shouldQueue={queueEnabled}
-                      onQueue={queueFollowup}
-                      onAbort={() => {
-                        const id = params.id
-                        if (!id) return
-                        setFollowup("paused", id, true)
-                      }}
+                      followupDelivery={followupDelivery}
+                      pendingEdit={pendingEdit()}
                     />
                   }
                 >
@@ -2213,16 +2236,9 @@ export default function Page() {
                         comments.clear()
                         resumeScroll()
                       },
-                      get edit() {
-                        return editingFollowup()
-                      },
-                      onEditLoaded: clearFollowupEdit,
-                      shouldQueue: queueEnabled,
-                      onQueue: queueFollowup,
-                      onAbort: () => {
-                        const id = params.id
-                        if (!id) return
-                        setFollowup("paused", id, true)
+                      followupDelivery,
+                      get pendingEdit() {
+                        return pendingEdit()
                       },
                     })
                     return <PromptInputV2Composer controller={controller} borderUnderlay />

@@ -5,6 +5,7 @@ import type {
   PromptFileAttachment,
   SessionMessageAssistant,
   SessionMessageInfo,
+  SessionPendingUser,
   SessionStructuredError,
 } from "@opencode-ai/client/promise"
 
@@ -36,11 +37,15 @@ export interface MockServerConfig {
   fileContent?: (path: string) => unknown | Promise<unknown>
   findFiles?: (input: { query: string; dirs?: string; limit?: number }) => unknown
   sessionStatus?: Record<string, unknown> | (() => Record<string, unknown>)
+  pending?: unknown[] | ((sessionID: string) => unknown[])
+  onPendingMutation?: (input: { sessionID: string; inputID: string; action: "cancel" | "steer" | "queue" }) => void
+  onPrompt?: (input: { sessionID: string; body: Record<string, unknown> }) => SessionPendingUser | void
 }
 
 export async function mockOpenCodeServer(page: Page, config: MockServerConfig) {
   const cursors = new Map<string, string>()
   let nextCursor = 0
+  let nextPending = 0
   const staticRoutes: Record<string, unknown> = {
     "/path": {
       state: config.directory,
@@ -288,7 +293,7 @@ export async function mockOpenCodeServer(page: Page, config: MockServerConfig) {
     if (/^\/session\/[^/]+\/permissions\/[^/]+$/.test(path) && route.request().method() === "POST")
       return json(route, true)
     if (
-      /^\/api\/session\/[^/]+\/(archive|rename|interrupt|revert\/clear|revert\/commit)$/.test(path) &&
+      /^\/api\/session\/[^/]+\/(agent|model|archive|rename|interrupt|revert\/clear|revert\/commit)$/.test(path) &&
       route.request().method() === "POST"
     ) {
       return route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*" } })
@@ -307,6 +312,46 @@ export async function mockOpenCodeServer(page: Page, config: MockServerConfig) {
       return json(route, {
         data: currentSession(session, config.directory),
       })
+    }
+
+    const pendingList = path.match(/^\/api\/session\/([^/]+)\/pending$/)?.[1]
+    if (pendingList && route.request().method() === "GET")
+      return json(route, {
+        data: typeof config.pending === "function" ? config.pending(pendingList) : (config.pending ?? []),
+      })
+
+    const pendingMutation = path.match(/^\/api\/session\/([^/]+)\/pending\/([^/]+)(?:\/(steer|queue))?$/)
+    if (pendingMutation) {
+      const action = pendingMutation[3] ?? "cancel"
+      const method = action === "cancel" ? "DELETE" : "POST"
+      if (route.request().method() === method) {
+        config.onPendingMutation?.({
+          sessionID: pendingMutation[1]!,
+          inputID: pendingMutation[2]!,
+          action: action as "cancel" | "steer" | "queue",
+        })
+        return route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*" } })
+      }
+    }
+
+    const prompt = path.match(/^\/api\/session\/([^/]+)\/prompt$/)?.[1]
+    if (prompt && route.request().method() === "POST") {
+      const body = route.request().postDataJSON() as Record<string, unknown>
+      const handled = config.onPrompt?.({ sessionID: prompt, body })
+      const item: SessionPendingUser = handled ?? {
+        id: typeof body.id === "string" ? body.id : `msg_pending_${++nextPending}`,
+        sessionID: prompt,
+        timeCreated: Date.now(),
+        type: "user",
+        delivery: body.delivery === "queue" ? "queue" : "steer",
+        data: {
+          text: typeof body.text === "string" ? body.text : "",
+          files: Array.isArray(body.files) ? (body.files as SessionPendingUser["data"]["files"]) : undefined,
+          agents: Array.isArray(body.agents) ? (body.agents as SessionPendingUser["data"]["agents"]) : undefined,
+          skills: Array.isArray(body.skills) ? (body.skills as SessionPendingUser["data"]["skills"]) : undefined,
+        },
+      }
+      return json(route, { data: item })
     }
 
     const currentMessageMatch = path.match(/^\/api\/session\/([^/]+)\/message\/([^/]+)$/)

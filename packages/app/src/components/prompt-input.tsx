@@ -283,8 +283,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       .join("")
     return text.trim().length === 0 && imageAttachments().length === 0 && commentCount() === 0
   })
-  const stopping = createMemo(() => working() && blank())
+  const stopping = createMemo(() => !props.pendingEdit && working() && blank())
   const tip = () => {
+    if (props.pendingEdit) return language.t("common.save")
     if (stopping()) {
       return (
         <div class="flex items-center gap-2">
@@ -1105,45 +1106,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     history.add(prompt, mode, mode === "shell" ? [] : historyComments())
   }
 
-  createEffect(
-    on(
-      () => props.edit?.id,
-      (id) => {
-        const edit = props.edit
-        if (!id || !edit) return
-
-        for (const item of prompt.context.items()) {
-          prompt.context.remove(item.key)
-        }
-
-        for (const item of edit.context) {
-          prompt.context.add({
-            type: item.type,
-            path: item.path,
-            selection: item.selection,
-            comment: item.comment,
-            commentID: item.commentID,
-            commentOrigin: item.commentOrigin,
-            preview: item.preview,
-          })
-        }
-
-        setStore("mode", "normal")
-        closePopover()
-        setStore("historyIndex", -1)
-        setStore("savedPrompt", null)
-        prompt.set(edit.prompt, promptLength(edit.prompt))
-        requestAnimationFrame(() => {
-          editorRef.focus()
-          setCursorPosition(editorRef, promptLength(edit.prompt))
-          queueScroll()
-        })
-        props.onEditLoaded?.()
-      },
-      { defer: true },
-    ),
-  )
-
   const navigateHistory = (direction: "up" | "down") => {
     const result = navigatePromptHistory({
       direction,
@@ -1222,12 +1184,43 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       },
       newSessionWorktree: () => props.newSessionWorktree,
       onNewSessionWorktreeReset: props.onNewSessionWorktreeReset,
-      shouldQueue: props.shouldQueue,
-      onQueue: props.onQueue,
+      followupDelivery: props.followupDelivery,
+      pendingEdit: () => props.pendingEdit,
       onAbort: props.onAbort,
       onSubmit: props.onSubmit,
       model: props.controls.model.selection,
     })
+
+  const cancelPendingEdit = () => {
+    if (!props.pendingEdit) return
+    prompt.reset()
+    for (const item of prompt.context.items()) prompt.context.remove(item.key)
+    setStore("mode", "normal")
+    closePopover()
+    resetHistoryNavigation(true)
+    props.pendingEdit.cancel()
+    requestAnimationFrame(() => editorRef?.focus())
+  }
+
+  createEffect(
+    on(
+      () => props.pendingEdit?.id,
+      (id) => {
+        const edit = props.pendingEdit
+        if (!id || !edit) return
+        setStore("mode", "normal")
+        closePopover()
+        resetHistoryNavigation(true)
+        prompt.set([{ type: "text", content: edit.text, start: 0, end: edit.text.length }], edit.text.length)
+        requestAnimationFrame(() => {
+          editorRef.focus()
+          setCursorPosition(editorRef, edit.text.length)
+          queueScroll()
+        })
+      },
+      { defer: true },
+    ),
+  )
 
   const handleKeyDown = (event: KeyboardEvent) => {
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "u") {
@@ -1275,6 +1268,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
       if (store.mode === "shell") {
         setStore("mode", "normal")
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
+
+      if (props.pendingEdit) {
+        cancelPendingEdit()
         event.preventDefault()
         event.stopPropagation()
         return
@@ -1574,16 +1574,43 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             />
 
             <div class="flex items-center gap-1 pointer-events-auto">
-              <Tooltip placement="top" inactive={!working() && blank()} value={tip()}>
+              <Show when={props.pendingEdit}>
+                <Tooltip placement="top" value={language.t("common.cancel")}>
+                  <IconButton
+                    data-action="prompt-edit-cancel"
+                    type="button"
+                    icon="close"
+                    variant="ghost"
+                    class="size-8"
+                    aria-label={language.t("common.cancel")}
+                    onClick={cancelPendingEdit}
+                  />
+                </Tooltip>
+              </Show>
+              <Tooltip placement="top" inactive={!props.pendingEdit && !working() && blank()} value={tip()}>
                 <IconButton
                   data-action="prompt-submit"
                   type="submit"
-                  disabled={!working() && blank()}
+                  disabled={props.pendingEdit ? blank() : !working() && blank()}
                   tabIndex={store.mode === "normal" ? undefined : -1}
-                  icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
+                  icon={
+                    props.pendingEdit
+                      ? "pencil-line"
+                      : stopping()
+                        ? "stop"
+                        : store.mode === "shell"
+                          ? "arrow-undo-down"
+                          : "arrow-up"
+                  }
                   variant="primary"
                   class="size-8"
-                  aria-label={stopping() ? language.t("prompt.action.stop") : language.t("prompt.action.send")}
+                  aria-label={
+                    props.pendingEdit
+                      ? language.t("common.save")
+                      : stopping()
+                        ? language.t("prompt.action.stop")
+                        : language.t("prompt.action.send")
+                  }
                 />
               </Tooltip>
             </div>

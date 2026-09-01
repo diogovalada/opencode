@@ -1,4 +1,4 @@
-import type { OpenCodeEvent, SessionMessageInfo, SessionPendingMessage } from "@opencode-ai/client/promise"
+import type { OpenCodeEvent, SessionMessageInfo, SessionPendingInfo } from "@opencode-ai/client/promise"
 
 type Assistant = Extract<SessionMessageInfo, { type: "assistant" }>
 type Compaction = Extract<SessionMessageInfo, { type: "compaction" }>
@@ -9,51 +9,206 @@ export type V2SessionReduction = {
   messages: SessionMessageInfo[]
   touched: string[]
   missing?: string
+  pending?: SessionPendingState
+  refreshPending?: boolean
+}
+
+export type SessionPendingState = {
+  paused: boolean
+  items: SessionPendingInfo[]
+}
+
+type PendingEvent = {
+  type: string
+  data: {
+    sessionID: string
+    inputID?: string
+    beforeInputID?: string
+    text?: string
+  }
 }
 
 export function createV2SessionReducer() {
-  const pending = new Map<string, SessionPendingMessage>()
+  const pending = new Map<string, SessionPendingState>()
+
+  const pendingFor = (sessionID: string): SessionPendingState => {
+    const state = pending.get(sessionID)
+    return state ? { paused: state.paused, items: [...state.items] } : { paused: false, items: [] }
+  }
+  const setPending = (sessionID: string, state: SessionPendingState) => {
+    pending.set(sessionID, { paused: state.paused, items: [...state.items] })
+  }
+  const updatePending = (
+    sessionID: string,
+    inputID: string,
+    apply: (item: SessionPendingInfo) => SessionPendingInfo,
+  ): boolean => {
+    const state = pending.get(sessionID)
+    const index = state?.items.findIndex((item) => item.id === inputID) ?? -1
+    if (!state || index < 0) return false
+    state.items[index] = apply(state.items[index]!)
+    return true
+  }
+  const removePending = (sessionID: string, inputID: string) => {
+    const state = pending.get(sessionID)
+    const index = state?.items.findIndex((item) => item.id === inputID) ?? -1
+    if (!state || index < 0) return false
+    state.items.splice(index, 1)
+    return true
+  }
+  const moveLane = (sessionID: string, inputID: string, delivery: "steer" | "queue") => {
+    const state = pending.get(sessionID)
+    const index = state?.items.findIndex((item) => item.id === inputID) ?? -1
+    if (!state || index < 0) return false
+    const item = state.items[index]!
+    if (item.type === "compaction") return false
+    if (item.delivery === delivery) return true
+    state.items.splice(index, 1)
+    state.items.push({ ...item, delivery })
+    return true
+  }
+  const reorderPending = (sessionID: string, inputID: string, beforeInputID?: string) => {
+    const state = pending.get(sessionID)
+    const index = state?.items.findIndex((item) => item.id === inputID) ?? -1
+    if (!state || index < 0) return false
+    const item = state.items[index]!
+    if (item.type === "compaction" || beforeInputID === inputID) return false
+    if (beforeInputID) {
+      const before = state.items.find((entry) => entry.id === beforeInputID)
+      if (!before || before.type === "compaction" || before.delivery !== item.delivery) return false
+    }
+    state.items.splice(index, 1)
+    if (!beforeInputID) {
+      state.items.push(item)
+      return true
+    }
+    const before = state.items.findIndex((entry) => entry.id === beforeInputID)
+    if (before < 0) return false
+    state.items.splice(before, 0, item)
+    return true
+  }
+  const settleCompaction = (sessionID: string) => {
+    const state = pending.get(sessionID)
+    if (!state) return
+    state.items = state.items.filter((item) => item.type !== "compaction")
+  }
 
   const reduce = (source: readonly SessionMessageInfo[], event: OpenCodeEvent): V2SessionReduction | undefined => {
     if (!("data" in event) || !("sessionID" in event.data) || typeof event.data.sessionID !== "string") return
     const sessionID = event.data.sessionID
-    const result = (messages: SessionMessageInfo[], touched: string[] = []): V2SessionReduction => ({
+    const result = (
+      messages: SessionMessageInfo[],
+      touched: string[] = [],
+      includePending = false,
+    ): V2SessionReduction => ({
       sessionID,
       messages,
       touched,
+      pending: includePending ? pendingFor(sessionID) : undefined,
     })
     const append = (message: SessionMessageInfo) =>
       result(source.some((item) => item.id === message.id) ? [...source] : [...source, message], [message.id])
 
+    const dynamic = event as unknown as PendingEvent
+    if (dynamic.type === "session.input.edited") {
+      const inputID = dynamic.data.inputID
+      const text = dynamic.data.text
+      const updated =
+        !!inputID &&
+        typeof text === "string" &&
+        updatePending(sessionID, inputID, (item) =>
+          item.type === "compaction" ? item : { ...item, data: { ...item.data, text } },
+        )
+      return { ...result([...source], [], true), refreshPending: !updated }
+    }
+    if (dynamic.type === "session.input.reordered") {
+      const inputID = dynamic.data.inputID
+      const reordered = !!inputID && reorderPending(sessionID, inputID, dynamic.data.beforeInputID)
+      return { ...result([...source], [], true), refreshPending: !reordered }
+    }
+    if (dynamic.type === "session.pending.paused") {
+      const state = pending.get(sessionID) ?? { paused: false, items: [] }
+      const moved = state.items.filter((item) => item.type !== "compaction" && item.delivery === "steer")
+      state.items = [
+        ...state.items.filter((item) => item.type === "compaction" || item.delivery !== "steer"),
+        ...moved.map((item) => ({ ...item, delivery: "queue" as const })),
+      ]
+      state.paused = true
+      pending.set(sessionID, state)
+      return result([...source], [], true)
+    }
+    if (dynamic.type === "session.pending.resumed") {
+      const state = pending.get(sessionID) ?? { paused: false, items: [] }
+      state.paused = false
+      pending.set(sessionID, state)
+      return result([...source], [], true)
+    }
+
     switch (event.type) {
       case "session.input.admitted":
-        pending.set(key(sessionID, event.data.inputID), event.data.input)
-        return result([...source])
+        if (!pending.has(sessionID)) pending.set(sessionID, { paused: false, items: [] })
+        const admitted = pending.get(sessionID)!
+        if (admitted.items.some((item) => item.id === event.data.inputID)) return result([...source], [], true)
+        admitted.items.push({
+          id: event.data.inputID,
+          sessionID,
+          timeCreated: event.created,
+          ...event.data.input,
+        })
+        return result([...source], [], true)
       case "session.input.cancelled":
-        pending.delete(key(sessionID, event.data.inputID))
-        return
+        return {
+          ...result([...source], [], true),
+          refreshPending: !removePending(sessionID, event.data.inputID),
+        }
+      case "session.input.steered":
+        return {
+          ...result([...source], [], true),
+          refreshPending: !moveLane(sessionID, event.data.inputID, "steer"),
+        }
+      case "session.input.queued":
+        return {
+          ...result([...source], [], true),
+          refreshPending: !moveLane(sessionID, event.data.inputID, "queue"),
+        }
       case "session.input.promoted": {
-        const input = pending.get(key(sessionID, event.data.inputID))
-        pending.delete(key(sessionID, event.data.inputID))
-        if (!input) return { ...result([...source]), missing: event.data.inputID }
-        if (input.type === "user")
-          return append({
+        const input = pending.get(sessionID)?.items.find((item) => item.id === event.data.inputID)
+        removePending(sessionID, event.data.inputID)
+        if (!input)
+          return {
+            ...result([...source], [], true),
+            missing: event.data.inputID,
+            refreshPending: true,
+          }
+        if (input.type === "compaction") return result([...source], [], true)
+        if (input.type === "user") {
+          const selection = (input.data as typeof input.data & { selection?: unknown }).selection
+          return {
+            ...append({
+              id: event.data.inputID,
+              type: "user",
+              metadata: input.data.metadata,
+              text: input.data.text,
+              files: input.data.files,
+              agents: input.data.agents,
+              skills: input.data.skills,
+              ...(selection ? { selection } : {}),
+              time: { created: event.created },
+            }),
+            pending: pendingFor(sessionID),
+          }
+        }
+        return {
+          ...append({
             id: event.data.inputID,
-            type: "user",
+            type: "synthetic",
             metadata: input.data.metadata,
             text: input.data.text,
-            files: input.data.files,
-            agents: input.data.agents,
+            description: input.data.description,
             time: { created: event.created },
-          })
-        return append({
-          id: event.data.inputID,
-          type: "synthetic",
-          metadata: input.data.metadata,
-          text: input.data.text,
-          description: input.data.description,
-          time: { created: event.created },
-        })
+          }),
+          pending: pendingFor(sessionID),
+        }
       }
       case "session.agent.selected":
         return append({
@@ -335,6 +490,15 @@ export function createV2SessionReducer() {
         if (!current?.retry) return result([...source])
         return updateAssistant(source, current.id, sessionID, (item) => ({ ...item, retry: undefined }))
       }
+      case "session.compaction.admitted":
+        if (!pending.has(sessionID)) pending.set(sessionID, { paused: false, items: [] })
+        pending.get(sessionID)!.items.push({
+          id: event.data.inputID,
+          sessionID,
+          timeCreated: event.created,
+          type: "compaction",
+        })
+        return result([...source], [], true)
       case "session.compaction.started":
         return append({
           id: event.data.inputID ?? messageID(event.id),
@@ -358,12 +522,13 @@ export function createV2SessionReducer() {
           sessionID,
         )
       case "session.compaction.ended": {
+        if (event.data.reason === "manual") settleCompaction(sessionID)
         const current = source.findLast(
           (item): item is Extract<Compaction, { status: "running" }> =>
             item.type === "compaction" && item.status === "running",
         )
-        if (!current)
-          return append({
+        if (!current) {
+          const appended = append({
             id: messageID(event.id),
             type: "compaction",
             status: "completed",
@@ -373,6 +538,8 @@ export function createV2SessionReducer() {
             recent: event.data.recent,
             time: { created: event.created },
           })
+          return event.data.reason === "manual" ? { ...appended, pending: pendingFor(sessionID) } : appended
+        }
         return result(
           update(source, current.id, () => ({
             ...current,
@@ -382,9 +549,11 @@ export function createV2SessionReducer() {
             recent: event.data.recent,
           })),
           [current.id],
+          event.data.reason === "manual",
         )
       }
       case "session.compaction.failed": {
+        if (event.data.reason === "manual") settleCompaction(sessionID)
         const current = source.findLast(
           (item): item is Extract<Compaction, { status: "running" }> =>
             item.type === "compaction" && item.status === "running",
@@ -398,10 +567,14 @@ export function createV2SessionReducer() {
           error: event.data.error,
           time: current?.time ?? { created: event.created },
         }
-        if (!current) return append(failed)
+        if (!current) {
+          const appended = append(failed)
+          return event.data.reason === "manual" ? { ...appended, pending: pendingFor(sessionID) } : appended
+        }
         return result(
           update(source, current.id, () => failed),
           [failed.id],
+          event.data.reason === "manual",
         )
       }
       default:
@@ -411,16 +584,11 @@ export function createV2SessionReducer() {
 
   return {
     reduce,
+    seedPending: setPending,
     clear(sessionID: string) {
-      for (const id of pending.keys()) {
-        if (id.startsWith(`${sessionID}:`)) pending.delete(id)
-      }
+      pending.delete(sessionID)
     },
   }
-}
-
-function key(sessionID: string, inputID: string) {
-  return `${sessionID}:${inputID}`
 }
 
 function messageID(eventID: string) {

@@ -117,8 +117,8 @@ export const createDirSyncContext = (
       },
       todo: serverSync.session.todo,
       history: serverSync.session.history,
-      evict(sessionID: string) {
-        serverSync.session.evict(sessionID)
+      evict(sessionID: string, options?: { force?: boolean }) {
+        serverSync.session.evict(sessionID, options)
       },
       fetch: async (count = 10) => {
         const [store, setStore] = current()

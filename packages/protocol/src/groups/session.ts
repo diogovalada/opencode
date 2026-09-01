@@ -319,6 +319,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
           id: SessionMessage.ID.pipe(Schema.optional),
           ...PromptInput.Prompt.fields,
           metadata: SessionPending.UserData.fields.metadata,
+          selection: SessionPending.Selection.pipe(Schema.optional),
           delivery: SessionPending.Delivery.pipe(Schema.optional),
           resume: Schema.Boolean.pipe(Schema.optional),
         }),
@@ -508,14 +509,42 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
     .add(
       HttpApiEndpoint.get("session.pending.list", "/api/session/:sessionID/pending", {
         params: { sessionID: Session.ID },
-        success: Schema.Struct({ data: Schema.Array(SessionPending.Info) }),
+        success: Schema.Struct({ data: SessionPending.State }),
         error: SessionNotFoundError,
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "v2.session.pending.list",
           summary: "List pending session work",
           description:
-            "List durable admitted session work not yet visible in projected history, ordered by admission. Includes unpromoted user and synthetic inputs and unhandled compaction barriers. The runner owns consumption; items disappear once promoted or handled.",
+            "Return the durable pause state and pending session work in lane delivery order. The runner owns consumption; items disappear once promoted or handled.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.patch("session.pending.edit", "/api/session/:sessionID/pending/:inputID", {
+        params: { sessionID: Session.ID, inputID: SessionMessage.ID },
+        payload: SessionPending.Edit,
+        success: HttpApiSchema.NoContent,
+        error: [ConflictError, SessionNotFoundError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "v2.session.pending.edit",
+          summary: "Edit pending input",
+          description: "Replace the text of an input that has not yet been promoted into session history.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.pending.reorder", "/api/session/:sessionID/pending/:inputID/reorder", {
+        params: { sessionID: Session.ID, inputID: SessionMessage.ID },
+        payload: SessionPending.Reorder,
+        success: HttpApiSchema.NoContent,
+        error: [ConflictError, SessionNotFoundError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "v2.session.pending.reorder",
+          summary: "Reorder pending input",
+          description: "Move an input before another item in its current lane, or append it when no anchor is supplied.",
         }),
       ),
     )
@@ -645,6 +674,21 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
       ),
     )
     .add(
+      HttpApiEndpoint.post("session.resume", "/api/session/:sessionID/resume", {
+        params: { sessionID: Session.ID },
+        success: HttpApiSchema.NoContent,
+        error: SessionNotFoundError,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.resume",
+            summary: "Resume session execution",
+            description: "Clear the durable pause and resume pending session execution.",
+          }),
+        ),
+    )
+    .add(
       HttpApiEndpoint.post("session.interrupt", "/api/session/:sessionID/interrupt", {
         params: { sessionID: Session.ID },
         success: HttpApiSchema.NoContent,
@@ -655,7 +699,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
           OpenApi.annotations({
             identifier: "v2.session.interrupt",
             summary: "Interrupt session execution",
-            description: "Interrupt active execution owned by this OpenCode process. Idle interruption is a no-op.",
+            description: "Pause pending work, return pending steers to the front of the queue, and interrupt active execution.",
           }),
         ),
     )

@@ -823,7 +823,7 @@ export function MessageTimeline(props: {
             if (index !== -1) draft.session.splice(index, 1)
           }),
         )
-        sync().session.evict(sessionID)
+        sync().session.evict(sessionID, { force: true })
         navigateAfterSessionRemoval(sessionID, session.parentID, nextSession?.id)
         notifySessionTabsRemoved({ directory: sdk().directory, sessionIDs: [sessionID] })
       })
@@ -893,7 +893,7 @@ export function MessageTimeline(props: {
     )
 
     for (const id of removed) {
-      sync().session.evict(id)
+      sync().session.evict(id, { force: true })
     }
     notifySessionTabsRemoved({ directory: sdk().directory, sessionIDs: [...removed] })
     return true

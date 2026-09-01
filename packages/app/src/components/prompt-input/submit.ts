@@ -22,6 +22,7 @@ import { setCursorPosition } from "./editor-dom"
 import { formatServerError } from "@/utils/server-errors"
 import { ScopedKey } from "@/utils/server-scope"
 import { createPromptSubmissionState } from "./submission-state"
+import type { PendingInputEdit } from "./contracts"
 import { Event } from "@opencode-ai/schema/event"
 
 type PendingPrompt = {
@@ -50,6 +51,7 @@ type FollowupSendInput = {
   messageID?: string
   optimisticBusy?: boolean
   before?: () => Promise<boolean> | boolean
+  delivery?: "steer" | "queue"
 }
 
 const draftText = (prompt: Prompt) => prompt.map((part) => ("content" in part ? part.content : "")).join("")
@@ -61,12 +63,12 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
   const images = draftImages(input.draft.prompt)
   const setBusy = () => {
     if (!input.optimisticBusy) return
-    input.serverSync.session.set("session_status", input.draft.sessionID, { type: "busy" })
+    input.serverSync.session.setStatus(input.draft.sessionID, { type: "busy" })
   }
 
   const setIdle = () => {
     if (!input.optimisticBusy) return
-    input.serverSync.session.set("session_status", input.draft.sessionID, { type: "idle" })
+    input.serverSync.session.setStatus(input.draft.sessionID, { type: "idle" })
   }
 
   const wait = async () => {
@@ -78,33 +80,37 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
   const [head, ...tail] = text.split(" ")
   const cmd = head?.startsWith("/") ? head.slice(1) : undefined
   if (cmd && input.sync.data.command.find((item) => item.name === cmd)) {
-    setBusy()
+    if (!input.delivery) setBusy()
     try {
       if (!(await wait())) {
-        setIdle()
+        if (!input.delivery) setIdle()
         return false
       }
 
       const messageID = Identifier.ascending("message")
-      await input.api.command({
-        sessionID: input.draft.sessionID,
-        id: messageID,
-        command: cmd,
-        arguments: tail.join(" "),
-        agent: input.draft.agent,
-        model: {
-          id: input.draft.model.modelID,
-          providerID: input.draft.model.providerID,
-          variant: input.draft.variant,
-        },
-        files: images.map((attachment) => ({
-          uri: attachment.dataUrl,
-          name: attachment.filename,
-        })),
-      })
+      const request = () =>
+        input.api.command({
+          sessionID: input.draft.sessionID,
+          id: messageID,
+          command: cmd,
+          arguments: tail.join(" "),
+          agent: input.draft.agent,
+          model: {
+            id: input.draft.model.modelID,
+            providerID: input.draft.model.providerID,
+            variant: input.draft.variant,
+          },
+          files: images.map((attachment) => ({
+            uri: attachment.dataUrl,
+            name: attachment.filename,
+          })),
+          delivery: input.delivery,
+        })
+      if (input.delivery) await input.serverSync.session.pending.admit(input.draft.sessionID, request)
+      else await request()
       return true
     } catch (err) {
-      setIdle()
+      if (!input.delivery) setIdle()
       throw err
     }
   }
@@ -144,73 +150,71 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
       messageID,
     })
 
-  batch(() => {
-    setBusy()
-    add()
-  })
+  if (!input.delivery)
+    batch(() => {
+      setBusy()
+      add()
+    })
 
   try {
     if (!(await wait())) {
+      if (!input.delivery)
+        batch(() => {
+          setIdle()
+          remove()
+        })
+      return false
+    }
+
+    const request = () => {
+      const payload = {
+        sessionID: input.draft.sessionID,
+        id: messageID,
+        text: requestParts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+        files: requestParts.flatMap((part) => {
+          if (part.type !== "file") return []
+          const text = part.source?.text
+          return [
+            {
+              uri: part.url,
+              name: part.filename,
+              mention: text ? { start: text.start, end: text.end, text: text.value } : undefined,
+            },
+          ]
+        }),
+        agents: requestParts.flatMap((part) =>
+          part.type === "agent"
+            ? [
+                {
+                  name: part.name,
+                  mention: part.source
+                    ? { start: part.source.start, end: part.source.end, text: part.source.value }
+                    : undefined,
+                },
+              ]
+            : [],
+        ),
+        delivery: input.delivery,
+        selection: {
+          agent: input.draft.agent,
+          model: {
+            id: input.draft.model.modelID,
+            providerID: input.draft.model.providerID,
+            variant: input.draft.variant,
+          },
+        },
+      }
+      return input.api.prompt(payload)
+    }
+    if (input.delivery) await input.serverSync.session.pending.admit(input.draft.sessionID, request)
+    else await request()
+    return true
+  } catch (err) {
+    if (!input.delivery)
       batch(() => {
         setIdle()
         remove()
       })
-      return false
-    }
-
-    const session = input.session()
-    if (session?.agent !== input.draft.agent) {
-      await input.api.switchAgent({ sessionID: input.draft.sessionID, agent: input.draft.agent })
-    }
-    if (
-      session?.model?.providerID !== input.draft.model.providerID ||
-      session.model.id !== input.draft.model.modelID ||
-      (session.model.variant ?? "default") !== (input.draft.variant ?? "default")
-    ) {
-      await input.api.switchModel({
-        sessionID: input.draft.sessionID,
-        model: {
-          id: input.draft.model.modelID,
-          providerID: input.draft.model.providerID,
-          variant: input.draft.variant,
-        },
-      })
-    }
-
-    await input.api.prompt({
-      sessionID: input.draft.sessionID,
-      id: messageID,
-      text: requestParts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
-      files: requestParts.flatMap((part) => {
-        if (part.type !== "file") return []
-        const text = part.source?.text
-        return [
-          {
-            uri: part.url,
-            name: part.filename,
-            mention: text ? { start: text.start, end: text.end, text: text.value } : undefined,
-          },
-        ]
-      }),
-      agents: requestParts.flatMap((part) =>
-        part.type === "agent"
-          ? [
-              {
-                name: part.name,
-                mention: part.source
-                  ? { start: part.source.start, end: part.source.end, text: part.source.value }
-                  : undefined,
-              },
-            ]
-          : [],
-      ),
-    })
-    return true
-  } catch (err) {
-    batch(() => {
-      setIdle()
-      remove()
-    })
     throw err
   }
 }
@@ -234,8 +238,8 @@ type PromptSubmitInput = {
   setPopover: (popover: "at" | "slash" | null) => void
   newSessionWorktree?: Accessor<string | undefined>
   onNewSessionWorktreeReset?: () => void
-  shouldQueue?: Accessor<boolean>
-  onQueue?: (draft: FollowupDraft) => void
+  followupDelivery?: (event: Event) => "steer" | "queue" | undefined
+  pendingEdit?: Accessor<PendingInputEdit | undefined>
   onAbort?: () => void
   onSubmit?: () => void
   model?: ModelSelection
@@ -304,12 +308,6 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
   }
 
-  const clearContext = (target: ReturnType<ReturnType<typeof usePrompt>["capture"]>) => {
-    for (const item of target.context.items()) {
-      target.context.remove(item.key)
-    }
-  }
-
   const seed = (dir: string, info: SessionInfo) => {
     serverSync().session.remember(info)
     const [, setStore] = serverSync().child(dir)
@@ -339,9 +337,21 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const text = currentPrompt.map((part) => ("content" in part ? part.content : "")).join("")
     const images = input.imageAttachments().slice()
     const mode = input.mode()
+    const edit = input.pendingEdit?.()
 
     if (text.trim().length === 0 && images.length === 0 && input.commentCount() === 0) {
-      if (input.working()) void abort()
+      if (!edit && input.working()) void abort()
+      return
+    }
+
+    if (edit) {
+      if (text.trim().length === 0) return
+      const outcome = await edit.save(text)
+      if (outcome !== "saved") return
+      submission.clear()
+      for (const item of submission.target().context.items()) submission.target().context.remove(item.key)
+      input.setMode("normal")
+      input.setPopover(null)
       return
     }
 
@@ -479,12 +489,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return true
     }
 
-    if (!isNewSession && mode === "normal" && input.shouldQueue?.()) {
-      input.onQueue?.(draft)
-      clearContext(submission.target())
-      clearInput()
-      return
-    }
+    const delivery = !isNewSession && mode === "normal" ? input.followupDelivery?.(event) : undefined
 
     input.onSubmit?.()
 
@@ -514,9 +519,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       if (customCommand) {
         clearInput()
         const messageID = Identifier.ascending("message")
-        serverSync().session.set("session_status", session.id, { type: "busy" })
-        sdk()
-          .api.session.command({
+        if (!delivery) serverSync().session.setStatus(session.id, { type: "busy" })
+        const request = () =>
+          sdk().api.session.command({
             sessionID: session.id,
             id: messageID,
             command: commandName,
@@ -527,9 +532,11 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               uri: attachment.dataUrl,
               name: attachment.filename,
             })),
+            delivery,
           })
-          .catch((err) => {
-            serverSync().session.set("session_status", session.id, { type: "idle" })
+        const submitted = delivery ? serverSync().session.pending.admit(session.id, request) : request()
+        void submitted.catch((err) => {
+            if (!delivery) serverSync().session.setStatus(session.id, { type: "idle" })
             showToast({
               title: language.t("prompt.toast.commandSendFailed.title"),
               description: formatServerError(err, language.t, language.t("common.requestFailed")),
@@ -558,14 +565,14 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       const worktree = WorktreeState.get(sdk().scope, sessionDirectory)
       if (!worktree || worktree.status !== "pending") return true
 
-      if (sessionDirectory === projectDirectory) {
-        sync().set("session_status", session.id, { type: "busy" })
+      if (!delivery && sessionDirectory === projectDirectory) {
+        serverSync().session.setStatus(session.id, { type: "busy" })
       }
 
       const controller = new AbortController()
       const cleanup = () => {
-        if (sessionDirectory === projectDirectory) {
-          sync().set("session_status", session.id, { type: "idle" })
+        if (!delivery && sessionDirectory === projectDirectory) {
+          serverSync().session.setStatus(session.id, { type: "idle" })
         }
         removeOptimisticMessage()
         if (restoreInput()) restoreCommentItems(submission.target(), commentItems)
@@ -621,18 +628,20 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       messageID,
       optimisticBusy: sessionDirectory === projectDirectory,
       before: waitForWorktree,
-    }).catch((err) => {
-      pending.delete(pendingKey(session.id))
-      if (sessionDirectory === projectDirectory) {
-        sync().set("session_status", session.id, { type: "idle" })
-      }
-      showToast({
-        title: language.t("prompt.toast.promptSendFailed.title"),
-        description: errorMessage(err),
-      })
-      removeOptimisticMessage()
-      if (restoreInput()) restoreCommentItems(submission.target(), commentItems)
+      delivery,
     })
+      .catch((err) => {
+        pending.delete(pendingKey(session.id))
+        if (!delivery && sessionDirectory === projectDirectory) {
+          serverSync().session.setStatus(session.id, { type: "idle" })
+        }
+        showToast({
+          title: language.t("prompt.toast.promptSendFailed.title"),
+          description: errorMessage(err),
+        })
+        removeOptimisticMessage()
+        if (restoreInput()) restoreCommentItems(submission.target(), commentItems)
+      })
   }
 
   return {

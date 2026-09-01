@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, mock, test } from "bun:test"
 import { createStore } from "solid-js/store"
-import type { Prompt, PromptStore } from "@/context/prompt"
+import type { ContextItem, Prompt, PromptStore } from "@/context/prompt"
 import type { ModelSelection } from "@/context/local"
 
 let createPromptSubmit: typeof import("./submit").createPromptSubmit
@@ -37,7 +37,11 @@ const switchedModels: Array<{
   model: { id: string; providerID: string; variant?: string }
 }> = []
 const sessionRequestOrder: string[] = []
-const commands: Array<{ name: string }> = []
+const sessionStatusWrites: Array<{ sessionID: string; status: { type: string } }> = []
+const commands: Array<{ name: string; agent?: string; model?: string }> = []
+const contextItems: (ContextItem & { key: string })[] = []
+const removedContextKeys: string[] = []
+const restoredContextItems: ContextItem[] = []
 let serverSessionSyncs = 0
 
 let params: { id?: string } = {}
@@ -46,6 +50,9 @@ let selected = "/repo/worktree-a"
 let variant: string | undefined
 let permissionServer = "server-a"
 let createSessionGate: Promise<void> | undefined
+let promptRequestGate: Promise<void> | undefined
+let promptError: Error | undefined
+let commandError: Error | undefined
 
 let promptValue: Prompt = [{ type: "text", content: "ls", start: 0, end: 2 }]
 const [promptStore, setPromptStore] = createStore<PromptStore>({
@@ -66,12 +73,12 @@ const prompt = {
   reset: () => undefined,
   set: () => undefined,
   context: {
-    add: () => undefined,
-    remove: () => undefined,
+    add: (item: ContextItem) => restoredContextItems.push(item),
+    remove: (key: string) => removedContextKeys.push(key),
     removeComment: () => undefined,
     updateComment: () => undefined,
     replaceComments: () => undefined,
-    items: () => [],
+    items: () => contextItems,
   },
   capture: () => prompt,
 }
@@ -102,6 +109,8 @@ const clientFor = (directory: string) => {
           sessionRequestOrder.push("prompt")
           sentPrompts.push(directory)
           promptInputs.push(input)
+          await promptRequestGate
+          if (promptError) throw promptError
           return { data: undefined }
         },
         switchAgent: async (input: { sessionID: string; agent: string }) => {
@@ -117,6 +126,7 @@ const clientFor = (directory: string) => {
         },
         command: async (input: unknown) => {
           sentCommands.push(input)
+          if (commandError) throw commandError
         },
         shell: async (input: { sessionID: string; id?: string; command: string }) => {
           sentShell.push(input)
@@ -243,9 +253,14 @@ beforeAll(async () => {
     useServerSync: () => () => ({
       session: {
         remember: () => undefined,
-        set: () => undefined,
+        setStatus: (sessionID: string, status: { type: string }) => {
+          sessionStatusWrites.push({ sessionID, status })
+        },
         sync: async () => {
           serverSessionSyncs++
+        },
+        pending: {
+          admit: async (_sessionID: string, request: () => Promise<unknown>) => request(),
         },
       },
       child: (directory: string) => {
@@ -300,7 +315,11 @@ beforeEach(() => {
   switchedAgents.length = 0
   switchedModels.length = 0
   sessionRequestOrder.length = 0
+  sessionStatusWrites.length = 0
   commands.length = 0
+  contextItems.length = 0
+  removedContextKeys.length = 0
+  restoredContextItems.length = 0
   promptValue = [{ type: "text", content: "ls", start: 0, end: 2 }]
   params = {}
   search = {}
@@ -310,6 +329,9 @@ beforeEach(() => {
   variant = undefined
   permissionServer = "server-a"
   createSessionGate = undefined
+  promptRequestGate = undefined
+  promptError = undefined
+  commandError = undefined
   serverSessionSyncs = 0
   for (const key of Object.keys(storedSessions)) delete storedSessions[key]
 })
@@ -550,6 +572,286 @@ describe("prompt submit worktree selection", () => {
       },
     ])
     expect(serverSessionSyncs).toBe(0)
+  })
+
+  test("admits follow-up commands to the selected pending lane", async () => {
+    params = { id: "session-1" }
+    commands.push({ name: "review" })
+    promptValue = [{ type: "text", content: "/review staged changes", start: 0, end: 22 }]
+
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      followupDelivery: () => "queue",
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    expect(sentCommands).toEqual([
+      expect.objectContaining({
+        sessionID: "session-1",
+        command: "review",
+        agent: "agent",
+        model: { id: "model", providerID: "provider", variant: undefined },
+        delivery: "queue",
+      }),
+    ])
+    expect(switchedAgents).toEqual([])
+    expect(switchedModels).toEqual([])
+  })
+
+  test("admits a configured command using the selected agent and model", async () => {
+    params = { id: "session-1" }
+    commands.push({ name: "review", agent: "plan" })
+    promptValue = [{ type: "text", content: "/review staged changes", start: 0, end: 22 }]
+
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      followupDelivery: () => "queue",
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    expect(sentCommands).toEqual([
+      expect.objectContaining({
+        sessionID: "session-1",
+        command: "review",
+        agent: "agent",
+        model: { id: "model", providerID: "provider", variant: undefined },
+        delivery: "queue",
+      }),
+    ])
+    expect(promptInputs).toEqual([])
+    expect(switchedAgents).toEqual([])
+    expect(switchedModels).toEqual([])
+  })
+
+  test("admits follow-up prompts without projecting a foreground turn", async () => {
+    params = { id: "session-1" }
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      followupDelivery: () => "steer",
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+    await Bun.sleep(0)
+
+    expect(promptInputs).toEqual([expect.objectContaining({ sessionID: "session-1", delivery: "steer" })])
+    expect(optimistic).toEqual([])
+    expect(switchedAgents).toEqual([{ sessionID: "session-1", agent: "agent" }])
+    expect(switchedModels).toEqual([
+      {
+        sessionID: "session-1",
+        model: { id: "model", providerID: "provider", variant: undefined },
+      },
+    ])
+  })
+
+  test("applies follow-up submit effects before prompt admission resolves", async () => {
+    params = { id: "session-1" }
+    contextItems.push({
+      type: "file",
+      key: "file:comment",
+      path: "/repo/commented.ts",
+      comment: "keep this until accepted",
+    })
+    let release = () => {}
+    promptRequestGate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let submitted = 0
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 1,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      followupDelivery: () => "queue",
+      onSubmit: () => submitted++,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+    await Bun.sleep(0)
+
+    expect(submitted).toBe(1)
+    expect(removedContextKeys).toEqual(["file:comment"])
+
+    contextItems.push({ type: "file", key: "file:next", path: "/repo/next.ts", comment: "next draft" })
+    release()
+    await Bun.sleep(0)
+
+    expect(submitted).toBe(1)
+    expect(removedContextKeys).toEqual(["file:comment"])
+  })
+
+  test("restores submitted comments when prompt admission fails", async () => {
+    params = { id: "session-1" }
+    promptError = new Error("admission failed")
+    contextItems.push({
+      type: "file",
+      key: "file:comment",
+      path: "/repo/commented.ts",
+      comment: "keep this on failure",
+    })
+    let submitted = 0
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 1,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      followupDelivery: () => "queue",
+      onSubmit: () => submitted++,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+    await Bun.sleep(0)
+
+    expect(submitted).toBe(1)
+    expect(removedContextKeys).toEqual(["file:comment"])
+    expect(restoredContextItems).toEqual([
+      expect.objectContaining({ path: "/repo/commented.ts", comment: "keep this on failure" }),
+    ])
+  })
+
+  test("applies submit effects before follow-up command admission fails", async () => {
+    params = { id: "session-1" }
+    commands.push({ name: "review" })
+    commandError = new Error("admission failed")
+    promptValue = [{ type: "text", content: "/review staged changes", start: 0, end: 22 }]
+    let submitted = 0
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      followupDelivery: () => "queue",
+      onSubmit: () => submitted++,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+    await Bun.sleep(0)
+
+    expect(submitted).toBe(1)
+  })
+
+  test("routes the actual Ctrl+Enter event to the inverse follow-up lane", async () => {
+    params = { id: "session-1" }
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      followupDelivery: (event) => (event instanceof KeyboardEvent && event.ctrlKey ? "queue" : "steer"),
+    })
+
+    await submit.handleSubmit(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true }))
+    await Bun.sleep(0)
+
+    expect(promptInputs).toEqual([expect.objectContaining({ sessionID: "session-1", delivery: "queue" })])
+  })
+
+  test("does not project a pending admission failure as an idle session", async () => {
+    params = { id: "session-1" }
+    promptError = new Error("admission failed")
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      followupDelivery: () => "queue",
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+    await Bun.sleep(0)
+
+    expect(sessionStatusWrites).toEqual([])
   })
 
   test("uses an injected model selection", async () => {

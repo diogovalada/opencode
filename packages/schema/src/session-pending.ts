@@ -11,11 +11,25 @@ import { SessionMessage } from "./session-message.js"
 export const Delivery = SessionDelivery.Delivery
 export type Delivery = SessionDelivery.Delivery
 
+export const Selection = SessionMessage.Selection
+export type Selection = SessionMessage.Selection
+
 export interface UserData extends Schema.Schema.Type<typeof UserData> {}
 export const UserData = Schema.Struct({
   ...Prompt.fields,
   metadata: Schema.Record(Schema.String, Schema.Unknown).pipe(optional),
+  selection: Selection.pipe(optional),
 }).annotate({ identifier: "SessionPending.UserData" })
+
+export interface Edit extends Schema.Schema.Type<typeof Edit> {}
+export const Edit = Schema.Struct({
+  text: Schema.String,
+}).annotate({ identifier: "SessionPending.Edit" })
+
+export interface Reorder extends Schema.Schema.Type<typeof Reorder> {}
+export const Reorder = Schema.Struct({
+  beforeInputID: SessionMessage.ID.pipe(optional),
+}).annotate({ identifier: "SessionPending.Reorder" })
 
 export interface SyntheticData extends Schema.Schema.Type<typeof SyntheticData> {}
 export const SyntheticData = Schema.Struct({
@@ -73,3 +87,9 @@ export const Info = Schema.Union([User, Synthetic, Compaction]).pipe(
   Schema.annotate({ identifier: "SessionPending.Info" }),
 )
 export type Info = typeof Info.Type
+
+export interface State extends Schema.Schema.Type<typeof State> {}
+export const State = Schema.Struct({
+  paused: Schema.Boolean,
+  items: Schema.Array(Info),
+}).annotate({ identifier: "SessionPending.State" })

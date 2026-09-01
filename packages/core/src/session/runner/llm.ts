@@ -28,7 +28,7 @@ import { createLLMEventPublisher, type StepRecord } from "./publish-llm-event"
 import { Snapshot } from "../../snapshot"
 import { makeLocationNode } from "@opencode-ai/util/effect/app-node"
 import { llmClient } from "../../effect/app-node-platform"
-import { StepFailedError } from "../error"
+import { StepFailedError, UserInterruptedError } from "../error"
 import { toSessionError } from "../to-session-error"
 import { SessionRunnerRetry } from "./retry"
 import { SessionUsage } from "../usage"
@@ -140,14 +140,21 @@ const layer = Layer.effect(
      */
     const runSteps = Effect.fn("SessionRunner.runSteps")(function* (sessionID: SessionSchema.ID) {
       // Fresh work may promote queued input; later steps absorb steers only.
-      let promotable: SessionPending.Promotable = "input"
+      let promotable: SessionPending.Promotable | undefined = "input"
       let step = 1
+      let foregroundPauseSeq: number | undefined
       while (true) {
-        const result = yield* runStep(sessionID, promotable, step)
+        const result: { readonly needsContinuation: boolean; readonly step: number; readonly pauseSeq?: number } =
+          yield* runStep(sessionID, promotable, step, foregroundPauseSeq)
+        foregroundPauseSeq = result.pauseSeq ?? foregroundPauseSeq
         if (step === 1) yield* startTitle(sessionID)
         yield* runPendingCompaction(sessionID)
+        if (!result.needsContinuation && foregroundPauseSeq !== undefined) {
+          yield* SessionPending.resume(db, bus, sessionID, foregroundPauseSeq)
+          return
+        }
         if (!result.needsContinuation && !(yield* SessionPending.has(db, sessionID, "steer"))) return
-        promotable = "steer"
+        promotable = foregroundPauseSeq === undefined ? "steer" : undefined
         step = result.step + 1
       }
     })
@@ -155,8 +162,9 @@ const layer = Layer.effect(
     /** Completes one logical model step, transparently retrying or rebuilding after compaction. */
     const runStep = Effect.fnUntraced(function* (
       sessionID: SessionSchema.ID,
-      promotable: SessionPending.Promotable,
+      promotable: SessionPending.Promotable | undefined,
       step: number,
+      foregroundPauseSeq?: number,
     ) {
       // Minting message identity before any attempt lets retries resume the same durable
       // message. A compaction restart re-mints: the old message is stranded behind the new
@@ -184,6 +192,7 @@ const layer = Layer.effect(
           ),
         )
       let currentPromotable: SessionPending.Promotable | undefined = promotable
+      const foreground = { pauseSeq: foregroundPauseSeq }
       let currentStep = step
       // Overflow recovery is one-shot: a call after recovery must not recover another overflow.
       let recoverOverflow = true
@@ -194,8 +203,10 @@ const layer = Layer.effect(
           currentStep,
           recoverOverflow,
           assistantMessageID,
+          foreground,
         ).pipe(Effect.catchTag("SessionRunner.RetryableFailure", waitForRetry))
-        if (outcome._tag === "Completed") return { needsContinuation: outcome.needsContinuation, step: outcome.step }
+        if (outcome._tag === "Completed")
+          return { needsContinuation: outcome.needsContinuation, step: outcome.step, pauseSeq: foreground.pauseSeq }
         if (outcome._tag === "Continue") {
           yield* retry(
             new SessionRunnerRetry.RetryableFailure({
@@ -230,14 +241,36 @@ const layer = Layer.effect(
       step: number,
       recoverOverflow: boolean,
       assistantMessageID: SessionMessage.ID,
+      foreground: { pauseSeq?: number },
     ) {
-      const selected = yield* context.select(sessionID)
-      // Establish what the model knows before admitting what the user said, so
-      // a blocked first step leaves pending inputs untouched.
-      yield* InstructionState.prepare(db, bus, selected.instructions, selected.session.id)
-      const promoted = promotable ? yield* SessionPending.promote(db, bus, selected.session.id, promotable) : 0
+      const prepare = (promotion: SessionPending.Promotion) =>
+        Effect.gen(function* () {
+          if (promotion.pauseSeq !== undefined) {
+            if (promotion.count === 0 && foreground.pauseSeq === undefined)
+              return yield* new UserInterruptedError({})
+            if (foreground.pauseSeq !== undefined && foreground.pauseSeq !== promotion.pauseSeq)
+              return yield* new UserInterruptedError({})
+            foreground.pauseSeq = promotion.pauseSeq
+          }
+          const selected = yield* context.select(sessionID)
+          yield* InstructionState.prepare(db, bus, selected.instructions, selected.session.id)
+          return { selected, promoted: promotion.count }
+        })
+      const preparedSelection = promotable
+        ? yield* SessionPending.promoteWith(db, bus, sessionID, promotable, prepare)
+        : foreground.pauseSeq !== undefined
+          ? yield* SessionPending.withLock(
+              sessionID,
+              Effect.gen(function* () {
+                if ((yield* SessionPending.pauseToken(db, sessionID)) !== foreground.pauseSeq)
+                  return yield* new UserInterruptedError({})
+                return yield* prepare({ count: 0, pauseSeq: foreground.pauseSeq })
+              }),
+            )
+          : yield* prepare({ count: 0 })
+      const selected = preparedSelection.selected
       // Promoted input opens a fresh step allowance.
-      const currentStep = promoted > 0 ? 1 : step
+      const currentStep = preparedSelection.promoted > 0 ? 1 : step
       const loaded = yield* context.load(selected)
       const { session, agent } = loaded
       const resolved = loaded.model
@@ -482,6 +515,7 @@ const layer = Layer.effect(
     const runPendingCompaction = Effect.fn("SessionRunner.runPendingCompaction")(function* (
       sessionID: SessionSchema.ID,
     ) {
+      if ((yield* SessionPending.pauseToken(db, sessionID)) !== undefined) return
       const pending = yield* SessionPending.compaction(db, sessionID)
       if (!pending) return
       const session = yield* getSession(sessionID)

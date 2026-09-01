@@ -8,10 +8,15 @@ import { getSessionHandoff, setSessionHandoff } from "@/pages/session/handoff"
 import type { SessionComposerController } from "./session-composer-state"
 
 export type SessionComposerFollowupDock = {
-  items: { id: string; text: string }[]
-  sending?: string
-  onSend: (id: string) => void
+  items: { id: string; text: string; delivery: "steer" | "queue" }[]
+  paused: boolean
+  resuming: boolean
+  editDisabled: boolean
+  onChangeLane: (id: string, delivery: "steer" | "queue") => void
+  onMove: (id: string, direction: "up" | "down") => void
   onEdit: (id: string) => void
+  onCancel: (id: string) => void
+  onResume: () => void
 }
 
 export type SessionComposerRevertDock = {
@@ -131,7 +136,7 @@ export function createSessionComposerRegionController(input: {
     setDockRef: input.setDockRef,
     parentID,
     child: () => !!parentID(),
-    showComposer: () => !input.state.blocked() || !!parentID(),
+    showComposer: () => true,
     handoffPrompt: () => getSessionHandoff(input.sessionKey())?.prompt,
     promptReady: () => input.prompt.ready() || promptReady(),
     dock: () => (store.ready && input.state.dock()) || value() > 0.001,

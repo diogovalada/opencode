@@ -294,7 +294,7 @@ describe("SubagentTool", () => {
             agent: "reviewer",
             model: childModel,
           })
-          expect((yield* sessions.pending(child.id)).find((message) => message.type === "user")?.data.text).toBe(
+          expect((yield* sessions.pending(child.id)).items.find((message) => message.type === "user")?.data.text).toBe(
             "You are a subagent spawned by another session.\nreview this",
           )
 

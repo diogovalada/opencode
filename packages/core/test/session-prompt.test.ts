@@ -1028,7 +1028,7 @@ describe("Session.pending", () => {
     }),
   )
 
-  it.effect("lists admitted work in admission order until promotion", () =>
+  it.effect("lists admitted work in lane order until promotion", () =>
     Effect.gen(function* () {
       yield* setup
       const session = yield* Session.Service
@@ -1044,17 +1044,20 @@ describe("Session.pending", () => {
       })
       const second = yield* session.prompt({ sessionID, text: "Second steer", resume: false })
 
-      expect(yield* session.pending(sessionID)).toMatchObject([
-        { id: first.id, type: "user", delivery: "steer" },
-        { id: queued.id, type: "synthetic", delivery: "queue" },
-        { id: second.id, type: "user", delivery: "steer" },
-      ])
+      expect(yield* session.pending(sessionID)).toMatchObject({
+        paused: false,
+        items: [
+          { id: first.id, type: "user", delivery: "steer" },
+          { id: second.id, type: "user", delivery: "steer" },
+          { id: queued.id, type: "synthetic", delivery: "queue" },
+        ],
+      })
 
       expect(yield* SessionPending.promote(db, bus, sessionID, "input")).toBe(2)
-      expect(yield* session.pending(sessionID)).toMatchObject([{ id: queued.id, type: "synthetic" }])
+      expect((yield* session.pending(sessionID)).items).toMatchObject([{ id: queued.id, type: "synthetic" }])
 
       expect(yield* SessionPending.promote(db, bus, sessionID, "input")).toBe(1)
-      expect(yield* session.pending(sessionID)).toEqual([])
+      expect((yield* session.pending(sessionID)).items).toEqual([])
     }),
   )
 
@@ -1067,11 +1070,11 @@ describe("Session.pending", () => {
       const barrier = yield* session.compact({ sessionID })
       expect(yield* SessionPending.has(db, sessionID, "any")).toBe(true)
       expect(yield* SessionPending.has(db, sessionID, "input")).toBe(false)
-      expect(yield* session.pending(sessionID)).toMatchObject([{ id: barrier.id, type: "compaction" }])
+      expect((yield* session.pending(sessionID)).items).toMatchObject([{ id: barrier.id, type: "compaction" }])
 
       yield* SessionPending.settleCompaction(db, { sessionID })
       expect(yield* SessionPending.has(db, sessionID, "any")).toBe(false)
-      expect(yield* session.pending(sessionID)).toEqual([])
+      expect((yield* session.pending(sessionID)).items).toEqual([])
     }),
   )
 
@@ -1090,7 +1093,7 @@ describe("Session.pending", () => {
 
       yield* session.cancelPending({ sessionID, inputID })
 
-      expect(yield* session.pending(sessionID)).toEqual([])
+      expect((yield* session.pending(sessionID)).items).toEqual([])
       expect(yield* eventCount(Bus.versionedType(SessionEvent.InputCancelled.type, 1))).toBe(1)
       expect(yield* session.cancelPending({ sessionID, inputID }).pipe(Effect.flip)).toMatchObject({
         _tag: "Session.PendingInputConflictError",
@@ -1125,7 +1128,7 @@ describe("Session.pending", () => {
 
       yield* session.steerPending({ sessionID, inputID: queued.id })
 
-      expect(yield* session.pending(sessionID)).toMatchObject([
+      expect((yield* session.pending(sessionID)).items).toMatchObject([
         { id: queued.id, delivery: "steer" },
         { id: alreadySteered.id, delivery: "steer" },
       ])
@@ -1134,9 +1137,9 @@ describe("Session.pending", () => {
 
       wakeCalls.length = 0
       yield* session.queuePending({ sessionID, inputID: queued.id })
-      expect(yield* session.pending(sessionID)).toMatchObject([
-        { id: queued.id, delivery: "queue" },
+      expect((yield* session.pending(sessionID)).items).toMatchObject([
         { id: alreadySteered.id, delivery: "steer" },
+        { id: queued.id, delivery: "queue" },
       ])
       expect(wakeCalls).toEqual([])
       expect(yield* eventCount(Bus.versionedType(SessionEvent.InputQueued.type, 1))).toBe(1)

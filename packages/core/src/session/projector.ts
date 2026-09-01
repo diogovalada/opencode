@@ -446,6 +446,7 @@ const layer = Layer.effectDiscard(
                 files: input.data.files,
                 agents: input.data.agents,
                 skills: input.data.skills,
+                selection: input.data.selection,
                 time: { created: event.created },
               }
             : {
@@ -469,6 +470,7 @@ const layer = Layer.effectDiscard(
           sessionID: event.data.sessionID,
           input: event.data.input,
           timeCreated: event.created,
+          foregroundPauseSeq: event.data.foregroundPauseSeq,
         })
         yield* db
           .update(SessionTable)
@@ -484,6 +486,20 @@ const layer = Layer.effectDiscard(
         sessionID: event.data.sessionID,
       }),
     )
+    yield* bus.project(SessionEvent.InputEdited, (event) =>
+      SessionPending.projectEdited(db, {
+        id: event.data.inputID,
+        sessionID: event.data.sessionID,
+        text: event.data.text,
+      }),
+    )
+    yield* bus.project(SessionEvent.InputReordered, (event) =>
+      SessionPending.projectReordered(db, {
+        id: event.data.inputID,
+        sessionID: event.data.sessionID,
+        beforeInputID: event.data.beforeInputID,
+      }),
+    )
     yield* bus.project(SessionEvent.InputSteered, (event) =>
       SessionPending.projectSteered(db, {
         id: event.data.inputID,
@@ -495,6 +511,16 @@ const layer = Layer.effectDiscard(
         id: event.data.inputID,
         sessionID: event.data.sessionID,
       }),
+    )
+    yield* bus.project(SessionEvent.Paused, (event) => {
+      if (!event.durable) return Effect.die(new Error("Durable Session pause event is missing aggregate sequence"))
+      return SessionPending.projectPaused(db, {
+        sessionID: event.data.sessionID,
+        pauseSeq: event.durable.seq,
+      })
+    })
+    yield* bus.project(SessionEvent.Resumed, (event) =>
+      SessionPending.projectResumed(db, event.data.sessionID),
     )
     yield* bus.project(SessionEvent.Compaction.Admitted, (event) =>
       Effect.gen(function* () {

@@ -7,6 +7,7 @@ import type {
   SessionMessageAssistant,
   SessionMessageAssistantTool,
   SessionMessageInfo,
+  SessionPendingInfo,
 } from "@opencode-ai/client/promise"
 import type { Message, Part } from "@/types"
 import { createServerSession } from "./server-session"
@@ -272,6 +273,10 @@ const retryImmediately: typeof retry = async (task, options = {}) => {
   }
 }
 
+const waitUntil = async (ready: () => boolean) => {
+  while (!ready()) await Promise.resolve()
+}
+
 function setup(sessions: Record<string, SessionInfo>) {
   const get: unknown[] = []
   const messages: unknown[] = []
@@ -366,6 +371,706 @@ describe("server session", () => {
     expect(ctx.get).toEqual([{ sessionID: "root" }])
     expect(ctx.messages).toEqual([{ sessionID: "root", limit: 20, order: "desc" }])
     expect(ctx.store.data.message.root).toEqual([])
+  })
+
+  test("keeps a successful pending admission visible when reconciliation fails", async () => {
+    const item: SessionPendingInfo = {
+      id: "msg_admitted",
+      sessionID: "root",
+      timeCreated: 2,
+      type: "user",
+      delivery: "queue",
+      data: { text: "queued" },
+    }
+    const client = {
+      session: {
+        get: async () => sessionInfo(session("root")),
+        message: async () => {
+          throw new Error("Unexpected single message request")
+        },
+        pending: {
+          list: async () => {
+            throw new Error("refresh failed")
+          },
+        },
+      },
+      message: { list: async () => currentPage(response()) },
+    } as unknown as { session: SessionApi; message: MessageApi }
+    const store = createServerSession(client, { retry: retryImmediately })
+
+    await expect(store.pending.admit("root", async () => item)).resolves.toEqual(item)
+
+    expect(store.data.pending.root).toEqual([item])
+  })
+
+  test("keeps an admitted item when an older pending list completes afterward", async () => {
+    const stale = Promise.withResolvers<SessionPendingInfo[]>()
+    const item: SessionPendingInfo = {
+      id: "msg_admitted",
+      sessionID: "root",
+      timeCreated: 2,
+      type: "user",
+      delivery: "queue",
+      data: { text: "queued" },
+    }
+    let pendingRequests = 0
+    const client = {
+      session: {
+        get: async () => sessionInfo(session("root")),
+        message: async () => {
+          throw new Error("Unexpected single message request")
+        },
+        pending: {
+          list: async () => {
+            pendingRequests++
+            if (pendingRequests === 1) return stale.promise
+            throw new Error("refresh failed")
+          },
+        },
+      },
+      message: { list: async () => currentPage(response()) },
+    } as unknown as { session: SessionApi; message: MessageApi }
+    const store = createServerSession(client, { retry: retryImmediately })
+    const loading = store.pending.load("root")
+    await waitUntil(() => pendingRequests === 1)
+
+    const admitted = store.pending.admit("root", async () => item)
+    stale.resolve([])
+    await loading.catch(() => {})
+    await expect(admitted).resolves.toEqual(item)
+
+    expect(store.data.pending.root).toEqual([item])
+  })
+
+  test("preserves the authoritative pending list order", async () => {
+    const first: SessionPendingInfo = {
+      id: "msg_z",
+      sessionID: "root",
+      timeCreated: 2,
+      type: "user",
+      delivery: "queue",
+      data: { text: "first" },
+    }
+    const second: SessionPendingInfo = { ...first, id: "msg_a", data: { text: "second" } }
+    const client = {
+      session: {
+        get: async () => sessionInfo(session("root")),
+        message: async () => {
+          throw new Error("Unexpected single message request")
+        },
+        pending: { list: async () => [first, second] },
+      },
+      message: { list: async () => currentPage(response()) },
+    } as unknown as { session: SessionApi; message: MessageApi }
+    const store = createServerSession(client)
+
+    await store.pending.load("root")
+
+    expect(store.data.pending.root?.map((item) => item.id)).toEqual(["msg_z", "msg_a"])
+  })
+
+  test("does not restore an admitted item after a newer pending event", async () => {
+    const admitted = Promise.withResolvers<SessionPendingInfo>()
+    const item: SessionPendingInfo = {
+      id: "msg_admitted",
+      sessionID: "root",
+      timeCreated: 2,
+      type: "user",
+      delivery: "queue",
+      data: { text: "queued" },
+    }
+    const client = {
+      session: {
+        get: async () => sessionInfo(session("root")),
+        message: async () => {
+          throw new Error("Unexpected single message request")
+        },
+        pending: { list: async () => [] },
+      },
+      message: { list: async () => currentPage(response()) },
+    } as unknown as { session: SessionApi; message: MessageApi }
+    const store = createServerSession(client)
+    const request = store.pending.admit("root", () => admitted.promise)
+
+    store.applyV2({
+      id: "evt_cancelled",
+      created: 3,
+      type: "session.input.cancelled",
+      durable: { aggregateID: "root", seq: 1, version: 1 },
+      location: { directory: "/repo" },
+      data: { sessionID: "root", inputID: item.id },
+    })
+    admitted.resolve(item)
+    await request
+
+    expect(store.data.pending.root).toEqual([])
+  })
+
+  test("retries pending hydration when an input event races the list request", async () => {
+    const first = Promise.withResolvers<SessionPendingInfo[]>()
+    const item: SessionPendingInfo = {
+      id: "msg_pending",
+      sessionID: "root",
+      timeCreated: 2,
+      type: "user",
+      delivery: "queue",
+      data: { text: "queued" },
+    }
+    let pendingRequests = 0
+    const client = {
+      session: {
+        get: async () => sessionInfo(session("root")),
+        message: async () => {
+          throw new Error("Unexpected single message request")
+        },
+        pending: {
+          list: async () => (++pendingRequests === 1 ? first.promise : [item]),
+        },
+      },
+      message: {
+        list: async () => currentPage(response()),
+      },
+    } as unknown as { session: SessionApi; message: MessageApi }
+    const store = createServerSession(client)
+    const loading = store.pending.load("root")
+
+    await waitUntil(() => pendingRequests > 0)
+    store.applyV2({
+      id: "evt_admitted",
+      created: 2,
+      type: "session.input.admitted",
+      durable: { aggregateID: "root", seq: 1, version: 1 },
+      location: { directory: "/repo" },
+      data: {
+        sessionID: "root",
+        inputID: item.id,
+        input: { type: "user", delivery: "queue", data: item.data },
+      },
+    })
+    first.resolve([])
+    await loading
+
+    expect(pendingRequests).toBe(2)
+    expect(store.data.pending.root).toEqual([item])
+  })
+
+  test("retries a transient pending hydration failure", async () => {
+    let pendingRequests = 0
+    const client = {
+      session: {
+        get: async () => sessionInfo(session("root")),
+        message: async () => {
+          throw new Error("Unexpected single message request")
+        },
+        pending: {
+          list: async () => {
+            pendingRequests++
+            if (pendingRequests === 1) throw new Error("transient")
+            return []
+          },
+        },
+      },
+      message: { list: async () => currentPage(response()) },
+    } as unknown as { session: SessionApi; message: MessageApi }
+    const store = createServerSession(client, { retry: retryImmediately })
+
+    await store.pending.load("root")
+
+    expect(pendingRequests).toBe(2)
+    expect(store.data.pending.root).toEqual([])
+  })
+
+  test("coalesces overlapping forced pending refreshes", async () => {
+    const second = Promise.withResolvers<SessionPendingInfo[]>()
+    let pendingRequests = 0
+    const client = {
+      session: {
+        get: async () => sessionInfo(session("root")),
+        message: async () => {
+          throw new Error("Unexpected single message request")
+        },
+        pending: {
+          list: async () => {
+            pendingRequests++
+            if (pendingRequests === 2) return second.promise
+            return []
+          },
+        },
+      },
+      message: { list: async () => currentPage(response()) },
+    } as unknown as { session: SessionApi; message: MessageApi }
+    const store = createServerSession(client)
+    await store.pending.load("root")
+
+    const first = store.pending.load("root", { force: true })
+    await waitUntil(() => pendingRequests >= 2)
+    const queued = store.pending.load("root", { force: true })
+    const shared = store.pending.load("root", { force: true })
+    second.resolve([])
+    await Promise.all([first, queued, shared])
+
+    expect(pendingRequests).toBe(3)
+  })
+
+  test("does not report a committed pending mutation as failed when reconciliation fails", async () => {
+    const item: SessionPendingInfo = {
+      id: "msg_1",
+      sessionID: "root",
+      timeCreated: 1,
+      type: "user",
+      delivery: "steer",
+      data: { text: "move me" },
+    }
+    let pendingRequests = 0
+    let queued = 0
+    const client = {
+      session: {
+        get: async () => sessionInfo(session("root")),
+        message: async () => {
+          throw new Error("Unexpected single message request")
+        },
+        pending: {
+          list: async () => {
+            pendingRequests++
+            if (pendingRequests > 1 && pendingRequests < 5) throw new Error("refresh failed")
+            return pendingRequests === 1 ? [item] : []
+          },
+          queue: async () => {
+            queued++
+          },
+        },
+      },
+      message: { list: async () => currentPage(response()) },
+    } as unknown as { session: SessionApi; message: MessageApi }
+    const store = createServerSession(client, { retry: retryImmediately })
+    await store.pending.load("root")
+
+    await expect(store.pending.queue("root", "msg_1")).resolves.toBeUndefined()
+
+    expect(queued).toBe(1)
+    expect(pendingRequests).toBe(4)
+    expect(store.data.pending.root).toEqual([{ ...item, delivery: "queue" }])
+
+    await store.pending.load("root")
+
+    expect(pendingRequests).toBe(5)
+    expect(store.data.pending.root).toEqual([])
+  })
+
+  test("invalidates cached background pending state on reconnect", async () => {
+    const oldItem: SessionPendingInfo = {
+      id: "msg_old",
+      sessionID: "root",
+      timeCreated: 1,
+      type: "user",
+      delivery: "queue",
+      data: { text: "old" },
+    }
+    const newItem: SessionPendingInfo = { ...oldItem, id: "msg_new", data: { text: "new" } }
+    let items = [oldItem]
+    let pendingRequests = 0
+    const client = {
+      session: {
+        get: async () => sessionInfo(session("root")),
+        message: async () => {
+          throw new Error("Unexpected single message request")
+        },
+        pending: {
+          list: async () => {
+            pendingRequests++
+            return [...items]
+          },
+        },
+      },
+      message: { list: async () => currentPage(response()) },
+    } as unknown as { session: SessionApi; message: MessageApi }
+    const store = createServerSession(client)
+    await store.pending.load("root")
+    items = [newItem]
+
+    await store.pending.refreshPinned()
+    expect(pendingRequests).toBe(1)
+    await store.pending.load("root")
+
+    expect(store.data.pending.root).toEqual([newItem])
+    expect(pendingRequests).toBe(2)
+  })
+
+  test("refreshes messages and pending state together for pinned sessions", async () => {
+    const oldPending: SessionPendingInfo = {
+      id: "msg_pending_old",
+      sessionID: "root",
+      timeCreated: 1,
+      type: "user",
+      delivery: "queue",
+      data: { text: "old" },
+    }
+    const newPending: SessionPendingInfo = { ...oldPending, id: "msg_pending_new", data: { text: "new" } }
+    const oldMessage = { id: "msg_old", type: "user", text: "old", time: { created: 1 } } as const
+    const newMessage = { id: "msg_new", type: "user", text: "new", time: { created: 2 } } as const
+    let items = [oldPending]
+    let messages: SessionMessageInfo[] = [oldMessage]
+    const sessionApi = {
+      get: async () => sessionInfo(session("root")),
+      message: async () => {
+        throw new Error("Unexpected single message request")
+      },
+      pending: { list: async () => [...items] },
+    } as unknown as SessionApi
+    const messageApi = {
+      list: async () => ({ data: [...messages].toReversed(), cursor: { previous: null, next: null } }),
+    } as unknown as MessageApi
+    const store = createServerSession(sessionApi, messageApi)
+    store.pin("root")
+    await store.sync("root")
+    await store.pending.load("root")
+    items = [newPending]
+    messages = [newMessage]
+
+    await store.pending.refreshPinned()
+
+    expect(store.data.pending.root).toEqual([newPending])
+    expect(store.data.session_message.root).toEqual([newMessage])
+  })
+
+  test("refreshes a pinned session after an earlier sync fails", async () => {
+    const first = Promise.withResolvers<ReturnType<typeof currentPage>>()
+    let messageRequests = 0
+    const sessionApi = {
+      get: async () => sessionInfo(session("root")),
+      message: async () => {
+        throw new Error("Unexpected single message request")
+      },
+      pending: { list: async () => [] },
+    } as unknown as SessionApi
+    const messageApi = {
+      list: async () => {
+        messageRequests++
+        if (messageRequests === 1) return first.promise
+        return currentPage(response())
+      },
+    } as unknown as MessageApi
+    const store = createServerSession(sessionApi, messageApi)
+    store.pin("root")
+    const loading = store.sync("root")
+    await waitUntil(() => messageRequests > 0)
+
+    const refresh = store.pending.refreshPinned()
+    first.reject(new Error("initial sync failed"))
+
+    await expect(loading).rejects.toThrow("initial sync failed")
+    await expect(refresh).resolves.toBeUndefined()
+    expect(messageRequests).toBe(2)
+  })
+
+  test("reconciles a promotion that occurs between pending and message snapshots", async () => {
+    const item: SessionPendingInfo = {
+      id: "msg_promoted",
+      sessionID: "root",
+      timeCreated: 1,
+      type: "user",
+      delivery: "queue",
+      data: { text: "promoted" },
+    }
+    const promoted = { id: item.id, type: "user", text: "promoted", time: { created: 2 } } as const
+    let pendingRequests = 0
+    let messageRequests = 0
+    const sessionApi = {
+      get: async () => sessionInfo(session("root")),
+      message: async () => {
+        throw new Error("Unexpected single message request")
+      },
+      pending: { list: async () => (++pendingRequests === 1 ? [item] : []) },
+    } as unknown as SessionApi
+    const messageApi = {
+      list: async () => ({
+        data: ++messageRequests === 1 ? [] : [promoted],
+        cursor: { previous: null, next: null },
+      }),
+    } as unknown as MessageApi
+    const store = createServerSession(sessionApi, messageApi)
+    store.pin("root")
+
+    await store.pending.refreshPinned()
+
+    expect(pendingRequests).toBe(2)
+    expect(messageRequests).toBe(2)
+    expect(store.data.pending.root).toEqual([])
+    expect(store.data.session_message.root).toEqual([promoted])
+  })
+
+  test("refreshes pending state after a committed revert", async () => {
+    const ghost: SessionPendingInfo = {
+      id: "msg_ghost",
+      sessionID: "root",
+      timeCreated: 1,
+      type: "user",
+      delivery: "queue",
+      data: { text: "ghost" },
+    }
+    let items = [ghost]
+    const sessionApi = {
+      get: async () => sessionInfo(session("root")),
+      message: async () => {
+        throw new Error("Unexpected single message request")
+      },
+      pending: { list: async () => [...items] },
+    } as unknown as SessionApi
+    const messageApi = {
+      list: async () => ({ data: [], cursor: { previous: null, next: null } }),
+    } as unknown as MessageApi
+    const store = createServerSession(sessionApi, messageApi)
+    store.pin("root")
+    await store.sync("root")
+    await store.pending.load("root")
+    items = []
+
+    store.applyV2({
+      id: "evt_revert",
+      created: 2,
+      type: "session.revert.committed",
+      durable: { aggregateID: "root", seq: 1, version: 1 },
+      location: { directory: "/repo" },
+      data: { sessionID: "root", to: "msg_before" },
+    })
+    await store.pending.refreshPinned()
+
+    expect(store.data.pending.root).toEqual([])
+  })
+
+  test("queues a strong post-revert sync behind an older in-flight sync", async () => {
+    const stale = Promise.withResolvers<ReturnType<typeof currentPage>>()
+    const fresh = { id: "msg_fresh", type: "user", text: "fresh", time: { created: 2 } } as const
+    let messageRequests = 0
+    const sessionApi = {
+      get: async () => sessionInfo(session("root")),
+      message: async () => {
+        throw new Error("Unexpected single message request")
+      },
+      pending: { list: async () => [] },
+    } as unknown as SessionApi
+    const messageApi = {
+      list: async () => {
+        messageRequests++
+        if (messageRequests === 1) return stale.promise
+        return { data: [fresh], cursor: { next: undefined } }
+      },
+    } as unknown as MessageApi
+    const store = createServerSession(sessionApi, messageApi)
+    const loading = store.sync("root")
+    await waitUntil(() => messageRequests === 1)
+
+    store.applyV2({
+      id: "evt_revert",
+      created: 2,
+      type: "session.revert.committed",
+      durable: { aggregateID: "root", seq: 1, version: 1 },
+      location: { directory: "/repo" },
+      data: { sessionID: "root", to: "msg_before" },
+    })
+    stale.resolve({ data: [], cursor: { next: undefined } })
+    await loading
+    await waitUntil(() => messageRequests === 2)
+    await waitUntil(() => store.data.session_message.root?.some((message) => message.id === fresh.id) === true)
+
+    expect(store.data.session_message.root).toEqual([fresh])
+  })
+
+  test("serializes consecutive forced syncs instead of dropping the newest refresh", async () => {
+    const first = Promise.withResolvers<ReturnType<typeof currentPage>>()
+    const second = Promise.withResolvers<ReturnType<typeof currentPage>>()
+    const third = Promise.withResolvers<ReturnType<typeof currentPage>>()
+    const intermediate = { id: "msg_intermediate", type: "user", text: "intermediate", time: { created: 2 } } as const
+    const latest = { id: "msg_latest", type: "user", text: "latest", time: { created: 3 } } as const
+    let messageRequests = 0
+    const sessionApi = {
+      get: async () => sessionInfo(session("root")),
+      message: async () => {
+        throw new Error("Unexpected single message request")
+      },
+      pending: { list: async () => [] },
+    } as unknown as SessionApi
+    const messageApi = {
+      list: async () => {
+        messageRequests++
+        if (messageRequests === 1) return first.promise
+        if (messageRequests === 2) return second.promise
+        return third.promise
+      },
+    } as unknown as MessageApi
+    const store = createServerSession(sessionApi, messageApi)
+
+    const loading = store.sync("root")
+    await waitUntil(() => messageRequests === 1)
+    const firstRefresh = store.sync("root", { force: true })
+    first.resolve({ data: [], cursor: { next: undefined } })
+    await loading
+    await waitUntil(() => messageRequests === 2)
+
+    const latestRefresh = store.sync("root", { force: true })
+    second.resolve({ data: [intermediate], cursor: { next: undefined } })
+    await firstRefresh
+    await waitUntil(() => messageRequests === 3)
+    third.resolve({ data: [latest], cursor: { next: undefined } })
+    await latestRefresh
+
+    expect(store.data.session_message.root).toEqual([latest])
+  })
+
+  test("ignores a pending response that arrives after session eviction", async () => {
+    const pendingResponse = Promise.withResolvers<SessionPendingInfo[]>()
+    let pendingRequests = 0
+    const sessionApi = {
+      get: async () => sessionInfo(session("root")),
+      message: async () => {
+        throw new Error("Unexpected single message request")
+      },
+      pending: {
+        list: async () => {
+          pendingRequests++
+          return pendingResponse.promise
+        },
+      },
+    } as unknown as SessionApi
+    const store = createServerSession(sessionApi, {
+      list: async () => currentPage(response()),
+    } as unknown as MessageApi)
+    const loading = store.pending.load("root")
+    await waitUntil(() => pendingRequests === 1)
+
+    store.apply({
+      type: "session.deleted",
+      properties: { sessionID: "root", info: session("root") },
+    })
+    pendingResponse.resolve([
+      {
+        id: "msg_ghost",
+        sessionID: "root",
+        timeCreated: 1,
+        type: "user",
+        delivery: "queue",
+        data: { text: "ghost" },
+      },
+    ])
+    await loading
+
+    expect(store.data.pending.root).toBeUndefined()
+    expect(pendingRequests).toBe(1)
+  })
+
+  test("force-evicts a protected session and ignores its late pending response", async () => {
+    const pendingResponse = Promise.withResolvers<SessionPendingInfo[]>()
+    const existing: SessionPendingInfo = {
+      id: "msg_existing",
+      sessionID: "root",
+      timeCreated: 1,
+      type: "user",
+      delivery: "queue",
+      data: { text: "existing" },
+    }
+    const sessionApi = {
+      get: async () => sessionInfo(session("root")),
+      message: async () => {
+        throw new Error("Unexpected single message request")
+      },
+      pending: { list: async () => pendingResponse.promise },
+    } as unknown as SessionApi
+    const store = createServerSession(sessionApi, {
+      list: async () => currentPage(response()),
+    } as unknown as MessageApi)
+    store.remember(session("root"))
+    store.set("pending", "root", [existing])
+    store.pin("root")
+    const loading = store.pending.load("root")
+
+    store.evict("root")
+    expect(store.data.pending.root).toEqual([existing])
+    store.evict("root", { force: true })
+    expect(store.data.pending.root).toBeUndefined()
+
+    pendingResponse.resolve([
+      {
+        id: "msg_ghost",
+        sessionID: "root",
+        timeCreated: 1,
+        type: "user",
+        delivery: "queue",
+        data: { text: "ghost" },
+      },
+    ])
+    await loading
+
+    expect(store.data.pending.root).toBeUndefined()
+  })
+
+  test("loads a fresh latest page after pending changes during a history load", async () => {
+    const history = deferredResponse()
+    const current = userMessage("message-3", { time: { created: 3 } })
+    const older = userMessage("message-1", { time: { created: 1 } })
+    const promoted = userMessage("message-4", { time: { created: 4 } })
+    const pending: SessionPendingInfo = {
+      id: promoted.id,
+      sessionID: "child",
+      timeCreated: 4,
+      type: "user",
+      delivery: "queue",
+      data: { text: "promoted" },
+    }
+    let pendingRequests = 0
+    const client = messageClient(
+      response([{ info: current, parts: [] }], "older"),
+      history.promise,
+      response([{ info: promoted, parts: [] }]),
+    )
+    Object.assign(client.session, {
+      pending: {
+        list: async () => {
+          pendingRequests++
+          return pendingRequests < 4 ? [pending] : []
+        },
+      },
+    })
+    const store = createServerSession(client)
+    await store.sync("child")
+    await waitUntil(() => pendingRequests === 2)
+
+    const loadingHistory = store.history.loadMore("child")
+    await client.requested(2)
+    const refreshing = store.sync("child", { force: true })
+    await waitUntil(() => pendingRequests === 3)
+    history.resolve(response([{ info: older, parts: [] }]))
+    await client.requested(3)
+    await refreshing
+    await waitUntil(() => store.data.message.child?.some((message) => message.id === promoted.id) === true)
+
+    expect(pendingRequests).toBe(4)
+    expect(store.data.pending.child).toEqual([])
+    expect(store.data.message.child).toEqual([promoted])
+    await loadingHistory
+  })
+
+  test("loads a fresh latest page after a forced sync races a history load", async () => {
+    const history = deferredResponse()
+    const current = userMessage("message-3", { time: { created: 3 } })
+    const older = userMessage("message-1", { time: { created: 1 } })
+    const fresh = userMessage("message-4", { time: { created: 4 } })
+    const client = messageClient(
+      response([{ info: current, parts: [] }], "older"),
+      history.promise,
+      response([{ info: fresh, parts: [] }]),
+    )
+    const store = createServerSession(client)
+    await store.sync("child")
+
+    const loadingHistory = store.history.loadMore("child")
+    await client.requested(2)
+    const refreshing = store.sync("child", { force: true })
+    history.resolve(response([{ info: older, parts: [] }]))
+    await client.requested(3)
+    await refreshing
+
+    expect(store.data.message.child?.some((message) => message.id === fresh.id)).toBe(true)
+    await loadingHistory
   })
 
   test("loads current session content through the current message API", async () => {
@@ -1300,7 +2005,7 @@ describe("server session", () => {
     const part = textPart(message.id)
     const client = messageClient(first.promise, second.promise, third.promise)
     const store = createServerSession(client, { retry: retryImmediately })
-    const loading = store.sync("child").catch((error) => error)
+    const loading = store.sync("child").catch((error: unknown) => error)
 
     store.apply({ type: "message.part.updated", properties: { sessionID: "child", part, time: 2 } })
     first.reject(new Error("failed to fetch"))

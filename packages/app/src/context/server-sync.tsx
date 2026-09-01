@@ -1,7 +1,7 @@
 import type { Config, Path, Project, ProviderAuthResponse } from "@/types"
 import { showToast } from "@/utils/toast"
 import { getFilename } from "@opencode-ai/core/util/path"
-import { type Accessor, batch, createMemo, getOwner, onCleanup, onMount, untrack } from "solid-js"
+import { type Accessor, batch, createEffect, createMemo, getOwner, onCleanup, onMount, untrack } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { useLanguage } from "@/context/language"
 import type { InitError } from "../pages/error"
@@ -149,14 +149,41 @@ export const loadActiveSessionsQuery = (
   })
 
 export function seedActiveSessionStatuses(
-  session: Pick<ServerSession, "data" | "set">,
+  session: Pick<ServerSession, "data" | "setStatus">,
+  active: SessionActiveOutput | Record<string, SessionStatus>,
+  options?: { authoritative?: boolean; preserve?: (sessionID: string) => boolean },
+) {
+  if (options?.authoritative)
+    for (const [sessionID, status] of Object.entries(session.data.session_status)) {
+      if (status.type === "idle" || sessionID in active || options.preserve?.(sessionID)) continue
+      session.setStatus(sessionID, { type: "idle" })
+    }
+  for (const sessionID of Object.keys(active)) {
+    if (options?.preserve?.(sessionID)) continue
+    if (!options?.authoritative && session.data.session_status[sessionID] !== undefined) continue
+    const status = active[sessionID]
+    session.setStatus(sessionID, status?.type === "running" ? { type: "busy" } : status)
+  }
+}
+
+export function isFreshServerConnection(previous: string | undefined, current: string | undefined) {
+  return current === undefined || current !== previous
+}
+
+export function classifyServerConnection(
+  previous: string | undefined,
+  current: string | undefined,
+  connected: boolean,
+) {
+  const fresh = isFreshServerConnection(previous, current)
+  return { fresh, reconnect: fresh && connected }
+}
+
+export function hydrateActiveSessions(
+  session: Pick<ServerSession, "resolve">,
   active: SessionActiveOutput | Record<string, SessionStatus>,
 ) {
-  for (const sessionID of Object.keys(active)) {
-    if (session.data.session_status[sessionID] !== undefined) continue
-    const status = active[sessionID]
-    session.set("session_status", sessionID, status?.type === "running" ? { type: "busy" } : status)
-  }
+  for (const sessionID of Object.keys(active)) void session.resolve(sessionID).catch(() => undefined)
 }
 
 function makeQueryOptionsApi(scope: ServerScope, serverAPI: ServerApi) {
@@ -191,18 +218,19 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
   const [configQuery, providerQuery, pathQuery] = useQueries(() => ({
     queries: [queryOptionsApi.globalConfig(), queryOptionsApi.providers(null), queryOptionsApi.path(null)],
   }))
-  const activeSessionsQuery = useQuery(() =>
-    loadActiveSessionsQuery(serverSDK.scope, {
-      active: async () => {
-        const active = await serverSDK.api.session.active()
-        seedActiveSessionStatuses(session, active)
-        for (const sessionID of Object.keys(active)) {
-          void session.resolve(sessionID).catch(() => undefined)
-        }
-        return active
-      },
-    }),
-  )
+  const activeSessionsQuery = useQuery(() => loadActiveSessionsQuery(serverSDK.scope, serverSDK.api.session))
+  let activeReconnectRevision = 0
+  let lastServerConnectionID: string | undefined
+  let serverConnected = false
+  let activeSessionsSeeded = false
+
+  createEffect(() => {
+    const active = activeSessionsQuery.data
+    if (!active || activeSessionsSeeded) return
+    activeSessionsSeeded = true
+    seedActiveSessionStatuses(session, active)
+    hydrateActiveSessions(session, active)
+  })
 
   const [globalStore, setGlobalStore] = createStore<GlobalStore>({
     get ready() {
@@ -491,8 +519,32 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     if (eventType === "integration.connection.updated") void refreshProviders()
 
     if (directory === "global") {
-      if (eventType === "server.connected" && activeSessionsQuery.data === undefined && !activeSessionsQuery.isFetching)
-        void activeSessionsQuery.refetch()
+      const connectionID = event.current?.id
+      const connection = classifyServerConnection(lastServerConnectionID, connectionID, serverConnected)
+      const freshConnection = eventType === "server.connected" && connection.fresh
+      const reconnect = eventType === "server.connected" && connection.reconnect
+      if (freshConnection) {
+        serverConnected = true
+        if (connectionID) lastServerConnectionID = connectionID
+      }
+      if (reconnect) void session.pending.refreshPinned().catch(() => {})
+      if (freshConnection) {
+        const reconnectRevision = ++activeReconnectRevision
+        const statusSnapshot = new Map(
+          Object.keys(session.data.session_status).map((sessionID) => [sessionID, session.statusRevision(sessionID)]),
+        )
+        void activeSessionsQuery
+          .refetch()
+          .then((result) => {
+            if (reconnectRevision !== activeReconnectRevision || !result.isSuccess || !result.data) return
+            seedActiveSessionStatuses(session, result.data, {
+              authoritative: true,
+              preserve: (sessionID) => session.statusRevision(sessionID) !== (statusSnapshot.get(sessionID) ?? 0),
+            })
+            hydrateActiveSessions(session, result.data)
+          })
+          .catch(() => {})
+      }
       applyGlobalEvent({
         event,
         project: globalStore.project,
