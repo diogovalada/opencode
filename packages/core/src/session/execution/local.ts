@@ -32,6 +32,7 @@ const layer = Layer.effect(
       active: coordinator.active,
       interrupt: coordinator.interrupt,
       resume: coordinator.run,
+      start: coordinator.start,
       wake: coordinator.wake,
     })
   }),

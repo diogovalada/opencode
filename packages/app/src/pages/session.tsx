@@ -70,9 +70,12 @@ import {
   createSessionTabs,
   createSizing,
   focusTerminalById,
+  reorderPendingIDsWithinLane,
   shouldDeferFollowupResume,
   shouldFocusTerminalOnKeyDown,
+  shouldOfferFollowupDelivery,
   shouldShowFileTree,
+  shouldTreatPromptInputAsWorking,
 } from "@/pages/session/helpers"
 import { MessageTimeline } from "@/pages/session/timeline/message-timeline"
 import { createTimelineModel } from "@/pages/session/timeline/model"
@@ -91,7 +94,7 @@ import { useComposerCommands } from "@/pages/session/use-composer-commands"
 import { useSessionCommands } from "@/pages/session/use-session-commands"
 import { useSessionHashScroll } from "@/pages/session/use-session-hash-scroll"
 import { diffs as list } from "@/utils/diffs"
-import { extractPromptFromParts } from "@/utils/prompt"
+import { extractPromptFromParts, extractPromptFromPromptInput } from "@/utils/prompt"
 import { formatServerError, isLocalSessionNotFoundError, isSessionNotFoundError } from "@/utils/server-errors"
 import { legacySessionHref, requireServerKey, sessionHref } from "@/utils/session-route"
 import { useUsageExceededDialogs } from "./session/usage-exceeded-dialogs"
@@ -1730,7 +1733,16 @@ export default function Page() {
 
   const followupDelivery = createMemo<FollowupDelivery | undefined>(() => {
     const id = params.id
-    if (!id || !busy(id) || composer.blocked() || isChildSession()) return
+    if (
+      !shouldOfferFollowupDelivery({
+        hasSession: !!id,
+        busy: !!id && busy(id),
+        hasPending: pendingInputs().length > 0,
+        blocked: composer.blocked(),
+        childSession: isChildSession(),
+      })
+    )
+      return
     return settings.general.followup()
   })
 
@@ -1802,7 +1814,7 @@ export default function Page() {
 
   const admitFollowup = (draft: FollowupDraft, delivery: FollowupDelivery) =>
     runFollowupMutation("submit", async () => {
-      const deferResume = shouldDeferFollowupResume({ legacyBusy: legacyBusy(draft.sessionID), delivery })
+      const deferResume = shouldDeferFollowupResume({ legacyBusy: legacyBusy(draft.sessionID) })
       const result = await sdk().client.v2.session.prompt({
         sessionID: draft.sessionID,
         id: draft.messageID,
@@ -1814,9 +1826,8 @@ export default function Page() {
           id: draft.model.modelID,
           ...(draft.variant === undefined ? {} : { variant: draft.variant }),
         },
-        // Queue follow-ups wait for the legacy web runner to yield. Steer
-        // follow-ups wake V2 immediately so the active turn can consume them at
-        // the next safe continuation boundary.
+        // The legacy web runner still owns foreground work. Follow-ups keep
+        // their lane, but V2 starts only after the legacy runner yields.
         resume: deferResume ? false : undefined,
       })
       const admitted = result.data?.data
@@ -1827,28 +1838,13 @@ export default function Page() {
     })
 
   const durablePromptToEdit = (item: SessionInputAdmitted): FollowupEdit => {
-    const textEnd = item.prompt.text.length
-    const files: Prompt = (item.prompt.files ?? []).map((file) => ({
-      type: "file",
-      content: file.source?.text ?? "",
-      start: file.source?.start ?? textEnd,
-      end: file.source?.end ?? textEnd,
-      path: file.name ?? file.uri,
-      filename: file.name,
-      url: file.uri,
-      mime: file.mime,
-    }))
-    const agents: Prompt = (item.prompt.agents ?? []).map((agent) => ({
-      type: "agent",
-      content: agent.source?.text ?? "",
-      start: agent.source?.start ?? textEnd,
-      end: agent.source?.end ?? textEnd,
-      name: agent.name,
-    }))
+    const restored = extractPromptFromPromptInput(item.prompt, {
+      attachmentName: language.t("common.attachment"),
+    })
     return {
       id: item.id,
-      prompt: [{ type: "text", content: item.prompt.text, start: 0, end: textEnd }, ...files, ...agents],
-      context: [],
+      prompt: restored.prompt,
+      context: restored.context,
     }
   }
 
@@ -1925,22 +1921,13 @@ export default function Page() {
   const reorderFollowup = (id: string, direction: "up" | "down") => {
     const sessionID = params.id
     if (!sessionID) return
-    const items = pendingInputs()
-    const item = items.find((entry) => entry.id === id)
-    if (!item) return
-    const lane = items.filter((entry) => entry.delivery === item.delivery)
-    const index = lane.findIndex((entry) => entry.id === id)
-    const target = direction === "up" ? index - 1 : index + 1
-    if (index === -1 || target < 0 || target >= lane.length) return
-    const nextLane = lane.slice()
-    ;[nextLane[index], nextLane[target]] = [nextLane[target]!, nextLane[index]!]
-    const steer = item.delivery === "steer" ? nextLane : items.filter((entry) => entry.delivery === "steer")
-    const queue = item.delivery === "queue" ? nextLane : items.filter((entry) => entry.delivery === "queue")
-    const ids = [...steer, ...queue].map((entry) => entry.id)
+    const ids = reorderPendingIDsWithinLane(pendingInputs(), id, direction)
+    if (!ids) return
     void runFollowupMutation(id, async () => {
       const base = pendingSnapshotBase(sessionID)
       const result = await sdk().client.v2.session.pending.reorder({ sessionID, ids })
       applyPendingSnapshot(sessionID, result, base)
+      if (result.data?.data) serverSync().session.pending.markReordered(sessionID)
     })
   }
 
@@ -2177,6 +2164,12 @@ export default function Page() {
             onEditCancel={clearFollowupEdit}
             followupDelivery={followupDelivery}
             onFollowup={admitFollowup}
+            working={() =>
+              shouldTreatPromptInputAsWorking({
+                syncWorking: !!sync().data.session_working(params.id ?? ""),
+                resumeProjected: !!(params.id && followup.resuming[params.id]),
+              })
+            }
             onAbort={() => {
               const sessionID = params.id
               if (sessionID) clearDeferredFollowupResume(sessionID)

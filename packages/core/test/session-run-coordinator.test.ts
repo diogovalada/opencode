@@ -66,6 +66,20 @@ describe("SessionRunCoordinator", () => {
     ),
   )
 
+  it.effect("registers a started execution before returning", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const gate = yield* Deferred.make<void>()
+        const coordinator = yield* SessionRunCoordinator.make({ drain: () => Deferred.await(gate) })
+
+        yield* coordinator.start("session")
+
+        expect(Array.from(yield* coordinator.active)).toEqual(["session"])
+        yield* Deferred.succeed(gate, undefined)
+      }),
+    ),
+  )
+
   it.effect("snapshots only active executions", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -311,6 +325,42 @@ describe("SessionRunCoordinator", () => {
         const resumed = yield* coordinator.run("session").pipe(Effect.forkChild)
         yield* Deferred.succeed(cleanupGate, undefined)
         yield* Effect.all([Fiber.join(interrupt), Fiber.join(resumed)])
+        yield* Deferred.await(secondStarted)
+
+        expect(forces).toEqual([false, true])
+      }),
+    ),
+  )
+
+  it.effect("starts a registered resume during interruption cleanup without waiting for cleanup", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const firstStarted = yield* Deferred.make<void>()
+        const cleanupStarted = yield* Deferred.make<void>()
+        const cleanupGate = yield* Deferred.make<void>()
+        const secondStarted = yield* Deferred.make<void>()
+        const forces: boolean[] = []
+        const coordinator = yield* SessionRunCoordinator.make<string, never>({
+          drain: (_key, force) => {
+            forces.push(force)
+            return forces.length === 1
+              ? Deferred.succeed(firstStarted, undefined).pipe(
+                  Effect.andThen(Effect.never),
+                  Effect.onInterrupt(() =>
+                    Deferred.succeed(cleanupStarted, undefined).pipe(Effect.andThen(Deferred.await(cleanupGate))),
+                  ),
+                )
+              : Deferred.succeed(secondStarted, undefined)
+          },
+        })
+
+        yield* coordinator.wake("session")
+        yield* Deferred.await(firstStarted)
+        const interrupt = yield* coordinator.interrupt("session").pipe(Effect.forkChild)
+        yield* Deferred.await(cleanupStarted)
+        yield* coordinator.start("session")
+        yield* Deferred.succeed(cleanupGate, undefined)
+        yield* Fiber.join(interrupt)
         yield* Deferred.await(secondStarted)
 
         expect(forces).toEqual([false, true])

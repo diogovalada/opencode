@@ -338,6 +338,40 @@ describe("server session", () => {
     expect(store.data.pending.child.map((item) => item.id)).toEqual(["second", "first"])
   })
 
+  test("does not let a stale pending snapshot undo a reorder mutation response", () => {
+    const store = createServerSession(messageClient())
+    const first = {
+      id: "first",
+      sessionID: "child",
+      admittedSeq: 1,
+      revisionSeq: 1,
+      timeCreated: 1,
+      delivery: "queue" as const,
+      prompt: durablePrompt("first"),
+    }
+    const second = {
+      id: "second",
+      sessionID: "child",
+      admittedSeq: 2,
+      revisionSeq: 2,
+      timeCreated: 2,
+      delivery: "queue" as const,
+      prompt: durablePrompt("second"),
+    }
+
+    store.pending.set("child", [first, second])
+    const base = {
+      startedWithIDs: new Set(["first", "second"]),
+      startedOrderSeq: store.pending.orderSeq("child"),
+    }
+
+    store.pending.set("child", [second, first], base)
+    store.pending.markReordered("child")
+    store.pending.set("child", [first, second], base)
+
+    expect(store.data.pending.child.map((item) => item.id)).toEqual(["second", "first"])
+  })
+
   test("does not let a stale pending snapshot resurrect inputs removed by an authoritative snapshot", () => {
     const store = createServerSession(messageClient())
     const queued = {

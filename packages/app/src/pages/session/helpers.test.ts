@@ -7,9 +7,12 @@ import {
   createSessionTabs,
   focusTerminalById,
   getTabReorderIndex,
+  reorderPendingIDsWithinLane,
   shouldDeferFollowupResume,
   shouldFocusTerminalOnKeyDown,
+  shouldOfferFollowupDelivery,
   shouldShowFileTree,
+  shouldTreatPromptInputAsWorking,
 } from "./helpers"
 
 describe("shouldShowFileTree", () => {
@@ -117,10 +120,109 @@ describe("shouldFocusTerminalOnKeyDown", () => {
 })
 
 describe("shouldDeferFollowupResume", () => {
-  test("only defers queued follow-ups while a legacy foreground run is busy", () => {
-    expect(shouldDeferFollowupResume({ legacyBusy: true, delivery: "queue" })).toBe(true)
-    expect(shouldDeferFollowupResume({ legacyBusy: true, delivery: "steer" })).toBe(false)
-    expect(shouldDeferFollowupResume({ legacyBusy: false, delivery: "queue" })).toBe(false)
+  test("defers follow-up resume while a legacy foreground run is busy", () => {
+    expect(shouldDeferFollowupResume({ legacyBusy: true })).toBe(true)
+    expect(shouldDeferFollowupResume({ legacyBusy: false })).toBe(false)
+  })
+})
+
+describe("shouldTreatPromptInputAsWorking", () => {
+  test("uses resume projection while sync has not observed the new run yet", () => {
+    expect(shouldTreatPromptInputAsWorking({ syncWorking: false, resumeProjected: true })).toBe(true)
+    expect(shouldTreatPromptInputAsWorking({ syncWorking: true, resumeProjected: false })).toBe(true)
+    expect(shouldTreatPromptInputAsWorking({ syncWorking: false, resumeProjected: false })).toBe(false)
+  })
+})
+
+describe("shouldOfferFollowupDelivery", () => {
+  test("offers follow-up delivery while busy or when server-owned pending input exists", () => {
+    expect(
+      shouldOfferFollowupDelivery({
+        hasSession: true,
+        busy: true,
+        hasPending: false,
+        blocked: false,
+        childSession: false,
+      }),
+    ).toBe(true)
+    expect(
+      shouldOfferFollowupDelivery({
+        hasSession: true,
+        busy: false,
+        hasPending: true,
+        blocked: false,
+        childSession: false,
+      }),
+    ).toBe(true)
+  })
+
+  test("does not offer follow-up delivery without a writable existing session", () => {
+    expect(
+      shouldOfferFollowupDelivery({
+        hasSession: false,
+        busy: true,
+        hasPending: true,
+        blocked: false,
+        childSession: false,
+      }),
+    ).toBe(false)
+    expect(
+      shouldOfferFollowupDelivery({
+        hasSession: true,
+        busy: true,
+        hasPending: true,
+        blocked: true,
+        childSession: false,
+      }),
+    ).toBe(false)
+    expect(
+      shouldOfferFollowupDelivery({
+        hasSession: true,
+        busy: true,
+        hasPending: true,
+        blocked: false,
+        childSession: true,
+      }),
+    ).toBe(false)
+  })
+})
+
+describe("reorderPendingIDsWithinLane", () => {
+  test("preserves the server total order when reordering within one lane", () => {
+    expect(
+      reorderPendingIDsWithinLane(
+        [
+          { id: "queue-a", delivery: "queue" },
+          { id: "steer-b", delivery: "steer" },
+          { id: "queue-c", delivery: "queue" },
+        ],
+        "queue-c",
+        "up",
+      ),
+    ).toEqual(["queue-c", "steer-b", "queue-a"])
+  })
+
+  test("returns undefined when the move cannot change that lane", () => {
+    expect(
+      reorderPendingIDsWithinLane(
+        [
+          { id: "steer-a", delivery: "steer" },
+          { id: "queue-b", delivery: "queue" },
+        ],
+        "steer-a",
+        "up",
+      ),
+    ).toBeUndefined()
+    expect(
+      reorderPendingIDsWithinLane(
+        [
+          { id: "steer-a", delivery: "steer" },
+          { id: "queue-b", delivery: "queue" },
+        ],
+        "missing",
+        "down",
+      ),
+    ).toBeUndefined()
   })
 })
 

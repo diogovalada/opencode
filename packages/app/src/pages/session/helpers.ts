@@ -105,8 +105,45 @@ export const shouldFocusTerminalOnKeyDown = (event: Pick<KeyboardEvent, "key" | 
   return !(event.ctrlKey || event.metaKey || event.altKey)
 }
 
-export const shouldDeferFollowupResume = (input: { legacyBusy: boolean; delivery: "steer" | "queue" }) =>
-  input.legacyBusy && input.delivery === "queue"
+export const shouldDeferFollowupResume = (input: { legacyBusy: boolean }) => input.legacyBusy
+
+export const shouldTreatPromptInputAsWorking = (input: { syncWorking: boolean; resumeProjected: boolean }) =>
+  input.syncWorking || input.resumeProjected
+
+export const shouldOfferFollowupDelivery = (input: {
+  hasSession: boolean
+  busy: boolean
+  hasPending: boolean
+  blocked: boolean
+  childSession: boolean
+}) => input.hasSession && !input.blocked && !input.childSession && (input.busy || input.hasPending)
+
+export type PendingOrderItem = {
+  readonly id: string
+  readonly delivery: "steer" | "queue"
+}
+
+export const reorderPendingIDsWithinLane = (
+  items: readonly PendingOrderItem[],
+  id: string,
+  direction: "up" | "down",
+) => {
+  const current = items.find((item) => item.id === id)
+  if (!current) return
+
+  const lane = items.filter((item) => item.delivery === current.delivery)
+  const laneIndex = lane.findIndex((item) => item.id === id)
+  const targetLaneIndex = direction === "up" ? laneIndex - 1 : laneIndex + 1
+  if (laneIndex === -1 || targetLaneIndex < 0 || targetLaneIndex >= lane.length) return
+
+  const ids = items.map((item) => item.id)
+  const sourceIndex = ids.indexOf(lane[laneIndex]!.id)
+  const targetIndex = ids.indexOf(lane[targetLaneIndex]!.id)
+  if (sourceIndex === -1 || targetIndex === -1) return
+
+  ;[ids[sourceIndex], ids[targetIndex]] = [ids[targetIndex]!, ids[sourceIndex]!]
+  return ids
+}
 
 export const createOpenReviewFile = (input: {
   showAllFiles: () => void

@@ -167,6 +167,7 @@ export interface PromptInputProps {
   onEditSubmit?: (input: { id: string; draft: FollowupDraft }) => Promise<boolean> | boolean
   followupDelivery?: () => FollowupDelivery | undefined
   onFollowup?: (draft: FollowupDraft, delivery: FollowupDelivery) => Promise<boolean> | boolean
+  working?: () => boolean
   onAbort?: () => void
   onSubmit?: () => void
   toolbar?: JSX.Element
@@ -338,7 +339,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return paths
   })
   const info = createMemo(() => (props.controls.session.id ? sync().session.get(props.controls.session.id) : undefined))
-  const working = createMemo(() => sync().data.session_working(props.controls.session.id ?? ""))
+  const working = createMemo(() => props.working?.() ?? sync().data.session_working(props.controls.session.id ?? ""))
   const imageAttachments = createMemo(() =>
     prompt.current().filter((part): part is ImageAttachmentPart => part.type === "image"),
   )

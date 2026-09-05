@@ -8,6 +8,8 @@ export interface Coordinator<Key, E> {
   readonly active: Effect.Effect<ReadonlySet<Key>>
   /** Starts execution while idle or joins the active execution. */
   readonly run: (key: Key) => Effect.Effect<void, E>
+  /** Starts execution while idle and returns after it is registered. */
+  readonly start: (key: Key) => Effect.Effect<void>
   /** Registers one coalesced follow-up after newly recorded work. */
   readonly wake: (key: Key) => Effect.Effect<void>
   /** Stops active execution and waits for its cleanup. */
@@ -17,6 +19,7 @@ export interface Coordinator<Key, E> {
 type Entry<E> = {
   readonly done: Deferred.Deferred<void, E>
   owner?: Fiber.Fiber<void, never>
+  pendingResume: boolean
   pendingWake: boolean
   stopping: boolean
 }
@@ -30,6 +33,7 @@ export const make = <Key, E>(options: {
 
     const makeEntry = (): Entry<E> => ({
       done: Deferred.makeUnsafe<void, E>(),
+      pendingResume: false,
       pendingWake: false,
       stopping: false,
     })
@@ -55,11 +59,12 @@ export const make = <Key, E>(options: {
         return
       }
 
-      const successor = entry.pendingWake ? makeEntry() : undefined
-      if (successor === undefined) active.delete(key)
+      const successorForce = entry.pendingResume ? true : entry.pendingWake ? false : undefined
+      if (successorForce === undefined) active.delete(key)
       else {
+        const successor = makeEntry()
         active.set(key, successor)
-        start(key, successor, false, true)
+        start(key, successor, successorForce, true)
       }
       Deferred.doneUnsafe(entry.done, exit)
     }
@@ -76,6 +81,19 @@ export const make = <Key, E>(options: {
         active.set(key, next)
         start(key, next, true)
         return restore(Deferred.await(next.done))
+      })
+
+    const startRun = (key: Key) =>
+      Effect.sync(() => {
+        const entry = active.get(key)
+        if (entry !== undefined) {
+          if (entry.stopping) entry.pendingResume = true
+          return
+        }
+
+        const next = makeEntry()
+        active.set(key, next)
+        start(key, next, true)
       })
 
     const wake = (key: Key) =>
@@ -96,9 +114,10 @@ export const make = <Key, E>(options: {
         const entry = active.get(key)
         if (entry?.owner === undefined) return Effect.void
         entry.stopping = true
+        entry.pendingResume = false
         entry.pendingWake = false
         return Fiber.interrupt(entry.owner)
       })
 
-    return { active: Effect.sync(() => new Set(active.keys())), run, wake, interrupt }
+    return { active: Effect.sync(() => new Set(active.keys())), run, start: startRun, wake, interrupt }
   })

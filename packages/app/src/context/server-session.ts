@@ -768,6 +768,9 @@ export function createServerSession(client: OpencodeClient, options?: { retry?: 
   const pendingOrderSeqs = new Map<string, number>()
   const pendingSeq = (item: SessionInputAdmitted) => item.revisionSeq ?? item.admittedSeq
   const orderSeq = (sessionID: string) => pendingOrderSeqs.get(sessionID) ?? 0
+  const markPendingReordered = (sessionID: string, seq = Date.now()) => {
+    pendingOrderSeqs.set(sessionID, Math.max(orderSeq(sessionID) + 1, seq))
+  }
 
   const markPendingRemoved = (sessionID: string, messageID: string, seq: number) => {
     const items = pendingTombstones.get(sessionID) ?? new Map<string, number>()
@@ -947,7 +950,7 @@ export function createServerSession(client: OpencodeClient, options?: { retry?: 
       }
       case "session.next.prompt.reordered": {
         const props = event.properties as { timestamp: number; sessionID: string; messageIDs: string[] }
-        pendingOrderSeqs.set(props.sessionID, event.durable?.seq ?? props.timestamp)
+        markPendingReordered(props.sessionID, event.durable?.seq ?? props.timestamp)
         setData("pending", props.sessionID, (items = []) => {
           const byID = new Map(items.map((item) => [item.id, item]))
           const next = props.messageIDs.flatMap((id) => {
@@ -1322,6 +1325,7 @@ export function createServerSession(client: OpencodeClient, options?: { retry?: 
       upsert: upsertPending,
       remove: removePending,
       orderSeq,
+      markReordered: markPendingReordered,
     },
     active: {
       set(sessionIDs: readonly string[]) {

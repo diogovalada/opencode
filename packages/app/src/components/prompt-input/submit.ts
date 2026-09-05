@@ -436,6 +436,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       input.setMode("normal")
       input.setPopover(null)
     }
+    const finishSubmit = () => input.onSubmit?.()
 
     const restoreInput = () => {
       const restored = submission.restore()
@@ -461,6 +462,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       try {
         const ok = await input.onEditSubmit?.({ id: edit.id, draft })
         if (ok === false) restoreInput()
+        else finishSubmit()
       } catch (err) {
         showToast({
           title: language.t("prompt.toast.promptSendFailed.title"),
@@ -482,6 +484,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       try {
         const ok = await input.onFollowup?.(draft, followupDelivery)
         if (ok === false) restoreInput()
+        else finishSubmit()
       } catch (err) {
         showToast({
           title: language.t("prompt.toast.promptSendFailed.title"),
@@ -492,7 +495,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return
     }
 
-    input.onSubmit?.()
+    finishSubmit()
 
     if (mode === "shell") {
       clearInput()

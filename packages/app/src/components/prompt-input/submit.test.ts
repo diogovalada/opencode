@@ -360,8 +360,48 @@ describe("prompt submit worktree selection", () => {
     expect(promotedDrafts).toEqual([{ draftID: "draft-1", server: "project-server", sessionId: "session-1" }])
   })
 
-  test("routes existing session submissions through server-owned follow-ups", async () => {
+  test("routes existing idle session submissions through server-owned follow-ups when pending exists", async () => {
     params = { id: "session-1" }
+    let cleanup = 0
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => false,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      followupDelivery: () => "queue",
+      onFollowup: (draft, delivery) => {
+        followupSubmissions.push({ draft, delivery })
+        return true
+      },
+      onSubmit: () => {
+        cleanup += 1
+      },
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    expect(followupSubmissions).toHaveLength(1)
+    expect(followupSubmissions[0]?.delivery).toBe("queue")
+    expect(followupSubmissions[0]?.draft.sessionID).toBe("session-1")
+    expect(followupSubmissions[0]?.draft.messageID).toMatch(/^msg_/)
+    expect(followupSubmissions[0]?.draft.prompt).toEqual(promptValue)
+    expect(optimistic).toEqual([])
+    expect(cleanup).toBe(1)
+  })
+
+  test("does not run post-submit cleanup when follow-up admission is rejected", async () => {
+    params = { id: "session-1" }
+    let cleanup = 0
     const submit = createPromptSubmit({
       prompt,
       info: () => ({ id: "session-1" }),
@@ -380,19 +420,17 @@ describe("prompt submit worktree selection", () => {
       followupDelivery: () => "queue",
       onFollowup: (draft, delivery) => {
         followupSubmissions.push({ draft, delivery })
-        return true
+        return false
       },
-      onSubmit: () => undefined,
+      onSubmit: () => {
+        cleanup += 1
+      },
     })
 
     await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
 
     expect(followupSubmissions).toHaveLength(1)
-    expect(followupSubmissions[0]?.delivery).toBe("queue")
-    expect(followupSubmissions[0]?.draft.sessionID).toBe("session-1")
-    expect(followupSubmissions[0]?.draft.messageID).toMatch(/^msg_/)
-    expect(followupSubmissions[0]?.draft.prompt).toEqual(promptValue)
-    expect(optimistic).toEqual([])
+    expect(cleanup).toBe(0)
   })
 
   test("uses the opposite follow-up lane for ctrl-enter", async () => {
@@ -435,6 +473,7 @@ describe("prompt submit worktree selection", () => {
 
   test("routes pending follow-up edits through edit submit", async () => {
     params = { id: "session-1" }
+    let cleanup = 0
     const submit = createPromptSubmit({
       prompt,
       info: () => ({ id: "session-1" }),
@@ -455,7 +494,9 @@ describe("prompt submit worktree selection", () => {
         editSubmissions.push(input)
         return true
       },
-      onSubmit: () => undefined,
+      onSubmit: () => {
+        cleanup += 1
+      },
     })
 
     await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
@@ -465,6 +506,7 @@ describe("prompt submit worktree selection", () => {
     expect(editSubmissions[0]?.draft.sessionID).toBe("session-1")
     expect(editSubmissions[0]?.draft.prompt).toEqual(promptValue)
     expect(optimistic).toEqual([])
+    expect(cleanup).toBe(1)
   })
 
   test("allows pending follow-up edits that only contain structured prompt parts", async () => {

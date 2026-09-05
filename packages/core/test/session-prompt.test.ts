@@ -26,6 +26,7 @@ import { testEffect } from "./lib/effect"
 const executionCalls: SessionV2.ID[] = []
 const interruptCalls: SessionV2.ID[] = []
 const wakeCalls: SessionV2.ID[] = []
+const startCalls: SessionV2.ID[] = []
 const activeSessions = new Set<SessionV2.ID>()
 const execution = Layer.succeed(
   SessionExecution.Service,
@@ -34,6 +35,10 @@ const execution = Layer.succeed(
     resume: (sessionID) =>
       Effect.sync(() => {
         executionCalls.push(sessionID)
+      }),
+    start: (sessionID) =>
+      Effect.sync(() => {
+        startCalls.push(sessionID)
       }),
     interrupt: (sessionID) =>
       Effect.sync(() => {
@@ -138,6 +143,16 @@ describe("SessionV2.prompt", () => {
       yield* session.resume(sessionID)
       expect(executionCalls).toEqual([sessionID])
       expect(wakeCalls).toEqual([])
+    }),
+  )
+
+  it.effect("delegates registered execution start through SessionExecution", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      startCalls.length = 0
+      yield* session.start(sessionID)
+      expect(startCalls).toEqual([sessionID])
     }),
   )
 

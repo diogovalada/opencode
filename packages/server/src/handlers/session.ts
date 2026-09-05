@@ -198,23 +198,15 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.resume",
         Effect.fn(function* (ctx) {
-          yield* session.get(ctx.params.sessionID).pipe(
-            Effect.mapError(
-              (error) =>
+          yield* session.start(ctx.params.sessionID).pipe(
+            Effect.catchTag("Session.NotFoundError", (error) =>
+              Effect.fail(
                 new SessionNotFoundError({
                   sessionID: error.sessionID,
                   message: `Session not found: ${error.sessionID}`,
                 }),
-            ),
-          )
-          yield* session.resume(ctx.params.sessionID).pipe(
-            Effect.tapCause((cause) =>
-              Effect.logError("Failed to resume Session", cause).pipe(
-                Effect.annotateLogs({ sessionID: ctx.params.sessionID }),
               ),
             ),
-            Effect.catch(() => Effect.void),
-            Effect.forkDetach,
           )
           return HttpApiSchema.NoContent.make()
         }),

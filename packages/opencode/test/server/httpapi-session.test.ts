@@ -737,6 +737,7 @@ describe("session HttpApi", () => {
             SessionExecution.Service.of({
               active: Effect.succeed(new Set()),
               resume: () => Effect.void,
+              start: () => Effect.void,
               wake: () => Effect.void,
               interrupt: (id) => Effect.sync(() => calls.push(`interrupt:${id}`)),
             }),
