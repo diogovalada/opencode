@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import type { Message, Part, PermissionRequest, Project, QuestionRequest, Session, SessionPending } from "@opencode-ai/sdk/v2/client"
+import type {
+  Message,
+  Part,
+  PermissionRequest,
+  Project,
+  QuestionRequest,
+  Session,
+  SessionControl,
+  SessionPending,
+} from "@opencode-ai/sdk/v2/client"
 import { createStore } from "solid-js/store"
 import type { State } from "./types"
 import { applyDirectoryEvent, applyGlobalEvent, cleanupDroppedSessionCaches } from "./event-reducer"
@@ -72,6 +81,7 @@ const baseState = (input: Partial<State> = {}) =>
     sessionTotal: 0,
     session_status: {},
     session_pending: {},
+    session_control: {},
     session_diff: {},
     todo: {},
     permission: {},
@@ -89,6 +99,13 @@ const pendingState = (): SessionPending => ({
   paused: false,
   steer: [],
   queue: [],
+})
+
+const controlState = (): SessionControl => ({
+  status: { type: "busy" },
+  runtime: "busy",
+  stopRequested: false,
+  pending: pendingState(),
 })
 
 describe("applyGlobalEvent", () => {
@@ -186,6 +203,7 @@ describe("applyDirectoryEvent", () => {
         question: { ses_1: [] },
         session_status: { ses_1: { type: "busy" } },
         session_pending: { ses_1: pendingState() },
+        session_control: { ses_1: controlState() },
       }),
     )
 
@@ -208,6 +226,7 @@ describe("applyDirectoryEvent", () => {
     expect(store.question.ses_1).toBeUndefined()
     expect(store.session_status.ses_1).toBeUndefined()
     expect(store.session_pending.ses_1).toBeUndefined()
+    expect(store.session_control.ses_1).toBeUndefined()
   })
 
   test("cleans session caches when deleted and decrements only root totals", () => {
@@ -234,6 +253,7 @@ describe("applyDirectoryEvent", () => {
           question: { [item.info.id]: [] },
           session_status: { [item.info.id]: { type: "busy" } },
           session_pending: { [item.info.id]: pendingState() },
+          session_control: { [item.info.id]: controlState() },
         }),
       )
 
@@ -256,6 +276,7 @@ describe("applyDirectoryEvent", () => {
       expect(store.question[item.info.id]).toBeUndefined()
       expect(store.session_status[item.info.id]).toBeUndefined()
       expect(store.session_pending[item.info.id]).toBeUndefined()
+      expect(store.session_control[item.info.id]).toBeUndefined()
     }
   })
 
@@ -276,6 +297,7 @@ describe("applyDirectoryEvent", () => {
         question: { [dropped.id]: [] },
         session_status: { [dropped.id]: { type: "busy" } },
         session_pending: { [dropped.id]: pendingState() },
+        session_control: { [dropped.id]: controlState() },
       }),
     )
 
@@ -301,6 +323,7 @@ describe("applyDirectoryEvent", () => {
     expect(store.question[dropped.id]).toBeUndefined()
     expect(store.session_status[dropped.id]).toBeUndefined()
     expect(store.session_pending[dropped.id]).toBeUndefined()
+    expect(store.session_control[dropped.id]).toBeUndefined()
     expect(todos).toEqual([dropped.id])
   })
 
@@ -436,7 +459,7 @@ describe("applyDirectoryEvent", () => {
     expect(store.part[messageID]).toBeUndefined()
   })
 
-  test("applies session.pending.updated events so pending docks do not stay stale", () => {
+  test("keeps legacy session.pending.updated out of authoritative control snapshots", () => {
     const [store, setStore] = createStore(baseState())
     const nextPending: SessionPending = {
       paused: true,
@@ -457,6 +480,74 @@ describe("applyDirectoryEvent", () => {
     })
 
     expect(store.session_pending.ses_1).toEqual(nextPending)
+    expect(store.session_control.ses_1).toBeUndefined()
+  })
+
+  test("legacy status and pending events do not overwrite existing control snapshots", () => {
+    const original = controlState()
+    const [store, setStore] = createStore(
+      baseState({
+        session_control: { ses_1: original },
+      }),
+    )
+
+    applyDirectoryEvent({
+      event: {
+        type: "session.status",
+        properties: { sessionID: "ses_1", status: { type: "idle" } },
+      },
+      store,
+      setStore,
+      push() {},
+      directory: "/tmp",
+      loadLsp() {},
+    })
+    applyDirectoryEvent({
+      event: {
+        type: "session.pending.updated",
+        properties: { sessionID: "ses_1", pending: pendingState() },
+      },
+      store,
+      setStore,
+      push() {},
+      directory: "/tmp",
+      loadLsp() {},
+    })
+
+    expect(store.session_status.ses_1).toEqual({ type: "idle" })
+    expect(store.session_pending.ses_1).toEqual(pendingState())
+    expect(store.session_control.ses_1).toEqual(original)
+  })
+
+  test("applies session.control.updated as the authoritative runtime and pending snapshot", () => {
+    const [store, setStore] = createStore(baseState())
+    const next = {
+      status: { type: "busy" },
+      runtime: "busy",
+      stopRequested: true,
+      pending: {
+        paused: true,
+        stopRequested: true,
+        steer: [],
+        queue: [],
+      },
+    } satisfies SessionControl
+
+    applyDirectoryEvent({
+      event: {
+        type: "session.control.updated",
+        properties: { sessionID: "ses_1", control: next },
+      },
+      store,
+      setStore,
+      push() {},
+      directory: "/tmp",
+      loadLsp() {},
+    })
+
+    expect(store.session_control.ses_1).toEqual(next)
+    expect(store.session_status.ses_1).toEqual(next.status)
+    expect(store.session_pending.ses_1).toEqual(next.pending)
   })
 
   test("tracks permission and question request lifecycles", () => {

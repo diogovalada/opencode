@@ -1,7 +1,7 @@
-import type { SessionPending } from "@opencode-ai/sdk/v2/client"
+import type { SessionControl, SessionPending } from "@opencode-ai/sdk/v2/client"
 
 export type PendingRuntime = "idle" | "busy"
-export type PendingKnowledge = "unknown" | "known"
+export type ControlKnowledge = "unknown" | "known"
 export type PendingShape = "empty" | "queueOnly" | "steerOnly" | "mixed"
 export type PendingEditAxis = "none" | "editingSelf"
 export type PendingNetworkAxis = "quiescent" | "refreshing" | "mutating" | "historyMutating"
@@ -32,13 +32,13 @@ export type PendingActionResult<TState> =
 export type PendingSnapshotCoordinatorBindings = {
   emptyState: SessionPending
   isKnown: (sessionID: string, directory?: string) => boolean
-  read: (sessionID: string, directory?: string) => SessionPending
-  write: (sessionID: string, pending: SessionPending, directory?: string) => void
+  read: (sessionID: string, directory?: string) => SessionControl | undefined
+  write: (sessionID: string, control: SessionControl, directory?: string) => void
   isLoading: (sessionID: string) => boolean
   setLoading: (sessionID: string, next: boolean | undefined) => void
   isMutating: (sessionID: string) => boolean
   setMutating: (sessionID: string, next: boolean | undefined) => void
-  fetch: (sessionID: string, directory?: string) => Promise<SessionPending | undefined>
+  fetch: (sessionID: string, directory?: string) => Promise<SessionControl | undefined>
   onError: (error: unknown) => void
 }
 
@@ -61,10 +61,9 @@ export type PendingRefreshResult = "applied" | "skipped" | "failed"
 
 export type PendingControllerInput = {
   existingSession: boolean
-  runtime: PendingRuntime
+  controlKnowledge: ControlKnowledge
+  control?: SessionControl
   preferredFollowupLane?: "queue" | "steer"
-  pendingKnowledge: PendingKnowledge
-  pending?: SessionPending
   localEditID?: string
   composerHasDraft: boolean
   refreshInFlight: boolean
@@ -75,7 +74,7 @@ export type PendingControllerInput = {
 
 export type PendingControllerState = {
   runtime: PendingRuntime
-  pendingKnowledge: PendingKnowledge
+  controlKnowledge: ControlKnowledge
   networkAxis: PendingNetworkAxis
   projectionAxis: PendingProjectionAxis
   editAxis: PendingEditAxis
@@ -97,23 +96,28 @@ export type PendingControllerState = {
 
 type PendingLane = "steer" | "queue"
 
+const known = (input: PendingControllerInput) => input.controlKnowledge === "known"
+const runtime = (input: PendingControllerInput): PendingRuntime => input.control?.runtime ?? "idle"
+const pending = (input: PendingControllerInput) => input.control?.pending
+
 const stopProjectionActive = (input: PendingControllerInput) => {
-  const serverStopRequested = input.pendingKnowledge === "known" && !!input.pending?.stopRequested
+  const current = input.control
+  const serverStopRequested = known(input) && (!!current?.stopRequested || !!current?.pending.stopRequested)
   if (serverStopRequested) return true
   if (!input.stopProjectionActive) return false
-  return input.pendingKnowledge !== "known" || !input.pending?.paused
+  return !known(input) || !current?.pending.paused
 }
 
 const projectedPending = (input: PendingControllerInput) => {
-  if (input.pendingKnowledge !== "known" || !input.pending) return undefined
-  const pending = input.pending
-  if (!stopProjectionActive(input)) return pending
-  const promotedSteers = pending.steer.map((item) => ({ ...item, lane: "queue" as const }))
+  const current = pending(input)
+  if (!known(input) || !current) return undefined
+  if (!stopProjectionActive(input)) return current
+  const promotedSteers = current.steer.map((item) => ({ ...item, lane: "queue" as const }))
   return {
-    ...pending,
+    ...current,
     paused: true,
     steer: [],
-    queue: [...promotedSteers, ...pending.queue],
+    queue: [...promotedSteers, ...current.queue],
   } satisfies SessionPending
 }
 
@@ -129,13 +133,13 @@ const hasPendingItem = (pending: SessionPending | undefined, itemID: string | un
 
 const editAxis = (input: PendingControllerInput, pending?: SessionPending): PendingEditAxis => {
   if (!input.localEditID) return "none"
-  if (input.pendingKnowledge !== "known") return "editingSelf"
+  if (!known(input)) return "editingSelf"
   return hasPendingItem(pending, input.localEditID) ? "editingSelf" : "none"
 }
 
 export const getVisibleEditingItemID = (input: PendingControllerInput): string | undefined => {
   if (!input.localEditID) return undefined
-  if (input.pendingKnowledge !== "known") return input.localEditID
+  if (!known(input)) return input.localEditID
   const effectivePending = projectedPending(input)
   return hasPendingItem(effectivePending, input.localEditID) ? input.localEditID : undefined
 }
@@ -150,14 +154,14 @@ const pendingShape = (pending?: SessionPending): PendingShape => {
 
 export const shouldClearLocalStopProjection = (input: {
   projected: boolean | undefined
-  pending: SessionPending | undefined
-  runtime: PendingRuntime
+  control: SessionControl | undefined
   projectedAtUserMessageID: string | null | undefined
   latestUserMessageID: string | undefined
 }) => {
-  if (!input.projected || !input.pending) return false
-  if (input.pending.stopRequested) return false
-  if (input.pending.paused) return true
+  const current = input.control
+  if (!input.projected || !current) return false
+  if (current.stopRequested || current.pending.stopRequested) return false
+  if (current.pending.paused) return true
 
   const marker = input.projectedAtUserMessageID
   if (marker === undefined) return true
@@ -167,16 +171,17 @@ export const shouldClearLocalStopProjection = (input: {
     marker === null ? latestUserMessageID !== undefined : latestUserMessageID !== undefined && latestUserMessageID !== marker
   if (userMessageAdvanced) return true
 
-  const noPending = input.pending.steer.length === 0 && input.pending.queue.length === 0
-  return input.runtime === "idle" && noPending
+  const noPending = current.pending.steer.length === 0 && current.pending.queue.length === 0
+  return current.runtime === "idle" && noPending
 }
 
 const canAttemptSteer = (input: PendingControllerInput, pending?: SessionPending) =>
-  input.runtime === "busy" &&
-  input.pendingKnowledge === "known" &&
+  runtime(input) === "busy" &&
+  known(input) &&
   !stopProjectionActive(input) &&
   !pending?.paused &&
-  !pending?.stopRequested
+  !pending?.stopRequested &&
+  !input.control?.stopRequested
 
 const controllerMode = (input: PendingControllerInput, effectivePending?: SessionPending): PendingControllerMode => {
   const net = networkAxis(input)
@@ -185,9 +190,9 @@ const controllerMode = (input: PendingControllerInput, effectivePending?: Sessio
 
   if (net === "historyMutating") return "historyMutating"
   if (net === "mutating") return "mutating"
-  if (edit === "editingSelf") return input.runtime === "busy" ? "editingSelfBusy" : "editingSelfIdle"
-  if (input.existingSession && input.pendingKnowledge === "unknown") return "hydratingExisting"
-  if (input.runtime === "busy") return "busy"
+  if (edit === "editingSelf") return runtime(input) === "busy" ? "editingSelfBusy" : "editingSelfIdle"
+  if (input.existingSession && !known(input)) return "hydratingExisting"
+  if (runtime(input) === "busy") return "busy"
   if (shape === "empty") return "idleClear"
   return "idlePending"
 }
@@ -198,16 +203,16 @@ export const getForegroundSubmitBlockReason = (input: PendingControllerInput): P
   const edit = editAxis(input, effectivePending)
   const shape = pendingShape(effectivePending)
   const pausedQueueOnly =
-    input.pendingKnowledge === "known" &&
-    input.runtime === "idle" &&
+    known(input) &&
+    runtime(input) === "idle" &&
     !!effectivePending?.paused &&
     shape === "queueOnly"
 
   if (net === "historyMutating") return "history_mutation_in_flight"
   if (net === "mutating") return "mutation_in_flight"
   if (edit === "editingSelf") return "editing_in_progress"
-  if (input.existingSession && input.pendingKnowledge === "unknown") return "pending_unknown"
-  if (input.runtime !== "idle") return "blocked_by_pending"
+  if (input.existingSession && !known(input)) return "pending_unknown"
+  if (runtime(input) !== "idle") return "blocked_by_pending"
   if (pausedQueueOnly) return undefined
   if (shape !== "empty") return "blocked_by_pending"
   return undefined
@@ -223,8 +228,8 @@ export const getQueueSubmitBlockReason = (input: PendingControllerInput): Pendin
   if (net === "mutating") return "mutation_in_flight"
   if (edit === "editingSelf") return "editing_in_progress"
   if (stopProjectionActive(input)) return "blocked_by_pending"
-  if (input.pendingKnowledge === "unknown") return "pending_unknown"
-  if (input.runtime !== "busy") return "blocked_by_pending"
+  if (!known(input)) return "pending_unknown"
+  if (runtime(input) !== "busy") return "blocked_by_pending"
   return undefined
 }
 
@@ -244,7 +249,7 @@ export const getStartEditBlockReason = (input: PendingControllerInput): PendingB
 
   if (net === "historyMutating") return "history_mutation_in_flight"
   if (net === "mutating") return "mutation_in_flight"
-  if (input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (!known(input)) return "pending_unknown"
   if (edit === "editingSelf") return "editing_in_progress"
   if (input.composerHasDraft) return "editing_requires_empty_composer"
   if (shape === "empty") return "blocked_by_pending"
@@ -258,7 +263,7 @@ export const getEditSaveBlockReason = (input: PendingControllerInput): PendingBl
 
   if (net === "historyMutating") return "history_mutation_in_flight"
   if (net === "mutating") return "mutation_in_flight"
-  if (input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (!known(input)) return "pending_unknown"
   if (edit !== "editingSelf") return "blocked_by_pending"
   return undefined
 }
@@ -274,7 +279,7 @@ export const getHistoryMutationBlockReason = (input: PendingControllerInput): Pe
   if (net === "historyMutating") return "history_mutation_in_flight"
   if (net === "mutating") return "mutation_in_flight"
   if (edit === "editingSelf") return "editing_in_progress"
-  if (input.existingSession && input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (input.existingSession && !known(input)) return "pending_unknown"
   if (shape !== "empty") return "blocked_by_pending"
   return undefined
 }
@@ -286,9 +291,9 @@ export const getResumeBlockReason = (input: PendingControllerInput): PendingBloc
 
   if (net === "historyMutating") return "history_mutation_in_flight"
   if (net === "mutating") return "mutation_in_flight"
-  if (input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (!known(input)) return "pending_unknown"
   if (edit === "editingSelf") return "editing_in_progress"
-  if (input.runtime !== "idle") return "blocked_by_pending"
+  if (runtime(input) !== "idle") return "blocked_by_pending"
   if (!effectivePending?.paused) return "blocked_by_pending"
   return undefined
 }
@@ -300,7 +305,7 @@ export const getPendingItemActionBlockReason = (input: PendingControllerInput): 
 
   if (net === "historyMutating") return "history_mutation_in_flight"
   if (net === "mutating") return "mutation_in_flight"
-  if (input.pendingKnowledge === "unknown") return "pending_unknown"
+  if (!known(input)) return "pending_unknown"
   if (edit === "editingSelf") return "editing_in_progress"
   return undefined
 }
@@ -334,9 +339,10 @@ export const resolveFollowupLane = (input: {
 
 export const derivePendingControllerState = (input: PendingControllerInput): PendingControllerState => {
   const effectivePending = projectedPending(input)
+  const currentRuntime = runtime(input)
   const state: PendingControllerState = {
-    runtime: input.runtime,
-    pendingKnowledge: input.pendingKnowledge,
+    runtime: currentRuntime,
+    controlKnowledge: input.controlKnowledge,
     networkAxis: networkAxis(input),
     projectionAxis: stopProjectionActive(input) ? "stopProjected" : "none",
     editAxis: editAxis(input, effectivePending),
@@ -352,7 +358,7 @@ export const derivePendingControllerState = (input: PendingControllerInput): Pen
     canCancelEdit: false,
     canRunHistoryMutation: false,
     canResume: false,
-    canStop: input.runtime === "busy",
+    canStop: currentRuntime === "busy",
     submitBlockedReason: undefined,
   }
 
@@ -369,7 +375,7 @@ export const derivePendingControllerState = (input: PendingControllerInput): Pen
   const fallback = preferred === "steer" ? "queue" : "steer"
   const canSubmitLane = (lane: PendingLane) => (lane === "steer" ? state.canSteerSubmit : state.canQueueSubmit)
   state.primaryFollowupLane =
-    input.runtime === "busy"
+    currentRuntime === "busy"
       ? canSubmitLane(preferred)
         ? preferred
         : canSubmitLane(fallback)
@@ -385,7 +391,9 @@ const nextVersion = (versions: Map<string, number>, sessionID: string) => {
   return next
 }
 
-const snapshotSignature = (pending: SessionPending | undefined) => (pending ? JSON.stringify(pending) : undefined)
+const controlSignature = (control: SessionControl | undefined) => (control ? JSON.stringify(control) : undefined)
+
+const pendingFromControl = (control: SessionControl | undefined, fallback: SessionPending) => control?.pending ?? fallback
 
 export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordinatorBindings) {
   const refreshVersions = new Map<string, number>()
@@ -400,13 +408,13 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
     kind: "blocked",
     reason: reason ?? "blocked_by_pending",
     state: bindings.isKnown(sessionID, scope?.directory)
-      ? bindings.read(sessionID, scope?.directory)
+      ? pendingFromControl(bindings.read(sessionID, scope?.directory), bindings.emptyState)
       : bindings.emptyState,
   })
 
-  const authoritative = (sessionID: string, state: SessionPending, scope?: PendingCoordinatorScope) => {
+  const authoritative = (sessionID: string, control: SessionControl, scope?: PendingCoordinatorScope) => {
     nextVersion(mutationVersions, sessionID)
-    bindings.write(sessionID, state, scope?.directory)
+    bindings.write(sessionID, control, scope?.directory)
     bindings.setLoading(sessionID, undefined)
   }
 
@@ -423,28 +431,23 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
     const refreshVersion = nextVersion(refreshVersions, sessionID)
     const seenMutationVersion = mutationVersions.get(sessionID) ?? 0
     const seenKnown = bindings.isKnown(sessionID, opts?.directory)
-    const seenSnapshotSignature = seenKnown
-      ? snapshotSignature(bindings.read(sessionID, opts?.directory))
-      : undefined
+    const seenControlSignature = seenKnown ? controlSignature(bindings.read(sessionID, opts?.directory)) : undefined
     const showLoading = !opts?.background || !bindings.isKnown(sessionID, opts?.directory)
     if (showLoading) bindings.setLoading(sessionID, true)
 
     let task: Promise<PendingRefreshResult>
     task = bindings
       .fetch(sessionID, opts?.directory)
-      .then((pending) => {
-        if (!pending) return "skipped" as const
+      .then((control) => {
+        if (!control) return "skipped" as const
         if ((refreshVersions.get(sessionID) ?? 0) !== refreshVersion) return "skipped" as const
         if ((mutationVersions.get(sessionID) ?? 0) !== seenMutationVersion) return "skipped" as const
         const currentKnown = bindings.isKnown(sessionID, opts?.directory)
         if (currentKnown !== seenKnown) return "skipped" as const
-        if (
-          currentKnown &&
-          snapshotSignature(bindings.read(sessionID, opts?.directory)) !== seenSnapshotSignature
-        ) {
+        if (currentKnown && controlSignature(bindings.read(sessionID, opts?.directory)) !== seenControlSignature) {
           return "skipped" as const
         }
-        bindings.write(sessionID, pending, opts?.directory)
+        bindings.write(sessionID, control, opts?.directory)
         return "applied" as const
       })
       .catch((error) => {
@@ -465,7 +468,7 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
   const mutate = async (
     sessionID: string,
     reason: PendingBlockReason | undefined,
-    task: () => Promise<{ data?: SessionPending }>,
+    task: () => Promise<{ data?: SessionControl }>,
     opts?: PendingMutationOptions,
   ): Promise<PendingActionResult<SessionPending>> => {
     if (reason) return blocked(sessionID, reason, opts)
@@ -477,11 +480,11 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
 
     try {
       const result = await task()
-      const next = result.data ?? bindings.emptyState
-      bindings.write(sessionID, next, opts?.directory)
+      const next = result.data
+      if (next) bindings.write(sessionID, next, opts?.directory)
       return {
         kind: "applied",
-        state: next,
+        state: next?.pending ?? bindings.emptyState,
       }
     } catch (error) {
       if (!opts?.suppressError?.(error)) bindings.onError(error)
@@ -490,7 +493,7 @@ export function createPendingSnapshotCoordinator(bindings: PendingSnapshotCoordi
         kind: "failed",
         error,
         state: bindings.isKnown(sessionID, opts?.directory)
-          ? bindings.read(sessionID, opts?.directory)
+          ? pendingFromControl(bindings.read(sessionID, opts?.directory), bindings.emptyState)
           : bindings.emptyState,
       }
     } finally {

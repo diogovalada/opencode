@@ -7,8 +7,8 @@ import type {
   Project,
   QuestionRequest,
   Session,
+  SessionControl,
   SessionPending,
-  SessionStatus,
   SnapshotFileDiff,
   Todo,
 } from "@opencode-ai/sdk/v2/client"
@@ -18,6 +18,16 @@ import { dropSessionCaches } from "./session-cache"
 import { diffs as list, message as clean } from "@/utils/diffs"
 
 const SKIP_PARTS = new Set(["patch", "step-start", "step-finish"])
+
+function applyControlSnapshot(input: {
+  setStore: SetStoreFunction<State>
+  sessionID: string
+  control: SessionControl
+}) {
+  input.setStore("session_control", input.sessionID, reconcile(input.control))
+  input.setStore("session_status", input.sessionID, reconcile(input.control.status))
+  input.setStore("session_pending", input.sessionID, reconcile(input.control.pending))
+}
 
 export function applyGlobalEvent(input: {
   event: { type: string; properties?: unknown }
@@ -69,6 +79,7 @@ export function cleanupDroppedSessionCaches(
     ...Object.keys(store.message),
     ...Object.keys(store.session_diff),
     ...Object.keys(store.session_pending),
+    ...Object.keys(store.session_control),
     ...Object.keys(store.todo),
     ...Object.keys(store.permission),
     ...Object.keys(store.question),
@@ -175,8 +186,17 @@ export function applyDirectoryEvent(input: {
       break
     }
     case "session.status": {
-      const props = event.properties as { sessionID: string; status: SessionStatus }
+      const props = event.properties as { sessionID: string; status: State["session_status"][string] }
       input.setStore("session_status", props.sessionID, reconcile(props.status))
+      break
+    }
+    case "session.control.updated": {
+      const props = event.properties as { sessionID: string; control: SessionControl }
+      applyControlSnapshot({
+        setStore: input.setStore,
+        sessionID: props.sessionID,
+        control: props.control,
+      })
       break
     }
     case "session.pending.updated": {

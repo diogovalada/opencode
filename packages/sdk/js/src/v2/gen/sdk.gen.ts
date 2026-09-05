@@ -117,6 +117,10 @@ import type {
   SessionChildrenResponses,
   SessionCommandErrors,
   SessionCommandResponses,
+  SessionControlErrors,
+  SessionControlGetErrors,
+  SessionControlGetResponses,
+  SessionControlResponses,
   SessionCreateErrors,
   SessionCreateResponses,
   SessionDeleteErrors,
@@ -1671,6 +1675,36 @@ export class Session2 extends HeyApiClient {
   }
 
   /**
+   * Get session control snapshots
+   *
+   * Retrieve unified server-owned control snapshots for sessions with active runtime or pending follow-up state.
+   */
+  public control<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<SessionControlResponses, SessionControlErrors, ThrowOnError>({
+      url: "/session/control",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * Delete session
    *
    * Delete a session and permanently remove all associated data, including messages and history.
@@ -1774,6 +1808,38 @@ export class Session2 extends HeyApiClient {
         ...options?.headers,
         ...params.headers,
       },
+    })
+  }
+
+  /**
+   * Get session control snapshot
+   *
+   * Retrieve the unified server-owned runtime and pending follow-up control snapshot for a session.
+   */
+  public controlGet<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<SessionControlGetResponses, SessionControlGetErrors, ThrowOnError>({
+      url: "/session/{sessionID}/control",
+      ...options,
+      ...params,
     })
   }
 

@@ -171,6 +171,7 @@ export function createChildStoreManager(input: {
             sessionTotal: 0,
             session_status: {},
             session_pending: {},
+            session_control: {},
             session_diff: {},
             todo: {},
             permission: {},

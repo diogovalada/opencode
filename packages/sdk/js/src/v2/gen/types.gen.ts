@@ -714,6 +714,23 @@ export type EventSessionPendingUpdated = {
   }
 }
 
+export type SessionControlRuntime = "idle" | "busy"
+
+export type SessionControl = {
+  status: SessionStatus
+  runtime: SessionControlRuntime
+  stopRequested: boolean
+  pending: SessionPending
+}
+
+export type EventSessionControlUpdated = {
+  type: "session.control.updated"
+  properties: {
+    sessionID: string
+    control: SessionControl
+  }
+}
+
 export type EventWorktreeReady = {
   type: "worktree.ready"
   properties: {
@@ -1194,6 +1211,7 @@ export type Event =
   | EventSessionCompacted
   | EventTodoUpdated
   | EventSessionPendingUpdated
+  | EventSessionControlUpdated
   | EventWorktreeReady
   | EventWorktreeFailed
   | EventPtyCreated
@@ -3400,6 +3418,36 @@ export type SessionStatusResponses = {
 
 export type SessionStatusResponse = SessionStatusResponses[keyof SessionStatusResponses]
 
+export type SessionControlData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/control"
+}
+
+export type SessionControlErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type SessionControlError = SessionControlErrors[keyof SessionControlErrors]
+
+export type SessionControlResponses = {
+  /**
+   * Get session control snapshots
+   */
+  200: {
+    [key: string]: SessionControl
+  }
+}
+
+export type SessionControlResponse = SessionControlResponses[keyof SessionControlResponses]
+
 export type SessionDeleteData = {
   body?: never
   path: {
@@ -3506,6 +3554,40 @@ export type SessionUpdateResponses = {
 }
 
 export type SessionUpdateResponse = SessionUpdateResponses[keyof SessionUpdateResponses]
+
+export type SessionControlGetData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/control"
+}
+
+export type SessionControlGetErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type SessionControlGetError = SessionControlGetErrors[keyof SessionControlGetErrors]
+
+export type SessionControlGetResponses = {
+  /**
+   * Session control snapshot
+   */
+  200: SessionControl
+}
+
+export type SessionControlGetResponse = SessionControlGetResponses[keyof SessionControlGetResponses]
 
 export type SessionChildrenData = {
   body?: never
@@ -3643,9 +3725,9 @@ export type SessionPendingAddError = SessionPendingAddErrors[keyof SessionPendin
 
 export type SessionPendingAddResponses = {
   /**
-   * Updated pending follow-up state
+   * Updated session control snapshot
    */
-  200: SessionPending
+  200: SessionControl
 }
 
 export type SessionPendingAddResponse = SessionPendingAddResponses[keyof SessionPendingAddResponses]
@@ -3682,9 +3764,9 @@ export type SessionPendingDeleteError = SessionPendingDeleteErrors[keyof Session
 
 export type SessionPendingDeleteResponses = {
   /**
-   * Updated pending follow-up state
+   * Updated session control snapshot
    */
-  200: SessionPending
+  200: SessionControl
 }
 
 export type SessionPendingDeleteResponse = SessionPendingDeleteResponses[keyof SessionPendingDeleteResponses]
@@ -3721,9 +3803,9 @@ export type SessionPendingMoveUpError = SessionPendingMoveUpErrors[keyof Session
 
 export type SessionPendingMoveUpResponses = {
   /**
-   * Updated pending follow-up state
+   * Updated session control snapshot
    */
-  200: SessionPending
+  200: SessionControl
 }
 
 export type SessionPendingMoveUpResponse = SessionPendingMoveUpResponses[keyof SessionPendingMoveUpResponses]
@@ -3760,9 +3842,9 @@ export type SessionPendingMoveDownError = SessionPendingMoveDownErrors[keyof Ses
 
 export type SessionPendingMoveDownResponses = {
   /**
-   * Updated pending follow-up state
+   * Updated session control snapshot
    */
-  200: SessionPending
+  200: SessionControl
 }
 
 export type SessionPendingMoveDownResponse = SessionPendingMoveDownResponses[keyof SessionPendingMoveDownResponses]
@@ -3801,9 +3883,9 @@ export type SessionPendingMoveLaneError = SessionPendingMoveLaneErrors[keyof Ses
 
 export type SessionPendingMoveLaneResponses = {
   /**
-   * Updated pending follow-up state
+   * Updated session control snapshot
    */
-  200: SessionPending
+  200: SessionControl
 }
 
 export type SessionPendingMoveLaneResponse = SessionPendingMoveLaneResponses[keyof SessionPendingMoveLaneResponses]
@@ -3842,9 +3924,9 @@ export type SessionPendingEditCommitError = SessionPendingEditCommitErrors[keyof
 
 export type SessionPendingEditCommitResponses = {
   /**
-   * Updated pending follow-up state
+   * Updated session control snapshot
    */
-  200: SessionPending
+  200: SessionControl
 }
 
 export type SessionPendingEditCommitResponse =
@@ -3881,9 +3963,9 @@ export type SessionPendingResumeError = SessionPendingResumeErrors[keyof Session
 
 export type SessionPendingResumeResponses = {
   /**
-   * Updated pending follow-up state
+   * Updated session control snapshot
    */
-  200: SessionPending
+  200: SessionControl
 }
 
 export type SessionPendingResumeResponse = SessionPendingResumeResponses[keyof SessionPendingResumeResponses]

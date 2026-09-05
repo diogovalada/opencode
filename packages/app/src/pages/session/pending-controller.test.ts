@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import type { SessionPending } from "@opencode-ai/sdk/v2/client"
+import type { SessionControl, SessionPending } from "@opencode-ai/sdk/v2/client"
 import {
   createPendingSnapshotCoordinator,
   derivePendingControllerState,
@@ -25,18 +25,41 @@ const pending = (input: Partial<SessionPending> = {}): SessionPending => ({
   ...input,
 })
 
-const base = (input: Partial<Parameters<typeof derivePendingControllerState>[0]> = {}) => ({
-  existingSession: true,
-  runtime: "idle" as const,
-  pendingKnowledge: "known" as const,
-  pending: pending(),
-  localEditID: undefined,
-  composerHasDraft: false,
-  refreshInFlight: false,
-  followupMutationInFlight: false,
-  historyMutationInFlight: false,
-  stopProjectionActive: false,
-  ...input,
+const control = (input: {
+  runtime?: SessionControl["runtime"]
+  status?: SessionControl["status"]
+  stopRequested?: boolean
+  pending?: SessionPending
+} = {}): SessionControl => {
+  const status = input.status ?? { type: input.runtime === "busy" ? "busy" : "idle" }
+  const stopRequested = input.stopRequested ?? !!input.pending?.stopRequested
+  return {
+    status,
+    runtime: input.runtime ?? (status.type === "idle" ? "idle" : "busy"),
+    stopRequested,
+    pending: {
+      ...(input.pending ?? pending()),
+      stopRequested: input.pending?.stopRequested ?? stopRequested,
+    },
+  }
+}
+
+type BaseInput = Partial<Parameters<typeof derivePendingControllerState>[0]> & {
+  runtime?: SessionControl["runtime"]
+  pending?: SessionPending
+}
+
+const base = (input: BaseInput = {}): Parameters<typeof derivePendingControllerState>[0] => ({
+  existingSession: input.existingSession ?? true,
+  controlKnowledge: input.controlKnowledge ?? "known",
+  control: input.control ?? control({ runtime: input.runtime, pending: input.pending }),
+  preferredFollowupLane: input.preferredFollowupLane,
+  localEditID: input.localEditID,
+  composerHasDraft: input.composerHasDraft ?? false,
+  refreshInFlight: input.refreshInFlight ?? false,
+  followupMutationInFlight: input.followupMutationInFlight ?? false,
+  historyMutationInFlight: input.historyMutationInFlight ?? false,
+  stopProjectionActive: input.stopProjectionActive ?? false,
 })
 
 const deferred = <T>() => {
@@ -50,8 +73,8 @@ const deferred = <T>() => {
 }
 
 describe("pending controller", () => {
-  test("existing idle session with unknown pending blocks foreground submit", () => {
-    expect(getForegroundSubmitBlockReason(base({ pendingKnowledge: "unknown" }))).toBe("pending_unknown")
+  test("existing idle session with unknown control blocks foreground submit", () => {
+    expect(getForegroundSubmitBlockReason(base({ controlKnowledge: "unknown" }))).toBe("pending_unknown")
   })
 
   test("hydrate resolves empty and enables foreground submit", () => {
@@ -81,16 +104,16 @@ describe("pending controller", () => {
     ).toBeUndefined()
   })
 
-  test("busy session with unknown pending does not advertise queue submit", () => {
+  test("busy session with unknown control does not advertise queue submit", () => {
     const state = derivePendingControllerState(
       base({
         runtime: "busy",
-        pendingKnowledge: "unknown",
+        controlKnowledge: "unknown",
         preferredFollowupLane: "steer",
       }),
     )
     expect(state.canForegroundSubmit).toBe(false)
-    expect(getQueueSubmitBlockReason(base({ runtime: "busy", pendingKnowledge: "unknown" }))).toBe("pending_unknown")
+    expect(getQueueSubmitBlockReason(base({ runtime: "busy", controlKnowledge: "unknown" }))).toBe("pending_unknown")
     expect(state.canQueueSubmit).toBe(false)
     expect(state.canSteerSubmit).toBe(false)
     expect(state.primaryFollowupLane).toBeUndefined()
@@ -355,8 +378,8 @@ describe("pending controller", () => {
     ).toBe("mutation_in_flight")
   })
 
-  test("existing session with unknown pending hydrates before accepting input", () => {
-    const state = derivePendingControllerState(base({ pendingKnowledge: "unknown" }))
+  test("existing session with unknown control hydrates before accepting input", () => {
+    const state = derivePendingControllerState(base({ controlKnowledge: "unknown" }))
     expect(state.canForegroundSubmit).toBe(false)
     expect(state.mode).toBe("hydratingExisting")
   })
@@ -376,7 +399,7 @@ describe("pending controller", () => {
     expect(
       getVisibleEditingItemID(
         base({
-          pendingKnowledge: "unknown",
+          controlKnowledge: "unknown",
           localEditID: "item-1",
         }),
       ),
@@ -501,13 +524,17 @@ describe("pending controller", () => {
 })
 
 describe("local stop projection reconciliation", () => {
-  const projection = (input: Partial<Parameters<typeof shouldClearLocalStopProjection>[0]> = {}) => ({
-    projected: true,
-    pending: pending(),
-    runtime: "busy" as const,
-    projectedAtUserMessageID: "message_1",
-    latestUserMessageID: "message_1",
-    ...input,
+  type ProjectionInput = Partial<Parameters<typeof shouldClearLocalStopProjection>[0]> & {
+    pending?: SessionPending
+    runtime?: SessionControl["runtime"]
+  }
+
+  const projection = (input: ProjectionInput = {}): Parameters<typeof shouldClearLocalStopProjection>[0] => ({
+    projected: input.projected ?? true,
+    control: input.control ?? control({ runtime: input.runtime ?? "busy", pending: input.pending ?? pending() }),
+    projectedAtUserMessageID:
+      "projectedAtUserMessageID" in input ? input.projectedAtUserMessageID : "message_1",
+    latestUserMessageID: "latestUserMessageID" in input ? input.latestUserMessageID : "message_1",
   })
 
   test("keeps the immediate optimistic stop projection for the same user message", () => {
@@ -603,164 +630,21 @@ describe("local stop projection reconciliation", () => {
 })
 
 describe("pending snapshot coordinator", () => {
-  test("blocked mutations return the current pending snapshot", async () => {
-    const state = {
-      current: pending({ queue: [{ id: "q1" } as SessionPending["queue"][number]] }),
-      loading: false,
-      mutating: false,
-      known: true,
-    }
-    const coordinator = createPendingSnapshotCoordinator({
-      emptyState: pending(),
-      isKnown: () => state.known,
-      read: () => state.current,
-      write: (_sessionID, next) => {
-        state.current = next
-      },
-      isLoading: () => state.loading,
-      setLoading: (_sessionID, next) => {
-        state.loading = !!next
-      },
-      isMutating: () => state.mutating,
-      setMutating: (_sessionID, next) => {
-        state.mutating = !!next
-      },
-      fetch: async () => undefined,
-      onError: () => undefined,
-    })
-
-    const result = await coordinator.mutate("s1", "mutation_in_flight", async () => ({ data: pending() }))
-    expect(result).toEqual({
-      kind: "blocked",
-      reason: "mutation_in_flight",
-      state: state.current,
-    })
-  })
-
-  test("refresh started before a mutation cannot overwrite the mutation snapshot", async () => {
-    const refreshResult = deferred<SessionPending | undefined>()
-    const state = {
-      current: pending({ queue: [{ id: "before" } as SessionPending["queue"][number]] }),
-      loading: false,
-      mutating: false,
-      known: true,
-    }
-    const coordinator = createPendingSnapshotCoordinator({
-      emptyState: pending(),
-      isKnown: () => state.known,
-      read: () => state.current,
-      write: (_sessionID, next) => {
-        state.current = next
-      },
-      isLoading: () => state.loading,
-      setLoading: (_sessionID, next) => {
-        state.loading = !!next
-      },
-      isMutating: () => state.mutating,
-      setMutating: (_sessionID, next) => {
-        state.mutating = !!next
-      },
-      fetch: async () => refreshResult.promise,
-      onError: () => undefined,
-    })
-
-    const inflightRefresh = coordinator.refresh("s1", { force: true })
-    const mutation = await coordinator.mutate("s1", undefined, async () => ({
-      data: pending({ queue: [{ id: "after" } as SessionPending["queue"][number]] }),
-    }))
-
-    expect(mutation).toEqual({
-      kind: "applied",
-      state: pending({ queue: [{ id: "after" } as SessionPending["queue"][number]] }),
-    })
-
-    refreshResult.resolve(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] }))
-    await inflightRefresh
-
-    expect(state.current.queue.map((item) => item.id)).toEqual(["after"])
-  })
-
-  test("refresh started before an authoritative write cannot overwrite the newer snapshot", async () => {
-    const refreshResult = deferred<SessionPending | undefined>()
-    const state = {
-      current: pending({ queue: [{ id: "before" } as SessionPending["queue"][number]] }),
-      loading: false,
-      mutating: false,
-      known: true,
-    }
-    const coordinator = createPendingSnapshotCoordinator({
-      emptyState: pending(),
-      isKnown: () => state.known,
-      read: () => state.current,
-      write: (_sessionID, next) => {
-        state.current = next
-      },
-      isLoading: () => state.loading,
-      setLoading: (_sessionID, next) => {
-        state.loading = !!next
-      },
-      isMutating: () => state.mutating,
-      setMutating: (_sessionID, next) => {
-        state.mutating = !!next
-      },
-      fetch: async () => refreshResult.promise,
-      onError: () => undefined,
-    })
-
-    const inflightRefresh = coordinator.refresh("s1", { force: true })
-    coordinator.authoritative("s1", pending({ queue: [{ id: "after" } as SessionPending["queue"][number]] }))
-
-    refreshResult.resolve(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] }))
-    await inflightRefresh
-
-    expect(state.current.queue.map((item) => item.id)).toEqual(["after"])
-  })
-
-  test("refresh started before an external store write cannot overwrite the newer snapshot", async () => {
-    const refreshResult = deferred<SessionPending | undefined>()
-    const state = {
-      current: pending({ queue: [{ id: "before" } as SessionPending["queue"][number]] }),
-      loading: false,
-      mutating: false,
-      known: true,
-    }
-    const coordinator = createPendingSnapshotCoordinator({
-      emptyState: pending(),
-      isKnown: () => state.known,
-      read: () => state.current,
-      write: (_sessionID, next) => {
-        state.current = next
-      },
-      isLoading: () => state.loading,
-      setLoading: (_sessionID, next) => {
-        state.loading = !!next
-      },
-      isMutating: () => state.mutating,
-      setMutating: (_sessionID, next) => {
-        state.mutating = !!next
-      },
-      fetch: async () => refreshResult.promise,
-      onError: () => undefined,
-    })
-
-    const inflightRefresh = coordinator.refresh("s1", { force: true })
-    state.current = pending({ queue: [{ id: "event" } as SessionPending["queue"][number]] })
-
-    refreshResult.resolve(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] }))
-    await inflightRefresh
-
-    expect(state.current.queue.map((item) => item.id)).toEqual(["event"])
-  })
-
-  test("refresh started before an external hydration cannot overwrite the hydrated snapshot", async () => {
-    const refreshResult = deferred<SessionPending | undefined>()
-    const state = {
-      current: pending(),
-      loading: false,
-      mutating: false,
-      known: false,
-    }
-    const coordinator = createPendingSnapshotCoordinator({
+  type ControlInput = NonNullable<Parameters<typeof control>[0]>
+  const snapshot = (
+    next: SessionPending,
+    input: Omit<ControlInput, "pending"> = {},
+  ) => control({ ...input, pending: next })
+  const makeCoordinator = (
+    state: {
+      current?: SessionControl
+      loading: boolean
+      mutating: boolean
+      known: boolean
+    },
+    fetch: () => Promise<SessionControl | undefined> = async () => undefined,
+  ) =>
+    createPendingSnapshotCoordinator({
       emptyState: pending(),
       isKnown: () => state.known,
       read: () => state.current,
@@ -776,86 +660,188 @@ describe("pending snapshot coordinator", () => {
       setMutating: (_sessionID, next) => {
         state.mutating = !!next
       },
-      fetch: async () => refreshResult.promise,
+      fetch,
       onError: () => undefined,
     })
 
-    const inflightRefresh = coordinator.refresh("s1", { force: true })
-    state.current = pending({ queue: [{ id: "event" } as SessionPending["queue"][number]] })
-    state.known = true
-
-    refreshResult.resolve(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] }))
-    await inflightRefresh
-
-    expect(state.current.queue.map((item) => item.id)).toEqual(["event"])
-  })
-
-  test("background refresh with a known snapshot does not mark the dock loading", async () => {
-    const refreshResult = deferred<SessionPending | undefined>()
+  test("blocked mutations return the current pending snapshot", async () => {
     const state = {
-      current: pending({ queue: [{ id: "before" } as SessionPending["queue"][number]] }),
+      current: snapshot(pending({ queue: [{ id: "q1" } as SessionPending["queue"][number]] })),
       loading: false,
       mutating: false,
       known: true,
     }
-    const coordinator = createPendingSnapshotCoordinator({
-      emptyState: pending(),
-      isKnown: () => state.known,
-      read: () => state.current,
-      write: (_sessionID, next) => {
-        state.current = next
-      },
-      isLoading: () => state.loading,
-      setLoading: (_sessionID, next) => {
-        state.loading = !!next
-      },
-      isMutating: () => state.mutating,
-      setMutating: (_sessionID, next) => {
-        state.mutating = !!next
-      },
-      fetch: async () => refreshResult.promise,
-      onError: () => undefined,
+    const coordinator = makeCoordinator(state)
+
+    const result = await coordinator.mutate("s1", "mutation_in_flight", async () => ({ data: snapshot(pending()) }))
+    expect(result).toEqual({
+      kind: "blocked",
+      reason: "mutation_in_flight",
+      state: state.current.pending,
     })
+  })
+
+  test("refresh started before a mutation cannot overwrite the mutation snapshot", async () => {
+    const refreshResult = deferred<SessionControl | undefined>()
+    const state = {
+      current: snapshot(pending({ queue: [{ id: "before" } as SessionPending["queue"][number]] })),
+      loading: false,
+      mutating: false,
+      known: true,
+    }
+    const coordinator = makeCoordinator(state, async () => refreshResult.promise)
+
+    const inflightRefresh = coordinator.refresh("s1", { force: true })
+    const afterMutation = snapshot(pending({ queue: [{ id: "after" } as SessionPending["queue"][number]] }))
+    const mutation = await coordinator.mutate("s1", undefined, async () => ({
+      data: afterMutation,
+    }))
+
+    expect(mutation).toEqual({
+      kind: "applied",
+      state: afterMutation.pending,
+    })
+
+    refreshResult.resolve(snapshot(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] })))
+    await inflightRefresh
+
+    expect(state.current.pending.queue.map((item) => item.id)).toEqual(["after"])
+  })
+
+  test("refresh started before an authoritative write cannot overwrite the newer snapshot", async () => {
+    const refreshResult = deferred<SessionControl | undefined>()
+    const state = {
+      current: snapshot(pending({ queue: [{ id: "before" } as SessionPending["queue"][number]] })),
+      loading: false,
+      mutating: false,
+      known: true,
+    }
+    const coordinator = makeCoordinator(state, async () => refreshResult.promise)
+
+    const inflightRefresh = coordinator.refresh("s1", { force: true })
+    coordinator.authoritative("s1", snapshot(pending({ queue: [{ id: "after" } as SessionPending["queue"][number]] })))
+
+    refreshResult.resolve(snapshot(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] })))
+    await inflightRefresh
+
+    expect(state.current.pending.queue.map((item) => item.id)).toEqual(["after"])
+  })
+
+  test("refresh started before an external store write cannot overwrite the newer snapshot", async () => {
+    const refreshResult = deferred<SessionControl | undefined>()
+    const state = {
+      current: snapshot(pending({ queue: [{ id: "before" } as SessionPending["queue"][number]] })),
+      loading: false,
+      mutating: false,
+      known: true,
+    }
+    const coordinator = makeCoordinator(state, async () => refreshResult.promise)
+
+    const inflightRefresh = coordinator.refresh("s1", { force: true })
+    state.current = snapshot(pending({ queue: [{ id: "event" } as SessionPending["queue"][number]] }))
+
+    refreshResult.resolve(snapshot(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] })))
+    await inflightRefresh
+
+    expect(state.current.pending.queue.map((item) => item.id)).toEqual(["event"])
+  })
+
+  test("refresh started before an external runtime write cannot overwrite it when pending is unchanged", async () => {
+    const refreshResult = deferred<SessionControl | undefined>()
+    const unchanged = pending({ queue: [{ id: "same" } as SessionPending["queue"][number]] })
+    const state = {
+      current: snapshot(unchanged, { runtime: "busy" }),
+      loading: false,
+      mutating: false,
+      known: true,
+    }
+    const coordinator = makeCoordinator(state, async () => refreshResult.promise)
+
+    const inflightRefresh = coordinator.refresh("s1", { force: true })
+    state.current = snapshot(unchanged, { runtime: "idle" })
+
+    refreshResult.resolve(snapshot(unchanged, { runtime: "busy" }))
+    expect(await inflightRefresh).toBe("skipped")
+
+    expect(state.current.runtime).toBe("idle")
+    expect(state.current.pending.queue.map((item) => item.id)).toEqual(["same"])
+  })
+
+  test("refresh started before an external stop write cannot overwrite it when pending is unchanged", async () => {
+    const refreshResult = deferred<SessionControl | undefined>()
+    const unchanged = pending({ queue: [{ id: "same" } as SessionPending["queue"][number]] })
+    const stale = snapshot(unchanged, { runtime: "busy" })
+    const stopped = { ...snapshot(unchanged, { runtime: "busy" }), stopRequested: true } satisfies SessionControl
+    const state = {
+      current: stale,
+      loading: false,
+      mutating: false,
+      known: true,
+    }
+    const coordinator = makeCoordinator(state, async () => refreshResult.promise)
+
+    const inflightRefresh = coordinator.refresh("s1", { force: true })
+    state.current = stopped
+
+    refreshResult.resolve(stale)
+    expect(await inflightRefresh).toBe("skipped")
+
+    expect(state.current.stopRequested).toBe(true)
+    expect(state.current.pending.queue.map((item) => item.id)).toEqual(["same"])
+  })
+
+  test("refresh started before an external hydration cannot overwrite the hydrated snapshot", async () => {
+    const refreshResult = deferred<SessionControl | undefined>()
+    const state = {
+      current: undefined as SessionControl | undefined,
+      loading: false,
+      mutating: false,
+      known: false,
+    }
+    const coordinator = makeCoordinator(state, async () => refreshResult.promise)
+
+    const inflightRefresh = coordinator.refresh("s1", { force: true })
+    state.current = snapshot(pending({ queue: [{ id: "event" } as SessionPending["queue"][number]] }))
+    state.known = true
+
+    refreshResult.resolve(snapshot(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] })))
+    await inflightRefresh
+
+    expect(state.current.pending.queue.map((item) => item.id)).toEqual(["event"])
+  })
+
+  test("background refresh with a known snapshot does not mark the dock loading", async () => {
+    const refreshResult = deferred<SessionControl | undefined>()
+    const state = {
+      current: snapshot(pending({ queue: [{ id: "before" } as SessionPending["queue"][number]] })),
+      loading: false,
+      mutating: false,
+      known: true,
+    }
+    const coordinator = makeCoordinator(state, async () => refreshResult.promise)
 
     const inflightRefresh = coordinator.refresh("s1", { force: true, background: true })
     expect(state.loading).toBe(false)
 
-    refreshResult.resolve(pending({ queue: [{ id: "after" } as SessionPending["queue"][number]] }))
+    refreshResult.resolve(snapshot(pending({ queue: [{ id: "after" } as SessionPending["queue"][number]] })))
     expect(await inflightRefresh).toBe("applied")
     expect(state.loading).toBe(false)
-    expect(state.current.queue.map((item) => item.id)).toEqual(["after"])
+    expect(state.current.pending.queue.map((item) => item.id)).toEqual(["after"])
   })
 
   test("superseding forced refresh starts a new request instead of reusing an in-flight refresh", async () => {
-    const firstRefresh = deferred<SessionPending | undefined>()
-    const secondRefresh = deferred<SessionPending | undefined>()
+    const firstRefresh = deferred<SessionControl | undefined>()
+    const secondRefresh = deferred<SessionControl | undefined>()
     let fetchCount = 0
     const state = {
-      current: pending({ queue: [{ id: "before" } as SessionPending["queue"][number]] }),
+      current: snapshot(pending({ queue: [{ id: "before" } as SessionPending["queue"][number]] })),
       loading: false,
       mutating: false,
       known: true,
     }
-    const coordinator = createPendingSnapshotCoordinator({
-      emptyState: pending(),
-      isKnown: () => state.known,
-      read: () => state.current,
-      write: (_sessionID, next) => {
-        state.current = next
-      },
-      isLoading: () => state.loading,
-      setLoading: (_sessionID, next) => {
-        state.loading = !!next
-      },
-      isMutating: () => state.mutating,
-      setMutating: (_sessionID, next) => {
-        state.mutating = !!next
-      },
-      fetch: async () => {
-        fetchCount += 1
-        return fetchCount === 1 ? firstRefresh.promise : secondRefresh.promise
-      },
-      onError: () => undefined,
+    const coordinator = makeCoordinator(state, async () => {
+      fetchCount += 1
+      return fetchCount === 1 ? firstRefresh.promise : secondRefresh.promise
     })
 
     const staleRefresh = coordinator.refresh("s1", { force: true })
@@ -863,12 +849,12 @@ describe("pending snapshot coordinator", () => {
 
     expect(fetchCount).toBe(2)
 
-    secondRefresh.resolve(pending({ queue: [{ id: "after" } as SessionPending["queue"][number]] }))
+    secondRefresh.resolve(snapshot(pending({ queue: [{ id: "after" } as SessionPending["queue"][number]] })))
     expect(await forcedRefresh).toBe("applied")
 
-    firstRefresh.resolve(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] }))
+    firstRefresh.resolve(snapshot(pending({ queue: [{ id: "stale" } as SessionPending["queue"][number]] })))
     expect(await staleRefresh).toBe("skipped")
 
-    expect(state.current.queue.map((item) => item.id)).toEqual(["after"])
+    expect(state.current.pending.queue.map((item) => item.id)).toEqual(["after"])
   })
 })

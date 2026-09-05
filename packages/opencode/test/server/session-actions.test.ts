@@ -693,7 +693,10 @@ describe("session action routes", () => {
         })
 
         expect(res.status).toBe(200)
-        expect(await res.json()).toMatchObject({ paused: false })
+        expect(await res.json()).toMatchObject({
+          runtime: "idle",
+          pending: { paused: false },
+        })
         expect(activate).toHaveBeenCalledWith(session.id)
 
         await Session.remove(session.id)

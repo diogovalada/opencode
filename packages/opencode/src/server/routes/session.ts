@@ -11,6 +11,7 @@ import { SessionCompaction } from "../../session/compaction"
 import { SessionRevert } from "../../session/revert"
 import { SessionShare } from "@/share/session"
 import { SessionStatus } from "@/session/status"
+import { SessionControl } from "@/session/control"
 import { SessionSummary } from "@/session/summary"
 import { Todo } from "../../session/todo"
 import { SessionPending } from "../../session/pending"
@@ -34,6 +35,18 @@ const ensureHistoryMutationAllowed = (pending: SessionPending.Info, sessionID: S
     message: "Resolve or resume pending follow-ups before mutating history",
   })
 }
+
+const UPDATED_CONTROL_RESPONSE = {
+  description: "Updated session control snapshot",
+  content: {
+    "application/json": {
+      schema: resolver(SessionControl.Info),
+    },
+  },
+}
+
+const sessionControl = (sessionID: SessionID) =>
+  AppRuntime.runPromise(SessionControl.Service.use((svc) => svc.get(sessionID)))
 
 const runHistoryMutationWithPendingLock = async <T>(sessionID: SessionID, task: () => Promise<T>) =>
   AppRuntime.runPromise(
@@ -134,6 +147,30 @@ export const SessionRoutes = lazy(() =>
       },
     )
     .get(
+      "/control",
+      describeRoute({
+        summary: "Get session control snapshots",
+        description:
+          "Retrieve unified server-owned control snapshots for sessions with active runtime or pending follow-up state.",
+        operationId: "session.control",
+        responses: {
+          200: {
+            description: "Get session control snapshots",
+            content: {
+              "application/json": {
+                schema: resolver(z.record(z.string(), SessionControl.Info)),
+              },
+            },
+          },
+          ...errors(400),
+        },
+      }),
+      async (c) => {
+        const result = await AppRuntime.runPromise(SessionControl.Service.use((svc) => svc.list()))
+        return c.json(Object.fromEntries(result))
+      },
+    )
+    .get(
       "/:sessionID",
       describeRoute({
         summary: "Get session",
@@ -162,6 +199,38 @@ export const SessionRoutes = lazy(() =>
         const sessionID = c.req.valid("param").sessionID
         const session = await Session.get(sessionID)
         return c.json(session)
+      },
+    )
+    .get(
+      "/:sessionID/control",
+      describeRoute({
+        summary: "Get session control snapshot",
+        description:
+          "Retrieve the unified server-owned runtime and pending follow-up control snapshot for a session.",
+        operationId: "session.control_get",
+        responses: {
+          200: {
+            description: "Session control snapshot",
+            content: {
+              "application/json": {
+                schema: resolver(SessionControl.Info),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator(
+        "param",
+        z.object({
+          sessionID: SessionID.zod,
+        }),
+      ),
+      async (c) => {
+        const sessionID = c.req.valid("param").sessionID
+        await Session.get(sessionID)
+        const control = await AppRuntime.runPromise(SessionControl.Service.use((svc) => svc.get(sessionID)))
+        return c.json(control)
       },
     )
     .get(
@@ -267,14 +336,7 @@ export const SessionRoutes = lazy(() =>
           content: {},
         },
         responses: {
-          200: {
-            description: "Updated pending follow-up state",
-            content: {
-              "application/json": {
-                schema: resolver(SessionPending.Info),
-              },
-            },
-          },
+          200: UPDATED_CONTROL_RESPONSE,
           400: STEER_UNAVAILABLE_ERROR,
           ...errors(404, 409),
         },
@@ -290,7 +352,7 @@ export const SessionRoutes = lazy(() =>
         const sessionID = c.req.valid("param").sessionID
         const body = c.req.valid("json")
         await Session.get(sessionID)
-        const pending = await AppRuntime.runPromise(
+        await AppRuntime.runPromise(
           SessionPending.Service.use((pendingSvc) =>
             pendingSvc.addResolved({
               ...body,
@@ -302,7 +364,7 @@ export const SessionRoutes = lazy(() =>
           ),
         )
         await SessionPrompt.activatePending(sessionID)
-        return c.json(pending)
+        return c.json(await sessionControl(sessionID))
       },
     )
     .delete(
@@ -312,14 +374,7 @@ export const SessionRoutes = lazy(() =>
         description: "Delete a pending follow-up item from either lane.",
         operationId: "session.pending_delete",
         responses: {
-          200: {
-            description: "Updated pending follow-up state",
-            content: {
-              "application/json": {
-                schema: resolver(SessionPending.Info),
-              },
-            },
-          },
+          200: UPDATED_CONTROL_RESPONSE,
           ...errors(400, 404, 409),
         },
       }),
@@ -327,8 +382,8 @@ export const SessionRoutes = lazy(() =>
       async (c) => {
         const params = c.req.valid("param")
         await Session.get(params.sessionID)
-        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.remove(params)))
-        return c.json(pending)
+        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.remove(params)))
+        return c.json(await sessionControl(params.sessionID))
       },
     )
     .post(
@@ -338,14 +393,7 @@ export const SessionRoutes = lazy(() =>
         description: "Move a pending follow-up one slot earlier inside its current lane.",
         operationId: "session.pending_move_up",
         responses: {
-          200: {
-            description: "Updated pending follow-up state",
-            content: {
-              "application/json": {
-                schema: resolver(SessionPending.Info),
-              },
-            },
-          },
+          200: UPDATED_CONTROL_RESPONSE,
           ...errors(400, 404, 409),
         },
       }),
@@ -353,8 +401,8 @@ export const SessionRoutes = lazy(() =>
       async (c) => {
         const params = c.req.valid("param")
         await Session.get(params.sessionID)
-        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.moveUp(params)))
-        return c.json(pending)
+        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.moveUp(params)))
+        return c.json(await sessionControl(params.sessionID))
       },
     )
     .post(
@@ -364,14 +412,7 @@ export const SessionRoutes = lazy(() =>
         description: "Move a pending follow-up one slot later inside its current lane.",
         operationId: "session.pending_move_down",
         responses: {
-          200: {
-            description: "Updated pending follow-up state",
-            content: {
-              "application/json": {
-                schema: resolver(SessionPending.Info),
-              },
-            },
-          },
+          200: UPDATED_CONTROL_RESPONSE,
           ...errors(400, 404, 409),
         },
       }),
@@ -379,8 +420,8 @@ export const SessionRoutes = lazy(() =>
       async (c) => {
         const params = c.req.valid("param")
         await Session.get(params.sessionID)
-        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.moveDown(params)))
-        return c.json(pending)
+        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.moveDown(params)))
+        return c.json(await sessionControl(params.sessionID))
       },
     )
     .post(
@@ -394,14 +435,7 @@ export const SessionRoutes = lazy(() =>
           content: {},
         },
         responses: {
-          200: {
-            description: "Updated pending follow-up state",
-            content: {
-              "application/json": {
-                schema: resolver(SessionPending.Info),
-              },
-            },
-          },
+          200: UPDATED_CONTROL_RESPONSE,
           400: STEER_UNAVAILABLE_ERROR,
           ...errors(404, 409),
         },
@@ -418,7 +452,7 @@ export const SessionRoutes = lazy(() =>
         if (body.lane === "queue" && pending.queue.some((item) => item.id === params.itemID)) {
           await SessionPrompt.activatePending(params.sessionID)
         }
-        return c.json(pending)
+        return c.json(await sessionControl(params.sessionID))
       },
     )
     .post(
@@ -432,14 +466,7 @@ export const SessionRoutes = lazy(() =>
           content: {},
         },
         responses: {
-          200: {
-            description: "Updated pending follow-up state",
-            content: {
-              "application/json": {
-                schema: resolver(SessionPending.Info),
-              },
-            },
-          },
+          200: UPDATED_CONTROL_RESPONSE,
           ...errors(400, 404, 409),
         },
       }),
@@ -449,7 +476,7 @@ export const SessionRoutes = lazy(() =>
         const params = c.req.valid("param")
         const body = c.req.valid("json")
         await Session.get(params.sessionID)
-        const pending = await AppRuntime.runPromise(
+        await AppRuntime.runPromise(
           SessionPending.Service.use((pendingSvc) =>
             pendingSvc.commitEditResolved({
               ...params,
@@ -459,7 +486,7 @@ export const SessionRoutes = lazy(() =>
             }),
           ),
         )
-        return c.json(pending)
+        return c.json(await sessionControl(params.sessionID))
       },
     )
     .post(
@@ -469,14 +496,7 @@ export const SessionRoutes = lazy(() =>
         description: "Explicitly resume paused pending follow-ups.",
         operationId: "session.pending_resume",
         responses: {
-          200: {
-            description: "Updated pending follow-up state",
-            content: {
-              "application/json": {
-                schema: resolver(SessionPending.Info),
-              },
-            },
-          },
+          200: UPDATED_CONTROL_RESPONSE,
           ...errors(400, 404, 409),
         },
       }),
@@ -489,9 +509,9 @@ export const SessionRoutes = lazy(() =>
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
         await Session.get(sessionID)
-        const pending = await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.resume(sessionID)))
+        await AppRuntime.runPromise(SessionPending.Service.use((svc) => svc.resume(sessionID)))
         await SessionPrompt.activatePending(sessionID)
-        return c.json(pending)
+        return c.json(await sessionControl(sessionID))
       },
     )
     .post(

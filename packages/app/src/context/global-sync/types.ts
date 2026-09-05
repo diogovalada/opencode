@@ -12,6 +12,7 @@ import type {
   ProviderListResponse,
   QuestionRequest,
   SessionPending,
+  SessionControl,
   Session,
   SessionStatus,
   SnapshotFileDiff,
@@ -50,6 +51,9 @@ export type State = {
   }
   session_pending: {
     [sessionID: string]: SessionPending
+  }
+  session_control: {
+    [sessionID: string]: SessionControl
   }
   session_diff: {
     [sessionID: string]: SnapshotFileDiff[]

@@ -8,6 +8,7 @@ import type {
   ProviderListResponse,
   QuestionRequest,
   Session,
+  SessionControl,
   Todo,
 } from "@opencode-ai/sdk/v2/client"
 import { showToast } from "@opencode-ai/ui/toast"
@@ -167,6 +168,18 @@ function mergeSession(setStore: SetStoreFunction<State>, session: Session) {
   })
 }
 
+function setControl(setStore: SetStoreFunction<State>, data: Record<string, SessionControl>) {
+  setStore("session_control", data)
+  setStore(
+    "session_status",
+    Object.fromEntries(Object.entries(data).map(([sessionID, control]) => [sessionID, control.status])),
+  )
+  setStore(
+    "session_pending",
+    Object.fromEntries(Object.entries(data).map(([sessionID, control]) => [sessionID, control.pending])),
+  )
+}
+
 function warmSessions(input: {
   ids: string[]
   store: Store<State>
@@ -225,7 +238,7 @@ export async function bootstrapDirectory(input: {
   const fast = [
     () => retry(() => input.sdk.app.agents().then((x) => input.setStore("agent", normalizeAgentList(x.data)))),
     () => retry(() => input.sdk.config.get().then((x) => input.setStore("config", x.data!))),
-    () => retry(() => input.sdk.session.status().then((x) => input.setStore("session_status", x.data!))),
+    () => retry(() => input.sdk.session.control().then((x) => setControl(input.setStore, x.data ?? {}))),
   ]
 
   const slow = [

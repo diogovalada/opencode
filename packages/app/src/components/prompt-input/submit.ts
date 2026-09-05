@@ -1,5 +1,5 @@
 import type { SessionPending, SessionPendingDraft } from "@opencode-ai/sdk/v2"
-import type { Message, Session } from "@opencode-ai/sdk/v2/client"
+import type { Message, Session, SessionStatus } from "@opencode-ai/sdk/v2/client"
 import { showToast } from "@opencode-ai/ui/toast"
 import { base64Encode } from "@opencode-ai/util/encode"
 import { Binary } from "@opencode-ai/util/binary"
@@ -66,12 +66,14 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
 
   const setBusy = () => {
     if (!input.optimisticBusy) return
-    setStore("session_status", input.draft.sessionID, { type: "busy" })
+    const status = { type: "busy" as const }
+    setStore("session_status", input.draft.sessionID, status)
   }
 
   const setIdle = () => {
     if (!input.optimisticBusy) return
-    setStore("session_status", input.draft.sessionID, { type: "idle" })
+    const status = { type: "idle" as const }
+    setStore("session_status", input.draft.sessionID, status)
   }
 
   const wait = async () => {
@@ -629,6 +631,10 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       })
     }
 
+    const setLocalStatus = (status: SessionStatus) => {
+      sync.set("session_status", session.id, status)
+    }
+
     removeCommentItems(commentItems)
     clearInput()
 
@@ -637,13 +643,13 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       if (!worktree || worktree.status !== "pending") return true
 
       if (sessionDirectory === projectDirectory) {
-        sync.set("session_status", session.id, { type: "busy" })
+        setLocalStatus({ type: "busy" })
       }
 
       const controller = new AbortController()
       const cleanup = () => {
         if (sessionDirectory === projectDirectory) {
-          sync.set("session_status", session.id, { type: "idle" })
+          setLocalStatus({ type: "idle" })
         }
         removeOptimisticMessage()
         restoreCommentItems(commentItems)
@@ -698,7 +704,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }).catch((err) => {
       pending.delete(session.id)
       if (sessionDirectory === projectDirectory) {
-        sync.set("session_status", session.id, { type: "idle" })
+        setLocalStatus({ type: "idle" })
       }
       showToast({
         title: language.t("prompt.toast.promptSendFailed.title"),

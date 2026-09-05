@@ -22,6 +22,7 @@ const sentShell: string[] = []
 const stoppedSessions: string[] = []
 const sentCommands: Array<{ directory: string; command: string; arguments: string }> = []
 const syncedDirectories: string[] = []
+const globalSetStoreCalls: Array<{ directory: string; args: unknown[] }> = []
 const setModeCalls: string[] = []
 const setPopoverCalls: Array<"at" | "slash" | null> = []
 const followupPendingCalls: boolean[] = []
@@ -233,6 +234,7 @@ beforeAll(async () => {
         return [
           { session: storedSessions[directory] },
           (...args: unknown[]) => {
+            globalSetStoreCalls.push({ directory, args })
             if (args[0] !== "session") return
             const next = args[1]
             if (typeof next === "function") {
@@ -275,6 +277,7 @@ beforeEach(() => {
   sentShell.length = 0
   stoppedSessions.length = 0
   syncedDirectories.length = 0
+  globalSetStoreCalls.length = 0
   selected = "/repo/worktree-a"
   variant = undefined
   promptValue = [{ type: "text", content: "ls", start: 0, end: 2 }]
@@ -395,6 +398,32 @@ describe("prompt submit worktree selection", () => {
         model: { providerID: "provider", modelID: "model", variant: "high" },
       },
     })
+  })
+
+  test("optimistic busy status does not fabricate an authoritative control snapshot", async () => {
+    params = { id: "session-1" }
+
+    const submit = createPromptSubmit({
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => false,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      onSubmit: () => undefined,
+    })
+
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+
+    expect(globalSetStoreCalls.some((call) => call.args[0] === "session_status")).toBe(true)
+    expect(globalSetStoreCalls.some((call) => call.args[0] === "session_control")).toBe(false)
   })
 
   test("seeds new sessions before optimistic prompts are added", async () => {

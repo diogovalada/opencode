@@ -25,6 +25,7 @@ import { Permission } from "@/permission"
 import { Todo } from "@/session/todo"
 import { SessionPending } from "@/session/pending"
 import { Session } from "@/session"
+import { SessionControl } from "@/session/control"
 import { SessionStatus } from "@/session/status"
 import { SessionRunState } from "@/session/run-state"
 import { SessionProcessor } from "@/session/processor"
@@ -75,6 +76,7 @@ export const AppLayer = Layer.mergeAll(
   SessionPending.defaultLayer,
   Session.defaultLayer,
   SessionStatus.defaultLayer,
+  SessionControl.defaultLayer,
   SessionRunState.defaultLayer,
   SessionProcessor.defaultLayer,
   SessionCompaction.defaultLayer,

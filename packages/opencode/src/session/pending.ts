@@ -352,6 +352,7 @@ export namespace SessionPending {
   export interface Interface {
     readonly withLock: <T, E, R>(sessionID: SessionID, effect: Effect.Effect<T, E, R>) => Effect.Effect<T, E, R>
     readonly get: (sessionID: SessionID) => Effect.Effect<Info>
+    readonly list: () => Effect.Effect<Map<SessionID, Info>>
     readonly refresh: (sessionID: SessionID) => Effect.Effect<Info>
     readonly add: (input: z.infer<typeof AddInput>) => Effect.Effect<Info>
     readonly addPrepared: (input: PreparedInput) => Effect.Effect<Info>
@@ -439,6 +440,15 @@ export namespace SessionPending {
         const stopRequested = entry.stopRequested || (yield* runState.isStopRequested(sessionID))
         info.stopRequested = stopRequested
         return info
+      })
+
+      const list = Effect.fn("SessionPending.list")(function* () {
+        const data = yield* InstanceState.get(state)
+        const result = new Map<SessionID, Info>()
+        for (const sessionID of data.items.keys()) {
+          result.set(sessionID, yield* current(sessionID))
+        }
+        return result
       })
 
       const persist = Effect.fn("SessionPending.persist")(function* (
@@ -782,6 +792,7 @@ export namespace SessionPending {
       return Service.of({
         withLock,
         get: current,
+        list,
         refresh,
         add,
         addPrepared,

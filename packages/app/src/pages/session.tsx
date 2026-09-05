@@ -1,5 +1,11 @@
 import type { Project, UserMessage, VcsFileDiff } from "@opencode-ai/sdk/v2"
-import type { Message, SessionPending, SessionPendingItem, SessionStatus } from "@opencode-ai/sdk/v2/client"
+import type {
+  Message,
+  SessionControl,
+  SessionPending,
+  SessionPendingItem,
+  SessionStatus,
+} from "@opencode-ai/sdk/v2/client"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useMutation } from "@tanstack/solid-query"
 import {
@@ -94,6 +100,14 @@ import { formatServerError } from "@/utils/server-errors"
 
 const emptyUserMessages: UserMessage[] = []
 const emptyPending: SessionPending = { paused: false, steer: [], queue: [] }
+const emptyControl: SessionControl = {
+  status: { type: "idle" },
+  runtime: "idle",
+  stopRequested: false,
+  pending: emptyPending,
+}
+const controlRuntime = (status: SessionStatus): SessionControl["runtime"] =>
+  status.type === "idle" ? "idle" : "busy"
 const STALE_INCOMPLETE_ASSISTANT_SYNC_GRACE_MS = 4_000
 
 type ChangeMode = "git" | "branch" | "turn"
@@ -866,10 +880,12 @@ export default function Page() {
     on(
       () => {
         const id = params.id
+        const control = id ? sync.data.session_control[id] : undefined
+        const status = id ? (control?.runtime ?? controlRuntime(sync.data.session_status[id] ?? { type: "idle" })) : "idle"
         return [
           sdk.directory,
           id,
-          id ? (sync.data.session_status[id]?.type ?? "idle") : "idle",
+          status,
           id ? composer.blocked() : false,
         ] as const
       },
@@ -1099,7 +1115,9 @@ export default function Page() {
 
   createEffect(
     on(
-      () => sync.data.session_status[params.id ?? ""]?.type,
+      () =>
+        sync.data.session_control[params.id ?? ""]?.status.type ??
+        sync.data.session_status[params.id ?? ""]?.type,
       (next, prev) => {
         const mode = vcsMode()
         if (!mode) return
@@ -1745,7 +1763,14 @@ export default function Page() {
     findLast(sync.data.message[sessionID] ?? [], (item) => item.role === "user")?.id
 
   const busy = (sessionID: string) => {
-    if ((sync.data.session_status[sessionID] ?? { type: "idle" as const }).type !== "idle") return true
+    const control = sync.data.session_control[sessionID]
+    if (
+      control
+        ? control.runtime !== "idle"
+        : controlRuntime(sync.data.session_status[sessionID] ?? { type: "idle" }) !== "idle"
+    ) {
+      return true
+    }
     return hasIncompleteAssistant(sessionID)
   }
 
@@ -1808,11 +1833,12 @@ export default function Page() {
   const isPendingConflictError = (error: unknown) =>
     typeof error === "object" && error !== null && "name" in error && error.name === "SessionPendingConflictError"
 
-  const pendingStateKnown = (sessionID: string) => sync.data.session_pending[sessionID] !== undefined
-  const pendingStateFresh = (sessionID: string) => pendingStateKnown(sessionID) && !!pendingUI.fresh[sessionID]
-  const rawPendingState = (sessionID: string) => sync.data.session_pending[sessionID] ?? emptyPending
+  const controlStateKnown = (sessionID: string) => sync.data.session_control[sessionID] !== undefined
+  const controlStateFresh = (sessionID: string) => controlStateKnown(sessionID) && !!pendingUI.fresh[sessionID]
+  const rawControlState = (sessionID: string) => sync.data.session_control[sessionID] ?? emptyControl
+  const rawPendingState = (sessionID: string) => sync.data.session_control[sessionID]?.pending ?? emptyPending
   const pendingItemByID = (sessionID: string, itemID: string | undefined) => {
-    if (!itemID || !pendingStateKnown(sessionID)) return undefined
+    if (!itemID || !controlStateKnown(sessionID)) return undefined
     const pending = rawPendingState(sessionID)
     return [...pending.steer, ...pending.queue].find((item) => item.id === itemID)
   }
@@ -1820,12 +1846,30 @@ export default function Page() {
   const pendingSnapshotStore = (directory?: string) => sync.child(directory)[0]
   const pendingSnapshotSet = (directory?: string) => sync.child(directory)[1]
   const currentPendingDirectory = () => sdk.directory
+  const applyControlSnapshot = (sessionID: string, control: SessionControl, directory?: string) => {
+    const setStore = pendingSnapshotSet(directory)
+    setStore("session_control", sessionID, control)
+    setStore("session_status", sessionID, control.status)
+    setStore("session_pending", sessionID, control.pending)
+  }
+  const applyControlSnapshotMap = (controls: Record<string, SessionControl>, directory?: string) => {
+    const setStore = pendingSnapshotSet(directory)
+    setStore("session_control", controls)
+    setStore(
+      "session_status",
+      Object.fromEntries(Object.entries(controls).map(([sessionID, control]) => [sessionID, control.status])),
+    )
+    setStore(
+      "session_pending",
+      Object.fromEntries(Object.entries(controls).map(([sessionID, control]) => [sessionID, control.pending])),
+    )
+  }
 
   const pendingCoordinator = createPendingSnapshotCoordinator({
     emptyState: emptyPending,
-    isKnown: (sessionID, directory) => pendingSnapshotStore(directory).session_pending[sessionID] !== undefined,
-    read: (sessionID, directory) => pendingSnapshotStore(directory).session_pending[sessionID] ?? emptyPending,
-    write: (sessionID, next, directory) => pendingSnapshotSet(directory)("session_pending", sessionID, next),
+    isKnown: (sessionID, directory) => pendingSnapshotStore(directory).session_control[sessionID] !== undefined,
+    read: (sessionID, directory) => pendingSnapshotStore(directory).session_control[sessionID],
+    write: applyControlSnapshot,
     isLoading: (sessionID) => !!pendingUI.loading[sessionID],
     setLoading: (sessionID, next) => setPendingUI("loading", sessionID, next),
     isMutating: (sessionID) => !!pendingUI.mutating[sessionID],
@@ -1833,7 +1877,7 @@ export default function Page() {
     fetch: async (sessionID, directory) => {
       const client = directory ? sdk.createClient({ directory, throwOnError: true }) : sdk.client
       try {
-        const result = await retry(() => client.session.pending({ sessionID }))
+        const result = await retry(() => client.session.controlGet({ sessionID }))
         return result.data
       } catch (error) {
         throw tagPendingRefreshError(sessionID, error)
@@ -1847,10 +1891,11 @@ export default function Page() {
     opts?: { force?: boolean; supersede?: boolean; directory?: string; background?: boolean },
   ) =>
     trackPendingRefresh(sessionID, !!opts?.background, async () => {
+      const directory = opts?.directory ?? currentPendingDirectory()
       const result = await pendingCoordinator.refresh(sessionID, {
         force: opts?.force,
         supersede: opts?.supersede,
-        directory: opts?.directory ?? currentPendingDirectory(),
+        directory,
         background: opts?.background,
       })
       if (result === "applied") {
@@ -1859,14 +1904,14 @@ export default function Page() {
       return result
     })
 
-  const statusRefreshInFlight = new Map<string, Promise<Record<string, SessionStatus> | undefined>>()
-  const refreshSessionStatus = (directory = currentPendingDirectory()) => {
-    const existing = statusRefreshInFlight.get(directory)
+  const controlRefreshInFlight = new Map<string, Promise<Record<string, SessionControl> | undefined>>()
+  const refreshSessionControl = (directory = currentPendingDirectory()) => {
+    const existing = controlRefreshInFlight.get(directory)
     if (existing) return existing
     const client = directory ? sdk.createClient({ directory, throwOnError: true }) : sdk.client
-    const task = retry(() => client.session.status())
+    const task = retry(() => client.session.control())
       .then((result) => {
-        if (result.data) pendingSnapshotSet(directory)("session_status", result.data)
+        if (result.data) applyControlSnapshotMap(result.data, directory)
         return result.data
       })
       .catch((error) => {
@@ -1874,9 +1919,9 @@ export default function Page() {
         return undefined
       })
       .finally(() => {
-        if (statusRefreshInFlight.get(directory) === task) statusRefreshInFlight.delete(directory)
+        if (controlRefreshInFlight.get(directory) === task) controlRefreshInFlight.delete(directory)
       })
-    statusRefreshInFlight.set(directory, task)
+    controlRefreshInFlight.set(directory, task)
     return task
   }
 
@@ -1886,9 +1931,9 @@ export default function Page() {
     if (message?.role !== "assistant" || typeof message.time.completed !== "number") return false
     if (params.id !== sessionID) return false
 
+    if (!sync.data.message[sessionID]) return false
     let updated = false
-    sync.set("message", sessionID, (current: Message[] | undefined) => {
-      if (!current) return current
+    sync.set("message", sessionID, (current) => {
       const index = current.findIndex((item) => item.id === messageID)
       if (index === -1 || current[index]?.role !== "assistant") return current
       const next = current.slice()
@@ -1923,7 +1968,7 @@ export default function Page() {
   const mutatePending = (
     sessionID: string,
     reason: PendingBlockReason | undefined,
-    task: () => Promise<{ data?: SessionPending }>,
+    task: () => Promise<{ data?: SessionControl }>,
     opts?: PendingMutationOptions,
   ) =>
     trackPendingMutation(
@@ -1990,7 +2035,11 @@ export default function Page() {
 
   createEffect(
     on(
-      () => [params.id, sync.data.session_status[params.id ?? ""]?.type] as const,
+      () => [
+        params.id,
+        sync.data.session_control[params.id ?? ""]?.runtime ??
+          controlRuntime(sync.data.session_status[params.id ?? ""] ?? { type: "idle" }),
+      ] as const,
       ([sessionID]) => {
         if (!sessionID || pendingUI.mutating[sessionID]) return
         void untrack(() => refreshPending(sessionID, { force: true, background: true }))
@@ -2012,15 +2061,15 @@ export default function Page() {
             incompleteAssistantStatusMissingSince.delete(sessionID)
             return
           }
-          if (sync.data.session_status[sessionID]) {
+          if (sync.data.session_control[sessionID]?.runtime === "busy" || sync.data.session_status[sessionID]) {
             incompleteAssistantStatusMissingSince.delete(sessionID)
             return
           }
 
-          void refreshSessionStatus().then(async (statuses) => {
-            if (params.id !== sessionID || !statuses) return
+          void refreshSessionControl().then(async (controls) => {
+            if (params.id !== sessionID || !controls) return
             const incompleteAssistant = latestIncompleteAssistant(sessionID)
-            if (statuses[sessionID] || !incompleteAssistant) {
+            if (controls[sessionID]?.runtime === "busy" || !incompleteAssistant) {
               incompleteAssistantStatusMissingSince.delete(sessionID)
               return
             }
@@ -2053,11 +2102,11 @@ export default function Page() {
 
   createEffect(
     on(
-      () => [params.id, sync.data.session_pending[params.id ?? ""]] as const,
-      ([sessionID, pending], prev) => {
-        if (!sessionID || !pending) return
+      () => [params.id, sync.data.session_control[params.id ?? ""]] as const,
+      ([sessionID, control], prev) => {
+        if (!sessionID || !control) return
         if (sessionID !== prev?.[0]) return
-        if (pending === prev?.[1]) return
+        if (control === prev?.[1]) return
         setPendingUI("fresh", sessionID, true)
       },
       { defer: true },
@@ -2073,16 +2122,15 @@ export default function Page() {
           sessionID ? pendingUI.stopProjected[sessionID] : undefined,
           sessionID ? pendingUI.stopProjectedAtUserMessage[sessionID] : undefined,
           sessionID ? latestUserMessageID(sessionID) : undefined,
-          sync.data.session_pending[sessionID ?? ""],
+          sync.data.session_control[sessionID ?? ""],
         ] as const
       },
-      ([sessionID, projected, projectedAtUserMessage, currentUserMessage, pending]) => {
-        if (!sessionID || !projected || !pending) return
+      ([sessionID, projected, projectedAtUserMessage, currentUserMessage, control]) => {
+        if (!sessionID || !projected || !control) return
         if (
           shouldClearLocalStopProjection({
             projected,
-            pending,
-            runtime: busy(sessionID) ? "busy" : "idle",
+            control,
             projectedAtUserMessageID: projectedAtUserMessage,
             latestUserMessageID: currentUserMessage,
           })
@@ -2121,7 +2169,7 @@ export default function Page() {
     const rollback = beginOptimisticStop(sessionID)
     try {
       await sdk.client.session.stop({ sessionID })
-      await refreshSessionStatus()
+      await refreshSessionControl()
       await refreshPending(sessionID, { force: true, supersede: true })
     } catch (error) {
       throw error
@@ -2135,13 +2183,14 @@ export default function Page() {
       () => {
         const sessionID = params.id
         if (!sessionID) return undefined
-        const pending = sync.data.session_pending[sessionID]
+        const control = sync.data.session_control[sessionID]
+        const pending = control?.pending
         return [
           sessionID,
           pendingUI.stopProjected[sessionID],
-          sync.data.session_status[sessionID]?.type,
+          control?.runtime,
           pending?.paused,
-          pending?.stopRequested,
+          control?.stopRequested || pending?.stopRequested,
           pending?.steer.length ?? 0,
           pending?.queue.length ?? 0,
         ] as const
@@ -2151,7 +2200,7 @@ export default function Page() {
         const [sessionID, _stopProjected, status, paused, stopRequested, steerCount, queueCount] = state
         if (status !== "busy" || !paused || stopRequested) return
         if (steerCount === 0 && queueCount === 0) return
-        void refreshSessionStatus()
+        void refreshSessionControl()
         void refreshPending(sessionID, { force: true, background: true })
       },
       { defer: true },
@@ -2162,7 +2211,7 @@ export default function Page() {
     if (!busy(sessionID)) return
     await stopSession(sessionID)
     const refreshResult = await refreshPending(sessionID, { force: true, supersede: true })
-    if (refreshResult !== "applied" || !pendingStateFresh(sessionID)) {
+    if (refreshResult !== "applied" || !controlStateFresh(sessionID)) {
       throw new Error("pending refresh failed before history mutation")
     }
     const pending = rawPendingState(sessionID)
@@ -2176,7 +2225,7 @@ export default function Page() {
   const pendingReady = createMemo(() => {
     const id = params.id
     if (!id) return true
-    return pendingStateFresh(id)
+    return controlStateFresh(id)
   })
 
   const composerHasDraft = createMemo(() => {
@@ -2323,13 +2372,12 @@ export default function Page() {
 
   const pendingControllerInput = (sessionID = params.id) => {
     const existingSession = !!sessionID
-    const runtime = sessionID && busy(sessionID) ? "busy" : "idle"
+    const control = sessionID ? rawControlState(sessionID) : emptyControl
     return {
       existingSession,
-      runtime,
+      control,
       preferredFollowupLane: settings.general.followup(),
-      pendingKnowledge: existingSession && !pendingStateFresh(sessionID) ? "unknown" : "known",
-      pending: sessionID ? rawPendingState(sessionID) : emptyPending,
+      controlKnowledge: existingSession && !controlStateFresh(sessionID) ? "unknown" : "known",
       localEditID: sessionID ? pendingUI.localEdit[sessionID] : undefined,
       composerHasDraft: composerHasDraft(),
       refreshInFlight: sessionID ? !!pendingUI.loading[sessionID] : false,
@@ -2414,7 +2462,7 @@ export default function Page() {
     if (!id) return
     const localEdit = pendingUI.localEdit[id]
     if (!localEdit) return
-    if (!pendingStateFresh(id)) return
+    if (!controlStateFresh(id)) return
     if (pendingItemByID(id, localEdit)) return
     setPendingUI("localEdit", id, undefined)
   })
@@ -2688,7 +2736,7 @@ export default function Page() {
   const pendingDockLoading = createMemo(() => {
     const controller = pendingControllerState()
     return (
-      controller.pendingKnowledge === "unknown" ||
+      controller.controlKnowledge === "unknown" ||
       controller.networkAxis === "mutating" ||
       (controller.networkAxis === "historyMutating" && controller.pendingShape !== "empty")
     )
@@ -2698,7 +2746,7 @@ export default function Page() {
     const queuedActionInput = pendingRowActionInput()
     const editingID = visiblePendingEditingID()
     const controller = pendingControllerState()
-    const locked = controller.pendingKnowledge === "unknown" || controller.networkAxis === "historyMutating"
+    const locked = controller.controlKnowledge === "unknown" || controller.networkAxis === "historyMutating"
     const reorderLocked = locked || controller.projectionAxis === "stopProjected"
 
     return items.map((item, index) => {

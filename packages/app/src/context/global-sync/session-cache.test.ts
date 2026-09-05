@@ -4,6 +4,7 @@ import type {
   Part,
   PermissionRequest,
   QuestionRequest,
+  SessionControl,
   SessionPending,
   SessionStatus,
   SnapshotFileDiff,
@@ -36,11 +37,19 @@ const pending = (): SessionPending => ({
   queue: [],
 })
 
+const control = (): SessionControl => ({
+  status: { type: "busy" },
+  runtime: "busy",
+  stopRequested: false,
+  pending: pending(),
+})
+
 describe("app session cache", () => {
   test("dropSessionCaches clears orphaned parts without message rows", () => {
     const store: {
       session_status: Record<string, SessionStatus | undefined>
       session_pending: Record<string, SessionPending | undefined>
+      session_control: Record<string, SessionControl | undefined>
       session_diff: Record<string, SnapshotFileDiff[] | undefined>
       todo: Record<string, Todo[] | undefined>
       message: Record<string, Message[] | undefined>
@@ -50,6 +59,7 @@ describe("app session cache", () => {
     } = {
       session_status: { ses_1: { type: "busy" } as SessionStatus },
       session_pending: { ses_1: pending() },
+      session_control: { ses_1: control() },
       session_diff: { ses_1: [] },
       todo: { ses_1: [] as Todo[] },
       message: {},
@@ -66,6 +76,7 @@ describe("app session cache", () => {
     expect(store.session_diff.ses_1).toBeUndefined()
     expect(store.session_status.ses_1).toBeUndefined()
     expect(store.session_pending.ses_1).toBeUndefined()
+    expect(store.session_control.ses_1).toBeUndefined()
     expect(store.permission.ses_1).toBeUndefined()
     expect(store.question.ses_1).toBeUndefined()
   })
@@ -75,6 +86,7 @@ describe("app session cache", () => {
     const store: {
       session_status: Record<string, SessionStatus | undefined>
       session_pending: Record<string, SessionPending | undefined>
+      session_control: Record<string, SessionControl | undefined>
       session_diff: Record<string, SnapshotFileDiff[] | undefined>
       todo: Record<string, Todo[] | undefined>
       message: Record<string, Message[] | undefined>
@@ -84,6 +96,7 @@ describe("app session cache", () => {
     } = {
       session_status: {},
       session_pending: {},
+      session_control: {},
       session_diff: {},
       todo: {},
       message: { ses_1: [m] },
